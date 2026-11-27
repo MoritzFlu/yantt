@@ -2,7 +2,7 @@
 # Start YANTT headless: private headless sway + debug app with the devhook socket.
 # Never touches the user's session (own WAYLAND_DISPLAY, own XDG dirs).
 # Usage: scripts/gui/start.sh [--no-build] [--fresh] [notes-dir]
-#   --no-build  reuse ui/dist and target/debug/yantt (built with --features devhook)
+#   --no-build  reuse ui/dist and target/debug/yantt-app (built with --features devhook)
 #   --fresh     wipe webview data (localStorage layout etc.) before starting
 # Env: GUI_DIR (logs, XDG dirs, default notes; default /tmp/yantt-gui-$UID), GUI_W/GUI_H.
 # Then: scripts/gui/drive.py --help, scripts/gui/shot.sh out.png, scripts/gui/stop.sh
@@ -49,7 +49,7 @@ env -i HOME="$HOME" PATH="$PATH" XDG_RUNTIME_DIR="$RUN_DIR" WAYLAND_DISPLAY="$WD
   XDG_STATE_HOME="$GUI_DIR/state" XDG_CONFIG_HOME="$GUI_DIR/config" \
   XDG_CACHE_HOME="$GUI_DIR/cache" XDG_DATA_HOME="$GUI_DIR/data" \
   YANTT_DEVHOOK_SOCK="$SOCK" RUST_BACKTRACE=1 \
-  setsid "$REPO/target/debug/yantt" >"$GUI_DIR/app.log" 2>&1 &
+  setsid "$REPO/target/debug/yantt-app" >"$GUI_DIR/app.log" 2>&1 &
 echo $! >"$GUI_DIR/app.pid"
 for _ in $(seq 300); do
   [[ -S "$SOCK" ]] && [[ "$("$REPO/scripts/gui/drive.py" eval 'return document.readyState' 2>/dev/null)" == '"complete"' ]] && { echo "ready (WAYLAND_DISPLAY=$WD, logs in $GUI_DIR)"; exit 0; }

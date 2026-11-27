@@ -10,6 +10,6 @@ for f in app sway; do
   kill -9 -- -"$pid" 2>/dev/null; rm -f "$p"
 done
 pkill -f "sway -c $GUI_DIR/sway.conf" 2>/dev/null
-pkill -f "^$REPO/target/debug/yantt" 2>/dev/null
+pkill -f "^$REPO/target/debug/yantt-app" 2>/dev/null
 rm -f "$SOCK" "$RUN_DIR"/wayland-* "$RUN_DIR"/sway-ipc.* 2>/dev/null; true
 echo stopped

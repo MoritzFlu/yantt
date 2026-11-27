@@ -13,7 +13,7 @@ name = "yantt_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "yantt"
+name = "yantt-app"
 path = "src/main.rs"
 
 [features]
