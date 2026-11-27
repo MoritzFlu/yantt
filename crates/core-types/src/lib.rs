@@ -1,7 +1,7 @@
 //! Shared ids, paths, hashes and the UI protocol.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn builds() {}
-}
+pub mod hash;
+pub mod path;
+
+pub use hash::ContentHash;
+pub use path::{PathError, VaultPath};
