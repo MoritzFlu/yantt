@@ -1,0 +1,135 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AutoSaver, type SaveTransport } from "../src/editor/autosave";
+
+type Res = Parameters<Parameters<Promise<Awaited<ReturnType<SaveTransport["save"]>>>["then"]>[0] & object>[0];
+
+function fake() {
+  const calls: { version: number; text: string; resolve(r: Res): void; reject(e: unknown): void }[] = [];
+  let inflight = 0;
+  let maxInflight = 0;
+  const transport: SaveTransport = {
+    save(_id, version, text) {
+      inflight++;
+      maxInflight = Math.max(maxInflight, inflight);
+      return new Promise((resolve, reject) => {
+        calls.push({
+          version,
+          text,
+          resolve: (r) => {
+            inflight--;
+            resolve(r);
+          },
+          reject: (e) => {
+            inflight--;
+            reject(e);
+          },
+        });
+      });
+    },
+  };
+  return { transport, calls, max: () => maxInflight };
+}
+
+const ok = (v: number): Res => ({ kind: "saved", version: v, hash: "h" });
+const tick = () => vi.advanceTimersByTimeAsync(0);
+
+describe("AutoSaver", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("idle triggers one save", async () => {
+    const f = fake();
+    const s = new AutoSaver(1, f.transport, () => "t");
+    s.edited();
+    s.edited();
+    expect(s.status).toBe("dirty");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(f.calls.length).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.calls.length).toBe(1);
+    expect(f.calls[0]!.version).toBe(2);
+    expect(s.status).toBe("saving");
+    f.calls[0]!.resolve(ok(2));
+    await tick();
+    expect(s.status).toBe("clean");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.calls.length).toBe(1);
+  });
+
+  it("coalesces edits during an in-flight save into one follow-up", async () => {
+    const f = fake();
+    const s = new AutoSaver(1, f.transport, () => "t");
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    s.edited();
+    s.edited();
+    s.edited();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(f.calls.length).toBe(1);
+    f.calls[0]!.resolve(ok(1));
+    await tick();
+    expect(s.status).toBe("dirty");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.calls.length).toBe(2);
+    expect(f.calls[1]!.version).toBeGreaterThan(f.calls[0]!.version);
+    f.calls[1]!.resolve(ok(f.calls[1]!.version));
+    await tick();
+    expect(s.status).toBe("clean");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.calls.length).toBe(2);
+  });
+
+  it("idle and flush overlap never run concurrent saves", async () => {
+    const f = fake();
+    const s = new AutoSaver(1, f.transport, () => "t");
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    s.edited();
+    const fl = s.flush();
+    await tick();
+    expect(f.calls.length).toBe(1);
+    f.calls[0]!.resolve(ok(1));
+    await tick();
+    expect(f.calls.length).toBe(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(f.calls.length).toBe(2);
+    f.calls[1]!.resolve(ok(2));
+    await fl;
+    expect(s.status).toBe("clean");
+    expect(f.max()).toBe(1);
+    expect(f.calls.map((c) => c.version)).toEqual([1, 2]);
+  });
+
+  it("conflict stops further saves", async () => {
+    const f = fake();
+    const onConflict = vi.fn();
+    const s = new AutoSaver(1, f.transport, () => "t", { onConflict });
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    f.calls[0]!.resolve({ kind: "conflict", disk: "d" });
+    await tick();
+    expect(s.status).toBe("conflict");
+    expect(onConflict).toHaveBeenCalledOnce();
+    s.edited();
+    await s.flush();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.calls.length).toBe(1);
+    expect(s.status).toBe("conflict");
+  });
+
+  it("error then edited retries with a higher version", async () => {
+    const f = fake();
+    const onError = vi.fn();
+    const s = new AutoSaver(1, f.transport, () => "t", { onError });
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    f.calls[0]!.reject(new Error("boom"));
+    await tick();
+    expect(s.status).toBe("error");
+    expect(onError).toHaveBeenCalledOnce();
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.calls.length).toBe(2);
+    expect(f.calls[1]!.version).toBeGreaterThan(f.calls[0]!.version);
+  });
+});

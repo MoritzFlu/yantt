@@ -1,0 +1,168 @@
+import "../styles/editor.css";
+import type { EditorView } from "@codemirror/view";
+import { dispatch } from "../ipc";
+import { statusItems, views, type View } from "../registry";
+import { AutoSaver, type SaveStatus, type SaveTransport } from "../editor/autosave";
+import { createEditor } from "../editor/editor-view";
+import { openInCenter } from "../shell/dock";
+import { refreshStatusBar } from "../shell/statusbar";
+import { toast } from "../shell/toast";
+import { openRequests } from "./explorer";
+
+const CONFLICT_MSG = "Changed on disk — autosave paused. Reload support comes in M1.";
+
+export const defaultTransport: SaveTransport = {
+  async save(id, version, text) {
+    const r = await dispatch({ type: "save", data: { id, version, text } });
+    if (r.type === "saved") return { kind: "saved", version: r.data.version, hash: r.data.hash };
+    if (r.type === "conflict") return { kind: "conflict", disk: r.data.disk };
+    throw new Error(`unexpected reply: ${r.type}`);
+  },
+};
+
+const savers = new Set<AutoSaver>();
+let active: AutoSaver | null = null;
+let beforeUnloadInstalled = false;
+
+const LABEL: Record<SaveStatus, string> = {
+  clean: "Saved",
+  dirty: "Edited",
+  saving: "Saving…",
+  conflict: "Conflict",
+  error: "Save failed",
+};
+
+function errorKind(e: unknown): string | undefined {
+  if (e && typeof e === "object" && "kind" in e) return String((e as { kind: unknown }).kind);
+  return undefined;
+}
+
+function message(text: string): HTMLElement {
+  const d = document.createElement("div");
+  d.className = "y-muted y-centered";
+  d.textContent = text;
+  return d;
+}
+
+class EditorPanel implements View {
+  readonly id = "editor";
+  private root: HTMLElement | null = null;
+  private cm: EditorView | null = null;
+  private saver: AutoSaver | null = null;
+  private docId: number | null = null;
+  private disposed = false;
+
+  constructor(
+    private readonly path: string,
+    private readonly transport: SaveTransport,
+  ) {}
+
+  mount(el: HTMLElement): void {
+    const root = document.createElement("div");
+    root.className = "y-editor-panel";
+    el.appendChild(root);
+    this.root = root;
+    void this.load(root);
+  }
+
+  private async load(root: HTMLElement): Promise<void> {
+    let reply;
+    try {
+      reply = await dispatch({ type: "open", data: { path: this.path } });
+    } catch (e) {
+      const kind = errorKind(e);
+      if (kind === "notUtf8") root.appendChild(message("This file is not UTF-8 text and cannot be edited."));
+      else if (kind === "notFound") root.appendChild(message("File not found."));
+      else root.appendChild(message(`Could not open file: ${e instanceof Error ? e.message : String(e)}`));
+      return;
+    }
+    if (reply.type !== "opened") {
+      root.appendChild(message("Could not open file."));
+      return;
+    }
+    const { id, text, meta } = reply.data;
+    this.docId = id;
+    if (this.disposed) {
+      void dispatch({ type: "close", data: { id } }).catch(() => {});
+      return;
+    }
+    const host = document.createElement("div");
+    host.className = "y-editor-host";
+    root.appendChild(host);
+
+    const saver = new AutoSaver(id, this.transport, () => this.cm?.state.sliceDoc() ?? "", {
+      onStatus: () => refreshStatusBar(),
+      onConflict: () => {
+        toast(CONFLICT_MSG);
+        const b = document.createElement("div");
+        b.className = "y-banner";
+        b.textContent = CONFLICT_MSG;
+        root.prepend(b);
+      },
+      onError: (e) => toast(`Save failed: ${e instanceof Error ? e.message : String(e)}`),
+    });
+    this.saver = saver;
+    savers.add(saver);
+    active = saver;
+    this.cm = createEditor(host, text, meta, () => saver.edited());
+    this.cm.dom.addEventListener("focusout", () => void saver.flush());
+    this.cm.dom.addEventListener("focusin", () => {
+      active = saver;
+      refreshStatusBar();
+    });
+    refreshStatusBar();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    const { saver, docId, cm } = this;
+    this.saver = null;
+    const done = async (): Promise<void> => {
+      try {
+        await saver?.flush();
+      } catch {
+        /* flush errors are reported via onError */
+      }
+      saver?.dispose();
+      if (saver) savers.delete(saver);
+      if (active === saver) active = null;
+      cm?.destroy();
+      refreshStatusBar();
+      if (docId !== null) await dispatch({ type: "close", data: { id: docId } }).catch(() => {});
+    };
+    void done();
+    this.cm = null;
+    this.root?.remove();
+    this.root = null;
+  }
+
+  state(): unknown {
+    return { path: this.path };
+  }
+}
+
+export function registerEditorView(transport: SaveTransport = defaultTransport): void {
+  views.register("editor", (params) => new EditorPanel(String((params as { path?: string } | undefined)?.path ?? ""), transport));
+
+  openRequests.addEventListener("open", (ev) => {
+    const path = String((ev as CustomEvent).detail);
+    const title = (path.split("/").pop() ?? path).replace(/\.md$/, "");
+    openInCenter("editor:" + path, "editor", title, { path });
+  });
+
+  statusItems.register("save-status", {
+    id: "save-status",
+    side: "right",
+    priority: 10,
+    render(el) {
+      el.textContent = active ? LABEL[active.status] : "";
+    },
+  });
+
+  if (!beforeUnloadInstalled && typeof window !== "undefined") {
+    beforeUnloadInstalled = true;
+    window.addEventListener("beforeunload", () => {
+      for (const s of savers) void s.flush();
+    });
+  }
+}

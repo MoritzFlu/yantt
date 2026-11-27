@@ -1,0 +1,58 @@
+import { EditorState } from "@codemirror/state";
+import { EditorView, drawSelection, highlightActiveLine, highlightSpecialChars, keymap } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import type { DocMeta, Eol } from "../gen";
+
+export function separatorFor(eol: Eol): string {
+  switch (eol) {
+    case "crlf":
+      return "\r\n";
+    case "cr":
+      return "\r";
+    default:
+      return "\n";
+  }
+}
+
+// CM6's default special-char set (@codemirror/view, `Specials`) without \u000d,
+// so that stray "\r" in `mixed` documents stay invisible but are preserved.
+const SPECIALS = new RegExp("[\\u0000-\\u0008\\u000a-\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u200b\\u200e\\u200f\\u2028\\u2029\\u202d\\u202e\\u2066\\u2067\\u2069\\ufeff\\ufff9-\\ufffc]");
+
+const theme = EditorView.theme({
+  "&": { backgroundColor: "var(--y-editor-bg)", color: "var(--y-editor-fg)", height: "100%" },
+  ".cm-scroller": { overflow: "auto" },
+  ".cm-content": {
+    maxWidth: "72ch",
+    margin: "0 auto",
+    padding: "48px 24px",
+    fontFamily: '"iA Writer Quattro", "IBM Plex Sans", system-ui, sans-serif',
+    fontSize: "16px",
+    lineHeight: "1.6",
+    caretColor: "var(--y-editor-cursor)",
+  },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--y-editor-cursor)" },
+  "&.cm-focused": { outline: "none" },
+  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection":
+    { background: "var(--y-editor-selection)" },
+  ".cm-activeLine": { backgroundColor: "var(--y-editor-line-hl)" },
+});
+
+export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, onChange: () => void): EditorView {
+  const state = EditorState.create({
+    doc: text,
+    extensions: [
+      EditorState.lineSeparator.of(separatorFor(meta.eol)),
+      EditorView.lineWrapping,
+      history(),
+      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      drawSelection(),
+      highlightActiveLine(),
+      highlightSpecialChars({ specialChars: SPECIALS }),
+      EditorView.updateListener.of((u) => {
+        if (u.docChanged) onChange();
+      }),
+      theme,
+    ],
+  });
+  return new EditorView({ state, parent });
+}

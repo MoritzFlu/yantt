@@ -4,6 +4,7 @@ import { commands, views, type View } from "../registry";
 import { parse, serialise, type StoredLayout } from "./persist";
 import { toast } from "./toast";
 import { registerExplorerView } from "../views/explorer";
+import { registerEditorView } from "../views/editor";
 
 export const STORAGE_KEY = "yantt.layout.v1";
 type Side = keyof StoredLayout["hidden"];
@@ -30,6 +31,7 @@ export function registerViews(): void {
   views.register("welcome", () => muted("Open a note from the Explorer (Ctrl+P)", true));
   views.register("placeholder", (p) => muted(String((p as { title?: string } | undefined)?.title ?? ""), false));
   registerExplorerView();
+  registerEditorView();
 }
 
 function renderer(name: string): IContentRenderer {
@@ -80,6 +82,33 @@ export function defaultLayout(api: DockviewApi): void {
   api.getPanel("terminal")?.group.api.setVisible(false);
 }
 
+let dockApi: DockviewApi | undefined;
+
+/** Opens (or focuses) a panel in the centre group; closes the welcome panel if it is alone there. */
+export function openInCenter(id: string, component: string, title: string, params: Record<string, unknown>): void {
+  const api = dockApi;
+  if (!api) return;
+  const existing = api.getPanel(id);
+  if (existing) {
+    existing.api.setActive();
+    return;
+  }
+  const welcome = api.getPanel("welcome");
+  const ref =
+    welcome ??
+    api.panels.find((p) => p.id.startsWith("editor:")) ??
+    api.activePanel ??
+    undefined;
+  api.addPanel({
+    id,
+    component,
+    title,
+    params,
+    position: ref ? { referencePanel: ref.id, direction: "within" } : undefined,
+  });
+  if (welcome && welcome.group.panels.length === 2) welcome.api.close();
+}
+
 export interface Dock {
   api: DockviewApi;
   toggle(side: Side): void;
@@ -94,6 +123,7 @@ export function createDock(el: HTMLElement, onToggle: (side: Side, visible: bool
     createComponent: (o) => renderer(o.name),
   });
 
+  dockApi = api;
   const group = (side: Side) => api.getPanel(PANEL_FOR[side])?.group;
   const isHidden = (side: Side): boolean => {
     const g = group(side);
