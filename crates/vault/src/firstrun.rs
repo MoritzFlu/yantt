@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::error::VaultError;
 use crate::fs::Fs;
+use yantt_core_types::VaultPath;
 
 /// Folders created in a notes folder.
 const DIRS: [&str; 3] = ["inbox", "assets", "templates"];
@@ -47,12 +48,12 @@ pub fn init_vault<F: Fs>(fs: &F, root: &Path) -> Result<InitReport, VaultError> 
         source,
     };
     for d in DIRS {
-        let p = root.join(d);
+        let p = fs.guard(root, &VaultPath::from_rel(d)?)?;
         fs.create_dir_all(&p).map_err(|e| io(&p, e))?;
     }
     let mut report = InitReport::default();
     for (rel, content) in FILES {
-        let p = root.join(rel);
+        let p = fs.guard(root, &VaultPath::from_rel(rel)?)?;
         if fs
             .create_new(&p, content.as_bytes())
             .map_err(|e| io(&p, e))?
@@ -69,6 +70,7 @@ pub fn init_vault<F: Fs>(fs: &F, root: &Path) -> Result<InitReport, VaultError> 
 mod tests {
     use super::*;
     use crate::fs::{MemFs, RealFs};
+    use yantt_core_types::PathError;
 
     fn mem() -> MemFs {
         let fs = MemFs::new();
@@ -133,5 +135,19 @@ mod tests {
         assert!(dir.path().join("templates/daily.md").is_file());
         let r = init_vault(&RealFs, dir.path()).unwrap();
         assert_eq!(r.kept.len(), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn templates_symlink_escape_is_rejected() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("templates")).unwrap();
+        let r = init_vault(&RealFs, &root);
+        assert!(matches!(r, Err(VaultError::Path(PathError::Escapes))));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 }

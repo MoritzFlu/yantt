@@ -5,6 +5,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
+use yantt_core_types::{PathError, VaultPath};
 
 /// Directory entry returned by `Fs::list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +30,11 @@ pub trait Fs: Send + Sync {
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>>;
     /// Whether `p` exists.
     fn exists(&self, p: &Path) -> bool;
+    /// Absolute path of `p` under `root`, or `Escapes` if it would leave `root`
+    /// through a symlink. Call before creating anything below `root`.
+    /// `RealFs` canonicalises via [`VaultPath::resolve`]; `MemFs` has no
+    /// symlinks and only joins the paths.
+    fn guard(&self, root: &Path, p: &VaultPath) -> Result<PathBuf, PathError>;
 }
 
 const TMP_PREFIX: &str = ".yantt-tmp-";
@@ -116,6 +122,10 @@ impl Fs for RealFs {
 
     fn exists(&self, p: &Path) -> bool {
         p.exists()
+    }
+
+    fn guard(&self, root: &Path, p: &VaultPath) -> Result<PathBuf, PathError> {
+        p.resolve(root)
     }
 }
 
@@ -287,6 +297,10 @@ impl Fs for MemFs {
 
     fn exists(&self, p: &Path) -> bool {
         self.nodes.lock().unwrap().contains_key(p)
+    }
+
+    fn guard(&self, root: &Path, p: &VaultPath) -> Result<PathBuf, PathError> {
+        Ok(p.to_path(root))
     }
 }
 

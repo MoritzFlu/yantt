@@ -52,7 +52,8 @@ pub fn store_image<F: Fs>(
     name: &str,
     png: &[u8],
 ) -> Result<VaultPath, VaultError> {
-    let dir = root.join("assets");
+    let dir_rel = VaultPath::from_rel("assets")?;
+    let dir = fs.guard(root, &dir_rel)?;
     fs.create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
     let base = name.strip_suffix(".png").unwrap_or(name);
     for n in 1u32.. {
@@ -62,7 +63,7 @@ pub fn store_image<F: Fs>(
             format!("{base}-{n}.png")
         };
         let rel = VaultPath::from_rel(&format!("assets/{file}"))?;
-        let abs = dir.join(&file);
+        let abs = fs.guard(root, &rel)?;
         if fs.create_new(&abs, png).map_err(|e| io_err(&abs, e))? {
             return Ok(rel);
         }
@@ -73,7 +74,9 @@ pub fn store_image<F: Fs>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fs::MemFs;
+    use crate::error::VaultError;
+    use crate::fs::{MemFs, RealFs};
+    use yantt_core_types::PathError;
 
     const T: (i32, u32, u32, u32, u32, u32) = (2026, 3, 9, 4, 5, 6);
 
@@ -108,5 +111,19 @@ mod tests {
         let files = fs.files();
         assert_eq!(files[Path::new("/v/assets/n-1.png")], b"a");
         assert_eq!(files[Path::new("/v/assets/n-1-2.png")], b"b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn assets_symlink_escape_is_rejected() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("assets")).unwrap();
+        let r = store_image(&RealFs, &root, "x.png", b"p");
+        assert!(matches!(r, Err(VaultError::Path(PathError::Escapes))));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 }
