@@ -1,13 +1,22 @@
 import type { UiError } from "../gen";
-export type SaveResult = { kind: "saved"; version: number; hash: string } | { kind: "conflict"; disk: string };
+export type SaveResult =
+  | { kind: "saved"; version: number; hash: string }
+  | { kind: "conflict"; disk: string; diskText: string | null }
+  | { kind: "missing" };
 
 export interface SaveTransport {
-  save(id: number, version: number, text: string): Promise<SaveResult>;
+  /** `base` is the hash of the disk content the text derives from. */
+  save(id: number, version: number, base: string, force: boolean, text: string): Promise<SaveResult>;
 }
+
+/** What the disk held when a save was refused. */
+export type ConflictInfo = { kind: "conflict"; disk: string; diskText: string | null } | { kind: "missing" };
 
 export type SaveStatus = "clean" | "dirty" | "saving" | "conflict" | "error";
 
 export interface AutoSaverOptions {
+  /** Hash of the disk content the editor text was loaded from (`Opened.hash`). */
+  base?: string;
   idleMs?: number;
   onStatus?: (s: SaveStatus) => void;
   onConflict?: () => void;
@@ -29,6 +38,9 @@ export class AutoSaver {
   private state: SaveStatus = "clean";
   private disposed = false;
   private halted = false;
+  private base: string;
+  /** Set when the last save was refused because the disk changed or the file is gone. */
+  lastConflict: ConflictInfo | null = null;
   private readonly idleMs: number;
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
@@ -39,6 +51,7 @@ export class AutoSaver {
     private readonly getText: () => string,
     private readonly opts: AutoSaverOptions = {},
   ) {
+    this.base = opts.base ?? "";
     this.idleMs = opts.idleMs ?? 1000;
     this.setTimer = opts.setTimer ?? ((...a: Parameters<typeof setTimeout>) => setTimeout(...a));
     this.clearTimer = opts.clearTimer ?? ((t) => clearTimeout(t));
@@ -109,12 +122,14 @@ export class AutoSaver {
     const sent = this.version;
     this.setStatus("saving");
     try {
-      const r = await this.transport.save(this.id, sent, this.getText());
-      if (r.kind === "conflict") {
+      const r = await this.transport.save(this.id, sent, this.base, false, this.getText());
+      if (r.kind === "conflict" || r.kind === "missing") {
+        this.lastConflict = r.kind === "missing" ? r : { kind: "conflict", disk: r.disk, diskText: r.diskText };
         this.setStatus("conflict");
         this.opts.onConflict?.();
         return;
       }
+      this.base = r.hash;
       this.savedVersion = Math.max(this.savedVersion, sent);
       if (this.version === sent) {
         this.setStatus("clean");

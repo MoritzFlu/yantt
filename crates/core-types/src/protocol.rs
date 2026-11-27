@@ -25,11 +25,14 @@ pub enum Cmd {
     ListDir { dir: Option<VaultPath> },
     /// Open a note.
     Open { path: VaultPath },
-    /// Save `text` for document `id`.
+    /// Save `text` for document `id`. `base` is the hash of the disk content the
+    /// text derives from; `force` writes even if the disk differs or the file is gone.
     Save {
         id: DocId,
         #[ts(type = "number")]
         version: u64,
+        base: ContentHash,
+        force: bool,
         text: String,
     },
     /// Close a document.
@@ -70,7 +73,12 @@ pub struct ThemePayload {
 
 /// Replies to a [`Cmd`].
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 #[ts(export)]
 pub enum Reply {
     Startup {
@@ -97,9 +105,16 @@ pub enum Reply {
         version: u64,
         hash: ContentHash,
     },
+    /// The disk differs from `base`; nothing was written. `disk_text` is `None`
+    /// if the disk content is not UTF-8.
     Conflict {
         id: DocId,
         disk: ContentHash,
+        disk_text: Option<String>,
+    },
+    /// The file is gone; save again with `force` to recreate it.
+    Missing {
+        id: DocId,
     },
     Theme {
         theme: ThemePayload,
@@ -118,8 +133,27 @@ pub enum Reply {
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 #[ts(export)]
 pub enum CoreEvent {
-    ThemeChanged { theme: ThemePayload },
-    Toast { message: String },
+    ThemeChanged {
+        theme: ThemePayload,
+    },
+    Toast {
+        message: String,
+    },
+    /// The file of an open document changed on disk. `text` is `None` if it is not UTF-8.
+    DocChanged {
+        id: DocId,
+        hash: ContentHash,
+        text: Option<String>,
+    },
+    /// The file of an open document is gone.
+    DocMissing {
+        id: DocId,
+    },
+    /// The file of an open document was renamed or moved.
+    DocMoved {
+        id: DocId,
+        path: VaultPath,
+    },
 }
 
 /// Error reported to the UI.
@@ -158,12 +192,78 @@ mod tests {
         let c = Cmd::Save {
             id: DocId(1),
             version: 3,
+            base: ContentHash::of(b"b"),
+            force: false,
             text: "x".into(),
         };
+        let v = serde_json::to_value(&c).unwrap();
         assert_eq!(
-            serde_json::to_value(&c).unwrap(),
-            json!({"type":"save","data":{"id":1,"version":3,"text":"x"}})
+            v,
+            json!({"type":"save","data":{"id":1,"version":3,"base":ContentHash::of(b"b"),"force":false,"text":"x"}})
         );
+        let back: Cmd = serde_json::from_value(v).unwrap();
+        assert!(matches!(
+            back,
+            Cmd::Save {
+                force: false,
+                version: 3,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn reply_conflict_and_missing_shape() {
+        let h = ContentHash::of(b"d");
+        let r = Reply::Conflict {
+            id: DocId(2),
+            disk: h,
+            disk_text: None,
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["type"], "conflict");
+        assert_eq!(v["data"]["diskText"], serde_json::Value::Null);
+        assert!(matches!(
+            serde_json::from_value::<Reply>(v).unwrap(),
+            Reply::Conflict {
+                disk_text: None,
+                ..
+            }
+        ));
+        let m = serde_json::to_value(Reply::Missing { id: DocId(2) }).unwrap();
+        assert_eq!(m, json!({"type":"missing","data":{"id":2}}));
+    }
+
+    #[test]
+    fn doc_events_round_trip() {
+        let h = ContentHash::of(b"d");
+        let e = CoreEvent::DocChanged {
+            id: DocId(1),
+            hash: h,
+            text: Some("t".into()),
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["type"], "docChanged");
+        assert_eq!(v["data"]["text"], "t");
+        assert!(matches!(
+            serde_json::from_value::<CoreEvent>(v).unwrap(),
+            CoreEvent::DocChanged { text: Some(_), .. }
+        ));
+        let e = CoreEvent::DocMissing { id: DocId(1) };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            json!({"type":"docMissing","data":{"id":1}})
+        );
+        let e = CoreEvent::DocMoved {
+            id: DocId(1),
+            path: VaultPath::from_rel("a/b.md").unwrap(),
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["type"], "docMoved");
+        assert!(matches!(
+            serde_json::from_value::<CoreEvent>(v).unwrap(),
+            CoreEvent::DocMoved { .. }
+        ));
     }
 
     #[test]

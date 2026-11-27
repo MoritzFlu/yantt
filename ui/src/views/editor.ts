@@ -14,10 +14,11 @@ import { openRequests } from "./explorer";
 const CONFLICT_MSG = "Changed on disk — autosave paused. Reload support comes in M1.";
 
 export const defaultTransport: SaveTransport = {
-  async save(id, version, text) {
-    const r = await dispatch({ type: "save", data: { id, version, text } });
+  async save(id, version, base, force, text) {
+    const r = await dispatch({ type: "save", data: { id, version, base, force, text } });
     if (r.type === "saved") return { kind: "saved", version: r.data.version, hash: r.data.hash };
-    if (r.type === "conflict") return { kind: "conflict", disk: r.data.disk };
+    if (r.type === "conflict") return { kind: "conflict", disk: r.data.disk, diskText: r.data.diskText };
+    if (r.type === "missing") return { kind: "missing" };
     throw new Error(`unexpected reply: ${r.type}`);
   },
 };
@@ -215,7 +216,7 @@ class EditorPanel implements View {
       root.appendChild(message("Could not open file."));
       return;
     }
-    const { id, text, meta } = reply.data;
+    const { id, text, meta, hash } = reply.data;
     this.docId = id;
     if (this.disposed) {
       void dispatch({ type: "close", data: { id } }).catch(() => {});
@@ -226,6 +227,7 @@ class EditorPanel implements View {
     root.appendChild(host);
 
     const saver = new AutoSaver(id, this.transport, () => this.cm?.state.sliceDoc() ?? "", {
+      base: hash,
       onStatus: () => refreshStatusBar(),
       onConflict: () => {
         toast(CONFLICT_MSG);

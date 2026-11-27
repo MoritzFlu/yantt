@@ -10,6 +10,7 @@ mod clock;
 #[cfg(all(feature = "devhook", debug_assertions))]
 mod devhook;
 mod dispatch;
+mod displaced;
 mod metrics;
 mod state;
 
@@ -59,9 +60,15 @@ fn main() {
         std::env::var_os("YANTT_STATE_FILE")
             .map_or_else(state::default_state_file, std::path::PathBuf::from),
     ));
+    let for_setup = Arc::clone(&app_state);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(app_state);
+        .manage(app_state)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            for_setup.set_emit(Arc::new(move |ev| emit_core(&handle, &ev)));
+            Ok(())
+        });
     // Dev-only automation hook for scripts/gui (never in release builds).
     #[cfg(all(feature = "devhook", debug_assertions))]
     let builder = builder

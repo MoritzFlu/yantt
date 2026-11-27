@@ -96,9 +96,11 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let inner = &mut *guard;
-    match cmd {
+    // Work to start once the lock is released.
+    let mut after: Option<crate::displaced::Job> = None;
+    let reply = match cmd {
         Cmd::GetStartup => {
-            ensure_vault(inner);
+            ensure_vault(app, inner);
             let dir = inner.persisted.vault.clone().filter(|p| p.is_dir());
             let id = inner.persisted.theme.as_deref().unwrap_or(DEFAULT_THEME);
             let theme = theme_payload(id)
@@ -119,6 +121,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             }
             let report = init_vault(&RealFs, dir).map_err(map_vault)?;
             let vault = open_root(dir);
+            scan_leftovers(app, &vault);
             let root = vault.root().to_path_buf();
             inner.persisted.vault = Some(root.clone());
             inner.vault = Some(vault);
@@ -129,7 +132,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             })
         }
         Cmd::ListDir { dir } => {
-            ensure_vault(inner);
+            ensure_vault(app, inner);
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let abs = match &dir {
                 Some(d) => d.resolve(vault.root()).map_err(|e| map_vault(e.into()))?,
@@ -160,7 +163,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::Dir { entries })
         }
         Cmd::Open { path } => {
-            ensure_vault(inner);
+            ensure_vault(app, inner);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
             let opened = vault.open(&path).map_err(map_vault)?;
             Ok(Reply::Opened {
@@ -171,23 +174,43 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 hash: opened.hash,
             })
         }
-        Cmd::Save { id, version, text } => {
-            ensure_vault(inner);
+        Cmd::Save {
+            id,
+            version,
+            base,
+            force,
+            text,
+        } => {
+            ensure_vault(app, inner);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
-            // M0 behaviour until the protocol carries `base`: the last known disk hash.
-            let base = vault
-                .disk(id)
-                .ok_or_else(|| err(UiErrorKind::NotFound, "unknown document"))?;
+            let label = vault
+                .path(id)
+                .map_or_else(String::new, |p| p.as_str().to_owned());
             let req = SaveRequest {
                 version,
                 base,
                 text: &text,
-                force: false,
+                force,
             };
             match vault.save(id, req).map_err(map_vault)? {
-                SaveOutcome::Saved { version, hash, .. } => Ok(Reply::Saved { id, version, hash }),
-                SaveOutcome::Conflict { disk, .. } => Ok(Reply::Conflict { id, disk }),
-                SaveOutcome::Missing => Err(err(UiErrorKind::NotFound, "file was deleted")),
+                SaveOutcome::Saved {
+                    version,
+                    hash,
+                    displaced,
+                } => {
+                    after = displaced.map(|path| crate::displaced::Job {
+                        path,
+                        label,
+                        unchanged: Some(base),
+                    });
+                    Ok(Reply::Saved { id, version, hash })
+                }
+                SaveOutcome::Conflict { disk, disk_text } => Ok(Reply::Conflict {
+                    id,
+                    disk,
+                    disk_text,
+                }),
+                SaveOutcome::Missing => Ok(Reply::Missing { id }),
             }
         }
         Cmd::Close { id } => {
@@ -204,7 +227,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::Theme { theme })
         }
         Cmd::PasteImage { note } => {
-            ensure_vault(inner);
+            ensure_vault(app, inner);
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let (root_before, png) =
                 clipboard.ok_or_else(|| err(UiErrorKind::Internal, "clipboard not read"))?;
@@ -222,17 +245,37 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::ImageSaved { path })
         }
         Cmd::ReportMetric { .. } | Cmd::GetMetrics => unreachable!("handled above"),
+    };
+    drop(guard);
+    if let Some(job) = after {
+        drop(crate::displaced::spawn(
+            job,
+            app.conflicts_dir(),
+            app.emitter(),
+        ));
     }
+    reply
 }
 
 /// Opens the persisted notes folder on first use. Views restored from the
 /// saved layout may dispatch before `GetStartup`.
-fn ensure_vault(inner: &mut Inner) {
+fn ensure_vault(app: &AppState, inner: &mut Inner) {
     if inner.vault.is_none()
         && let Some(d) = inner.persisted.vault.clone().filter(|p| p.is_dir())
     {
-        inner.vault = Some(open_root(&d));
+        let vault = open_root(&d);
+        scan_leftovers(app, &vault);
+        inner.vault = Some(vault);
     }
+}
+
+/// Handles `.yantt-displaced-*` files left by an earlier run, in the background.
+fn scan_leftovers(app: &AppState, vault: &Vault<RealFs>) {
+    drop(crate::displaced::spawn_startup_scan(
+        vault.root().to_path_buf(),
+        app.conflicts_dir(),
+        app.emitter(),
+    ));
 }
 
 fn no_vault() -> UiError {
@@ -248,7 +291,7 @@ fn lock_metrics(app: &AppState) -> std::sync::MutexGuard<'_, Vec<(String, f64)>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yantt_core_types::DocId;
+    use yantt_core_types::{ContentHash, DocId};
 
     fn app(dir: &Path) -> AppState {
         AppState::new(dir.join("state/state.json"))
@@ -360,7 +403,7 @@ mod tests {
         let a = app(d.path());
         open_vault(&a, &v);
         let path = VaultPath::from_rel("x.md").unwrap();
-        let Reply::Opened { id, text, .. } = dispatch(&a, Cmd::Open { path }).unwrap() else {
+        let Reply::Opened { id, text, hash, .. } = dispatch(&a, Cmd::Open { path }).unwrap() else {
             panic!()
         };
         assert_eq!(text, "old\n");
@@ -369,17 +412,25 @@ mod tests {
             Cmd::Save {
                 id,
                 version: 1,
+                base: hash,
+                force: false,
                 text: "new\n".into(),
             },
         )
         .unwrap();
         assert!(matches!(reply, Reply::Saved { version: 1, .. }));
         assert_eq!(std::fs::read_to_string(v.join("x.md")).unwrap(), "new\n");
+        let Reply::Saved { hash: new_hash, .. } = reply else {
+            panic!()
+        };
+        assert_eq!(new_hash, ContentHash::of(b"new\n"));
         let error = dispatch(
             &a,
             Cmd::Save {
                 id,
                 version: 1,
+                base: ContentHash::of(b""),
+                force: false,
                 text: "z".into(),
             },
         )
@@ -391,11 +442,92 @@ mod tests {
             Cmd::Save {
                 id: DocId(99),
                 version: 1,
+                base: ContentHash::of(b""),
+                force: false,
                 text: String::new(),
             },
         )
         .unwrap_err();
         assert_eq!(error.kind, UiErrorKind::NotFound);
+    }
+
+    #[test]
+    fn save_conflict_force_and_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let v = d.path().join("n");
+        std::fs::create_dir(&v).unwrap();
+        std::fs::write(v.join("x.md"), "old\n").unwrap();
+        let a = app(d.path());
+        open_vault(&a, &v);
+        let path = VaultPath::from_rel("x.md").unwrap();
+        let Reply::Opened { id, hash, .. } = dispatch(&a, Cmd::Open { path }).unwrap() else {
+            panic!()
+        };
+        std::fs::write(v.join("x.md"), "agent\n").unwrap();
+        let save = |version, base, force| Cmd::Save {
+            id,
+            version,
+            base,
+            force,
+            text: "mine\n".into(),
+        };
+        let r = dispatch(&a, save(1, hash, false)).unwrap();
+        let Reply::Conflict {
+            disk, disk_text, ..
+        } = r
+        else {
+            panic!("expected conflict")
+        };
+        assert_eq!(disk, ContentHash::of(b"agent\n"));
+        assert_eq!(disk_text.as_deref(), Some("agent\n"));
+        assert_eq!(std::fs::read_to_string(v.join("x.md")).unwrap(), "agent\n");
+        // With the disk hash as base the save goes through.
+        let r = dispatch(&a, save(2, disk, false)).unwrap();
+        assert!(matches!(r, Reply::Saved { version: 2, .. }));
+        // Force overrides a stale base.
+        let r = dispatch(&a, save(3, hash, true)).unwrap();
+        assert!(matches!(r, Reply::Saved { version: 3, .. }));
+    }
+
+    #[test]
+    fn save_cleans_up_displaced_file_in_background() {
+        let d = tempfile::tempdir().unwrap();
+        let v = d.path().join("n");
+        std::fs::create_dir(&v).unwrap();
+        std::fs::write(v.join("x.md"), "old\n").unwrap();
+        let a = app(d.path());
+        open_vault(&a, &v);
+        let path = VaultPath::from_rel("x.md").unwrap();
+        let Reply::Opened { id, hash, .. } = dispatch(&a, Cmd::Open { path }).unwrap() else {
+            panic!()
+        };
+        let r = dispatch(
+            &a,
+            Cmd::Save {
+                id,
+                version: 1,
+                base: hash,
+                force: false,
+                text: "new\n".into(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(r, Reply::Saved { .. }));
+        let leftovers = || {
+            std::fs::read_dir(&v).unwrap().flatten().any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".yantt-displaced-")
+            })
+        };
+        for _ in 0..100 {
+            if !leftovers() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!leftovers());
+        assert!(!a.conflicts_dir().exists());
     }
 
     #[test]
@@ -537,6 +669,8 @@ mod tests {
             Cmd::Save {
                 id: id_a,
                 version: 1,
+                base: ContentHash::of(b""),
+                force: false,
                 text: "evil\n".into(),
             },
         )

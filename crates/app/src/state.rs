@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use yantt_core_types::CoreEvent;
 use yantt_vault::Vault;
 use yantt_vault::fs::{Fs, RealFs};
 
@@ -69,6 +70,9 @@ pub fn store(path: &Path, p: &Persisted) -> io::Result<()> {
     RealFs.write_atomic(path, &data)
 }
 
+/// Sends a core event to the UI.
+pub type EmitFn = Arc<dyn Fn(CoreEvent) + Send + Sync>;
+
 /// Mutable state behind the lock.
 pub struct Inner {
     /// Persisted settings.
@@ -94,6 +98,9 @@ pub struct AppState {
     pub started: Instant,
     /// Reads the clipboard image as PNG bytes (replaceable in tests).
     pub clipboard: fn() -> Result<Vec<u8>, String>,
+    /// Event sink; a no-op until `main` installs the Tauri emitter. Behind a lock
+    /// because Tauri's handle only exists once the app is being set up.
+    emit: Mutex<EmitFn>,
 }
 
 impl AppState {
@@ -109,6 +116,30 @@ impl AppState {
             metrics: Mutex::new(Vec::new()),
             started: Instant::now(),
             clipboard: crate::clipboard::read_clipboard_png,
+            emit: Mutex::new(Arc::new(|_| {})),
         }
+    }
+
+    /// Installs the event sink.
+    pub fn set_emit(&self, f: EmitFn) {
+        *self
+            .emit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = f;
+    }
+
+    /// The current event sink (a handle that stays valid after `set_emit`
+    /// replaces it, for use on background threads).
+    pub fn emitter(&self) -> EmitFn {
+        let slot = self
+            .emit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(&slot)
+    }
+
+    /// Directory for conflict copies.
+    pub fn conflicts_dir(&self) -> PathBuf {
+        crate::displaced::conflicts_dir(&self.state_file)
     }
 }

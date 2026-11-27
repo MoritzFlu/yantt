@@ -16,7 +16,7 @@ import { AutoSaver, type SaveTransport } from "../src/editor/autosave";
 import { flushAll, installCloseFlush, trackSaver } from "../src/views/editor";
 
 const never: SaveTransport = { save: () => new Promise(() => {}) };
-const conflict: SaveTransport = { save: async () => ({ kind: "conflict", disk: "x" }) };
+const conflict: SaveTransport = { save: async () => ({ kind: "conflict", disk: "x", diskText: null }) };
 const ok: SaveTransport = { save: async (_i, v) => ({ kind: "saved", version: v, hash: "h" }) };
 
 let untrack: (() => void)[] = [];

@@ -4,16 +4,18 @@ import { AutoSaver, type SaveTransport } from "../src/editor/autosave";
 type Res = Parameters<Parameters<Promise<Awaited<ReturnType<SaveTransport["save"]>>>["then"]>[0] & object>[0];
 
 function fake() {
-  const calls: { version: number; text: string; resolve(r: Res): void; reject(e: unknown): void }[] = [];
+  const calls: { version: number; base: string; force: boolean; text: string; resolve(r: Res): void; reject(e: unknown): void }[] = [];
   let inflight = 0;
   let maxInflight = 0;
   const transport: SaveTransport = {
-    save(_id, version, text) {
+    save(_id, version, base, force, text) {
       inflight++;
       maxInflight = Math.max(maxInflight, inflight);
       return new Promise((resolve, reject) => {
         calls.push({
           version,
+          base,
+          force,
           text,
           resolve: (r) => {
             inflight--;
@@ -106,15 +108,46 @@ describe("AutoSaver", () => {
     const s = new AutoSaver(1, f.transport, () => "t", { onConflict });
     s.edited();
     await vi.advanceTimersByTimeAsync(1000);
-    f.calls[0]!.resolve({ kind: "conflict", disk: "d" });
+    f.calls[0]!.resolve({ kind: "conflict", disk: "d", diskText: "disk text" });
     await tick();
     expect(s.status).toBe("conflict");
+    expect(s.lastConflict).toEqual({ kind: "conflict", disk: "d", diskText: "disk text" });
     expect(onConflict).toHaveBeenCalledOnce();
     s.edited();
     await s.flush();
     await vi.advanceTimersByTimeAsync(5000);
     expect(f.calls.length).toBe(1);
     expect(s.status).toBe("conflict");
+  });
+
+  it("missing halts like a conflict and is recorded", async () => {
+    const f = fake();
+    const onConflict = vi.fn();
+    const s = new AutoSaver(1, f.transport, () => "t", { onConflict });
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    f.calls[0]!.resolve({ kind: "missing" });
+    await tick();
+    expect(s.status).toBe("conflict");
+    expect(s.lastConflict).toEqual({ kind: "missing" });
+    expect(onConflict).toHaveBeenCalledOnce();
+    s.edited();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.calls.length).toBe(1);
+  });
+
+  it("sends base from Opened and updates it from Saved", async () => {
+    const f = fake();
+    const s = new AutoSaver(1, f.transport, () => "t", { base: "h0" });
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.calls[0]!.base).toBe("h0");
+    expect(f.calls[0]!.force).toBe(false);
+    f.calls[0]!.resolve({ kind: "saved", version: 1, hash: "h1" });
+    await tick();
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.calls[1]!.base).toBe("h1");
   });
 
   it("error then edited retries with a higher version", async () => {
