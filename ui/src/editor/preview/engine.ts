@@ -4,6 +4,7 @@ import { syntaxTree } from "@codemirror/language";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { syntaxes, type DecorateCtx, type Syntax } from "../../registry";
 import { revealed } from "./reveal";
+import { timed } from "../../devperf";
 
 export interface Built {
   decorations: DecorationSet;
@@ -63,6 +64,10 @@ class PreviewPlugin {
   }
 
   update(u: ViewUpdate): void {
+    timed("plugin.update", () => this.run(u));
+  }
+
+  private run(u: ViewUpdate): void {
     const changed = u.docChanged || u.viewportChanged || u.selectionSet || this.stale || u.startState.facet(notePath) !== u.state.facet(notePath);
     if (!changed) return;
     if (u.view.composing) {

@@ -4,6 +4,7 @@ import { Decoration, type DecorationSet, EditorView, type WidgetType } from "@co
 import type { SyntaxNodeRef } from "@lezer/common";
 import { revealed } from "./reveal";
 import { notePath } from "./note-path";
+import { timed } from "../../devperf";
 
 /** Builds the block widget replacing a node, or null to leave the node as source. */
 export type BlockBuild = (node: SyntaxNodeRef, state: EditorState) => WidgetType | null;
@@ -146,7 +147,7 @@ function update(value: Value, tr: Transaction): Value {
  */
 export const blockField = StateField.define<Value>({
   create,
-  update,
+  update: (v, tr) => timed("block.update", () => update(v, tr)),
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 });
 

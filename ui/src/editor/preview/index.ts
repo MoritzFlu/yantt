@@ -17,7 +17,9 @@ function registerBuiltins(): void {
 }
 
 /** Live-preview extension: inline decorations from the registered syntaxes plus hovers. */
-export function livePreview(): Extension {
+export function livePreview(only?: "plugin" | "block"): Extension {
   registerBuiltins();
+  if (only === "plugin") return [previewPlugin];
+  if (only === "block") return [blockField];
   return [previewPlugin, blockField, hoverExtension(), linkClick()];
 }

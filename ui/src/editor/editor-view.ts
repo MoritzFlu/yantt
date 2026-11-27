@@ -1,4 +1,4 @@
-import { Compartment, EditorState } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, highlightSpecialChars, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import type { DocMeta, Eol } from "../gen";
@@ -54,12 +54,36 @@ const theme = EditorView.theme({
   ".cm-activeLine": { backgroundColor: "var(--y-editor-line-hl)" },
 });
 
-export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, onChange: () => void, path = ""): EditorView {
-  const pathSlot = new Compartment();
-  const state = EditorState.create({
-    doc: text,
-    extensions: [
-      EditorState.lineSeparator.of(separatorFor(meta.eol)),
+/** Dev-only extension selection for cost attribution (see devhandle.ts). */
+export interface DevConfig {
+  /** "all" (default), "none", or only the ViewPlugin / only the block StateField. */
+  preview?: "all" | "none" | "plugin" | "block";
+  marks?: boolean;
+  /** Plain CM6: no markdown, no highlighting, no preview, no marks. */
+  plain?: boolean;
+  /** Markdown language only: "nocode" drops nested code-fence languages. Default "full". */
+  md?: "full" | "nocode";
+  highlight?: boolean;
+}
+
+function extensions(sep: string, onChange: () => void, pathSlot: Compartment, path: string, cfg: DevConfig): Extension[] {
+  if (cfg.plain) {
+    return [
+      cfg.md ? markdown({ base: markdownLanguage, codeLanguages: cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension] }) : [],
+      cfg.highlight ? syntaxHighlighting(previewHighlight) : [],
+      EditorState.lineSeparator.of(sep),
+      EditorView.lineWrapping,
+      history(),
+      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      drawSelection(),
+      highlightActiveLine(),
+      highlightSpecialChars({ specialChars: SPECIALS }),
+      theme,
+    ];
+  }
+  const preview = cfg.preview ?? "all";
+  return [
+      EditorState.lineSeparator.of(sep),
       EditorView.lineWrapping,
       history(),
       keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
@@ -70,13 +94,28 @@ export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, o
         // External (disk) changes are not user edits: they must not schedule a save.
         if (u.docChanged && !u.transactions.some((t) => t.annotation(externalChange))) onChange();
       }),
-      markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [MarkExtension, MathExtension] }),
-      syntaxHighlighting(previewHighlight),
+      markdown({ base: markdownLanguage, codeLanguages: cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension] }),
+      cfg.highlight === false ? [] : syntaxHighlighting(previewHighlight),
       pathSlot.of(notePath.of(path)),
-      livePreview(),
-      externalMarks(),
+      preview === "none" ? [] : livePreview(preview === "all" ? undefined : preview),
+      cfg.marks === false ? [] : externalMarks(),
       theme,
-    ],
+  ];
+}
+
+/** Dev only: reconfigures an editor with a reduced extension set (keeps document and selection). */
+export function devReconfigure(view: EditorView, cfg: DevConfig): void {
+  const pathSlot = new Compartment();
+  const path = view.state.facet(notePath);
+  notePathSlot.set(view, pathSlot);
+  view.dispatch({ effects: StateEffect.reconfigure.of(extensions(view.state.facet(EditorState.lineSeparator) ?? "\n", () => {}, pathSlot, path, cfg)) });
+}
+
+export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, onChange: () => void, path = ""): EditorView {
+  const pathSlot = new Compartment();
+  const state = EditorState.create({
+    doc: text,
+    extensions: extensions(separatorFor(meta.eol), onChange, pathSlot, path, {}),
   });
   const view = new EditorView({ state, parent });
   notePathSlot.set(view, pathSlot);
