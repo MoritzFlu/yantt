@@ -12,5 +12,8 @@
     "jsdom": "31.0.1",
     "typescript": "5.9.3",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "dockview-core": "8.10.0"
   }
 }

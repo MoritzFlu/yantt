@@ -1,0 +1,150 @@
+#app {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  grid-template-rows: 1fr 22px;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.y-activity {
+  grid-column: 1;
+  grid-row: 1;
+  background: var(--y-ui-bg-alt);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.y-activity-top,
+.y-activity-bottom {
+  display: flex;
+  flex-direction: column;
+}
+.y-activity-item {
+  all: unset;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--y-ui-fg-muted);
+  border-left: 2px solid transparent;
+}
+.y-activity-item:hover,
+.y-activity-item.active {
+  color: var(--y-ui-fg);
+}
+.y-activity-item.active {
+  border-left-color: var(--y-accent);
+}
+
+.y-dock {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--y-ui-bg);
+}
+
+.y-status {
+  grid-column: 1 / span 2;
+  grid-row: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 0 8px;
+  font-size: 12px;
+  background: var(--y-panel-status-bg);
+  color: var(--y-panel-status-fg);
+}
+.y-status-left,
+.y-status-right {
+  display: flex;
+  gap: 12px;
+}
+.y-status-item.clickable {
+  cursor: pointer;
+}
+
+/* dockview theme: only --dv-* variables, driven by --y-* */
+.dockview-theme-yantt {
+  --dv-tabs-and-actions-container-height: 35px;
+  --dv-tabs-and-actions-container-font-size: 13px;
+  --dv-tab-font-size: 13px;
+  --dv-border-radius: 0px;
+  --dv-tab-margin: 0;
+  --dv-spacing-padding: 0px;
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: transparent;
+  --dv-separator-border: transparent;
+  --dv-tab-divider-color: transparent;
+  --dv-paneview-header-border-color: transparent;
+  --dv-group-view-background-color: var(--y-editor-bg);
+  --dv-tabs-and-actions-container-background-color: var(--y-ui-bg);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--y-ui-bg);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--y-ui-bg);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--y-ui-bg);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--y-ui-bg);
+  --dv-activegroup-visiblepanel-tab-color: var(--y-ui-fg);
+  --dv-activegroup-hiddenpanel-tab-color: var(--y-ui-fg-muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--y-ui-fg-muted);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--y-ui-fg-muted);
+  --dv-drag-over-background-color: var(--y-ui-selection);
+  --dv-drag-over-border-color: transparent;
+  --dv-tabs-container-scrollbar-color: var(--y-ui-fg-muted);
+  --dv-icon-hover-background-color: var(--y-ui-selection);
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 13px;
+  height: 100%;
+}
+.dockview-theme-yantt .dv-tab {
+  height: 35px;
+}
+
+.y-view {
+  height: 100%;
+  overflow: auto;
+}
+.y-muted {
+  color: var(--y-ui-fg-muted);
+  padding: 8px;
+}
+.y-centered {
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.y-explorer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--y-ui-bg);
+}
+.y-lens-strip {
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+}
+.y-lens {
+  all: unset;
+  cursor: pointer;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--y-ui-fg-muted);
+}
+.y-lens.active {
+  color: var(--y-ui-fg);
+  background: var(--y-ui-selection);
+}
+.y-lens:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.y-explorer-tree {
+  flex: 1;
+  overflow: auto;
+}
