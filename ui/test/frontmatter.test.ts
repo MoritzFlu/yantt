@@ -62,6 +62,20 @@ describe("frontmatter in the editor", () => {
     expect(frontmatterEnd("--- x\na: 1\n---\n")).toBe(-1);
   });
 
+  it("the 64 KiB cap counts UTF-8 bytes like the index", () => {
+    const close = "---\n";
+    // "é" is 2 bytes: 16 Ki chars = 32 KiB, 32 Ki chars = 64 KiB.
+    const fits = (n: number) => `---\n${"é".repeat(n)}\n${close}`;
+    const total = (n: number) => new TextEncoder().encode(fits(n)).length - 1; // block without the final newline
+    const ok = 32 * 1024 - 4; // 4 + 2*ok + 1 + 3 = 64 KiB
+    expect(total(ok)).toBe(64 * 1024);
+    expect(frontmatterEnd(fits(ok))).toBeGreaterThan(0);
+    expect(frontmatterEnd(fits(ok + 1))).toBe(-1);
+    // as characters the longer block is far below the cap
+    expect(fits(ok + 1).length).toBeLessThan(64 * 1024);
+    expect(frontmatterEnd("---\n" + "a".repeat(60 * 1024) + "\n---\n")).toBeGreaterThan(0);
+  });
+
   it("shows dim chips for type, topics and created when the caret is elsewhere", () => {
     const v = mk(DOC, DOC.length);
     const w = widgets(v);

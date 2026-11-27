@@ -251,6 +251,64 @@ fn rename_to_other_name_moves_and_later_save_writes_new_path() {
     assert!(f.changed(id).is_empty());
 }
 
+#[test]
+fn core_move_of_open_dirty_note_retargets_rekeys_journal_and_saves_new_path() {
+    let f = fx();
+    write_note(&f.root, "inbox/a.md", "one\n");
+    std::fs::create_dir_all(f.root.join("ideas")).unwrap();
+    let (id, base) = f.open("inbox/a.md");
+    let r = dispatch(
+        &f.app,
+        Cmd::Journal {
+            id,
+            base,
+            text: "typed".into(),
+            version: 1,
+        },
+    )
+    .unwrap();
+    assert!(matches!(r, Reply::Ok), "{r:?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let r = dispatch(
+            &f.app,
+            Cmd::Move {
+                from: vp("inbox/a.md"),
+                to: vp("ideas/a.md"),
+                expect: Some(base),
+            },
+        );
+        match r {
+            Ok(Reply::Moved { .. }) => break,
+            Err(e) if Instant::now() < deadline && format!("{e:?}").contains("Busy") => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => panic!("move failed: {r:?}"),
+        }
+    }
+    let e = f.wait(
+        "DocMoved",
+        |e| matches!(e, CoreEvent::DocMoved { id: i, .. } if *i == id),
+    );
+    assert!(matches!(e, CoreEvent::DocMoved { path, .. } if path.as_str() == "ideas/a.md"));
+    let files: Vec<String> = std::fs::read_dir(f.app.journal_dir())
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .collect();
+    assert_eq!(files.len(), 1, "exactly one journal file after the move");
+    assert!(
+        files[0].contains("ideas/a.md") && files[0].contains("typed"),
+        "{}",
+        files[0]
+    );
+    assert!(!files[0].contains("inbox/a.md"), "{}", files[0]);
+    let r = f.save(id, 2, base, "new\n", false);
+    assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
+    assert_eq!(std::fs::read(f.root.join("ideas/a.md")).unwrap(), b"new\n");
+    assert!(!f.root.join("inbox/a.md").exists());
+}
+
 fn names(dir: &Path, prefix: &str) -> Vec<String> {
     std::fs::read_dir(dir)
         .map(|r| {

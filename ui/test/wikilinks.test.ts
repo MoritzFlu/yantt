@@ -11,7 +11,7 @@ import { openWikiLinkAt, wikiCompletions } from "../src/editor/preview/syntax/wi
 import { parseWikiInner } from "../src/editor/preview/parser/wikilink";
 import { findHeading, jumpTo, openNoteAt, setNoteOpenImpl } from "../src/editor/navigate";
 import { livePreview } from "../src/editor/preview";
-import { resetNotesCache, listNotes } from "../src/notes/cache";
+import { resetNotesCache, listNotes, resolveWikiTarget } from "../src/notes/cache";
 import { setInvoke } from "../src/ipc";
 import type { DocMeta, NoteSummary } from "../src/gen";
 
@@ -201,5 +201,49 @@ describe("[[ completion", () => {
     setInvoke(async () => ({ type: "candidates", data: { items: [], indexing: true } }));
     expect(await wikiCompletions(ctx(mk("plain text")))).toBeNull();
     expect(await wikiCompletions(ctx(mk("a [[b")))).toBeNull();
+  });
+
+  it("inserts the shortest unique path suffix when the stem is ambiguous", async () => {
+    resetNotesCache();
+    const notes = [N("projects/todo.md", "Todo"), N("home/todo.md", "Todo"), N("a/b/Todo.md", "Todo"), N("ebpf.md", "eBPF")];
+    setInvoke(async (_c, a) => {
+      const cmd = a!.cmd as { type: string };
+      if (cmd.type === "listNotes") return { type: "notes", data: { notes, indexing: false } };
+      return { type: "candidates", data: { items: notes.slice(0, 2).concat(notes[3]!).map((n) => ({ stem: n.path.replace(/^.*\//, "").replace(/\.md$/, ""), title: n.title, path: n.path })), indexing: false } };
+    });
+    const v = mk("see [[to");
+    const res = (await wikiCompletions(ctx(v)))!;
+    const apply = (i: number) => {
+      const w = mk("see [[to");
+      const o = res.options[i]!;
+      (o.apply as (v: EditorView, c: unknown, f: number, t: number) => void)(w, o, 6, w.state.selection.main.head);
+      return w.state.doc.toString();
+    };
+    expect(apply(0)).toBe("see [[projects/todo]]");
+    expect(apply(1)).toBe("see [[home/todo]]");
+    expect(apply(2)).toBe("see [[ebpf]]");
+    // the inserted target resolves to the chosen note
+    expect(resolveWikiTarget(notes, "projects/todo")).toMatchObject({ note: { path: "projects/todo.md" }, ambiguous: false });
+  });
+
+  it("is quiet inside code and frontmatter", async () => {
+    setInvoke(async () => ({ type: "candidates", data: { items: [{ stem: "x", title: "x", path: "x.md" }], indexing: false } }));
+    expect(await wikiCompletions(ctx(mk("`a [[x`\n\ntext")  ))).toBeNull();
+    const inline = "`a [[x`";
+    expect(await wikiCompletions(ctx(mk(inline, inline.length - 1)))).toBeNull();
+    const fence = "```\n[[x\n```\n";
+    expect(await wikiCompletions(ctx(mk(fence, 7)))).toBeNull();
+    const code = "    [[x\n";
+    expect(await wikiCompletions(ctx(mk(code, 7)))).toBeNull();
+    const fm = "---\ntitle: [[x\n---\nbody";
+    expect(await wikiCompletions(ctx(mk(fm, 15)))).toBeNull();
+    const ok = "text [[x";
+    expect(await wikiCompletions(ctx(mk(ok)))).not.toBeNull();
+  });
+
+  it("is an additional language-data source, not an override of other sources", () => {
+    const v = mk("see [[ts");
+    const srcs = v.state.languageDataAt<unknown>("autocomplete", 6);
+    expect(srcs).toContain(wikiCompletions);
   });
 });

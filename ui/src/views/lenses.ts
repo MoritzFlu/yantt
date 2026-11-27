@@ -56,6 +56,13 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e);
 }
 
+/** A triage write lost the race against a disk change (`stale: ...` / `conflict: ...` from the core). */
+export function isStaleError(e: unknown): boolean {
+  if (typeof e !== "object" || e === null) return false;
+  const { kind, message } = e as { kind?: unknown; message?: unknown };
+  return kind === "staleVersion" || (typeof message === "string" && /^(stale|conflict)\b/i.test(message));
+}
+
 /** Known values filtered by the typed text, with the typed text itself first (free text is allowed). */
 function withFreeText(known: string[], query: string, what: string): Item[] {
   const q = query.trim();
@@ -185,7 +192,16 @@ export class LensPanel {
       toast(`${path} is not in the index`);
       return;
     }
-    const run = (p: Promise<void>): void => void p.then(() => this.refresh()).catch((e) => toast(errText(e)));
+    const run = (p: Promise<void>): void =>
+      void p
+        .then(() => this.refresh())
+        .catch((e) => {
+          if (isStaleError(e)) {
+            invalidateNotes();
+            void this.refresh();
+            toast("Note changed on disk — try again");
+          } else toast(errText(e));
+        });
     const pick = (placeholder: string, known: string[], what: string, onPick: (v: string) => void, free: boolean): void => {
       openQuickInput({
         placeholder,

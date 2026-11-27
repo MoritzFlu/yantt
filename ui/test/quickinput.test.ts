@@ -177,6 +177,35 @@ describe("quick open", () => {
     expect(d.open).toHaveBeenCalledWith("x/m.md", { line: 7 });
   });
 
+  it("`type:meeting foo` searches the core and opens the hit; line 0 opens without a jump", async () => {
+    const d = deps({
+      search: vi.fn(async () => ({
+        hits: [{ path: "meeting-tsn.md", title: "TSN Sync", type: "meeting", topics: [], line: 0, snippet: "" }],
+        total: 1,
+        partial: false,
+        indexing: false,
+      })),
+    });
+    openQuickOpen(d);
+    await tick();
+    type("type:meeting foo");
+    await tick();
+    expect(d.search).toHaveBeenCalledWith("type:meeting foo", 50);
+    expect(rows()).toEqual(["TSN Sync"]);
+    key("Enter");
+    expect(d.open).toHaveBeenCalledWith("meeting-tsn.md", undefined);
+  });
+
+  it("`Deep Dive#` with an empty heading opens the note without a heading", async () => {
+    const d = deps();
+    openQuickOpen(d);
+    await tick();
+    type("deep dive#");
+    expect(rows()).toEqual(["Deep Dive"]);
+    key("Enter");
+    expect(d.open).toHaveBeenCalledWith("a/b/deep.md", undefined);
+  });
+
   it("shows an indexing placeholder that cannot be picked", async () => {
     const d = deps({ notes: vi.fn(async () => ({ notes: [], indexing: true })) });
     openQuickOpen(d);

@@ -133,6 +133,22 @@ describe("Explorer lenses", () => {
     expect(lens.move).toHaveBeenCalledWith("inbox/i1.md", "ideas/new/i1.md", "h-inbox/i1.md");
   });
 
+  it("Inbox triage: a stale/conflict error invalidates the cache, refreshes and toasts", async () => {
+    const { root, tree, lens } = mk({ move: vi.fn(async () => Promise.reject({ kind: "io", message: "stale: current=abc" })) });
+    await tree.setLens("Inbox");
+    key(root, "ArrowDown");
+    key(root, "m");
+    await tick();
+    await tick();
+    await typeIn("ideas");
+    const before = (lens.notes as ReturnType<typeof vi.fn>).mock.calls.length;
+    await enter();
+    await tick();
+    await tick();
+    expect([...document.querySelectorAll(".y-toast")].map((t) => t.textContent)).toContain("Note changed on disk — try again");
+    expect((lens.notes as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(before);
+  });
+
   it("triage without a selected note toasts", async () => {
     const { root, tree } = mk();
     await tree.setLens("Inbox");

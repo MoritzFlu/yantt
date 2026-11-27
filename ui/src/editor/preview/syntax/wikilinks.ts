@@ -1,11 +1,11 @@
 import { Decoration, EditorView, ViewPlugin } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
-import type { EditorState, Extension, Range } from "@codemirror/state";
+import { EditorState, type Extension, type Range } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import { autocompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import type { Hover, Syntax } from "../../../registry";
 import { dispatch } from "../../../ipc";
-import { cachedNotes, listNotes, onNotesChange, resolveWikiTarget } from "../../../notes/cache";
+import { cachedNotes, linkTargetFor, listNotes, onNotesChange, resolveWikiTarget } from "../../../notes/cache";
 import { toast } from "../../../shell/toast";
 import { openNoteAt, jumpTo } from "../../navigate";
 import type { PreviewFeature } from "../feature";
@@ -163,14 +163,27 @@ const refresher = ViewPlugin.fromClass(
   },
 );
 
-/** Completion of `[[prefix` from the index: inserts `stem]]`. */
+const NO_COMPLETION = new Set(["InlineCode", "FencedCode", "CodeBlock", "Frontmatter"]);
+
+function inCode(state: EditorState, pos: number): boolean {
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
+    if (NO_COMPLETION.has(n.name)) return true;
+  }
+  return false;
+}
+
+/** Completion of `[[prefix` from the index: inserts the stem (or the shortest unique path when the stem is ambiguous) and `]]`. */
 export async function wikiCompletions(context: CompletionContext): Promise<CompletionResult | null> {
   const m = context.matchBefore(/\[\[[^\[\]\n|#]*/);
   if (!m) return null;
+  if (inCode(context.state, context.pos)) return null;
   const prefix = m.text.slice(2);
   const r = await dispatch({ type: "complete", data: { kind: "wikiLink", prefix } });
   if (r.type !== "candidates" || r.data.indexing || r.data.items.length === 0) return null;
-  const options: Completion[] = r.data.items.map((c, i) => ({
+  const notes = (await listNotes().catch(() => null))?.notes ?? cachedNotes();
+  const options: Completion[] = r.data.items.map((c, i) => {
+    const target = notes ? linkTargetFor(notes, c.path) : c.stem;
+    return {
     label: c.stem,
     detail: c.title !== c.stem ? c.title : "",
     info: c.path,
@@ -178,16 +191,21 @@ export async function wikiCompletions(context: CompletionContext): Promise<Compl
     apply(view, _c, from, to) {
       const closed = view.state.sliceDoc(to, to + 2) === "]]";
       view.dispatch({
-        changes: { from, to, insert: closed ? c.stem : `${c.stem}]]` },
-        selection: { anchor: from + c.stem.length + 2 },
+        changes: { from, to, insert: closed ? target : `${target}]]` },
+        selection: { anchor: from + target.length + 2 },
         userEvent: "input.complete",
       });
     },
-  }));
+    } satisfies Completion;
+  });
   return { from: m.from + 2, options, filter: false };
 }
 
-const completion = autocompletion({ override: [wikiCompletions], icons: false });
+/** An additional source (language data), so other completion sources keep working. */
+const completion: Extension = [
+  autocompletion({ icons: false }),
+  EditorState.languageData.of(() => [{ autocomplete: wikiCompletions }]),
+];
 
 /** Wiki-links: pill, Ctrl+click, `[[` autocomplete, hover with the target path. */
 export const wikiLinkFeature: PreviewFeature = {

@@ -12,11 +12,16 @@ export function frontmatterEnd(text: string): number {
   if (!/^---[ \t]*(\r?\n|$)/.test(text)) return -1;
   let pos = text.indexOf("\n") + 1;
   if (pos === 0) return -1;
-  while (pos < text.length && pos <= MAX_BYTES) {
+  const enc = new TextEncoder();
+  // UTF-8 bytes before `pos`, kept incrementally (the budget is in bytes like the index).
+  let bytes = enc.encode(text.slice(0, pos)).length;
+  while (pos < text.length && bytes <= MAX_BYTES) {
     const nl = text.indexOf("\n", pos);
     const end = nl < 0 ? text.length : nl;
-    if (CLOSE.test(text.slice(pos, end).replace(/\r$/, ""))) return end;
+    const line = text.slice(pos, end);
+    if (CLOSE.test(line.replace(/\r$/, ""))) return bytes + enc.encode(line).length <= MAX_BYTES ? end : -1;
     if (nl < 0) break;
+    bytes += enc.encode(text.slice(pos, nl + 1)).length;
     pos = nl + 1;
   }
   return -1;

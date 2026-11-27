@@ -1118,6 +1118,33 @@ mod tests {
     }
 
     #[test]
+    fn path_suffix_targets_pick_the_note_among_equal_stems() {
+        let s = snap(&[
+            ("projects/Todo.md", "x"),
+            ("home/todo.md", "y"),
+            ("a/projects/todo.md", "z"),
+            (
+                "0.md",
+                "[[home/todo]] [[Projects/TODO]] [[a/projects/todo.md]] [[todo]]",
+            ),
+        ]);
+        // Order: 0.md=0, a/projects/todo.md=1, home/todo.md=2, projects/Todo.md=3.
+        let t: Vec<_> = s.resolved[0]
+            .iter()
+            .map(|r| (r.target, r.ambiguous))
+            .collect();
+        assert_eq!(
+            t,
+            [
+                (Some(2), false),
+                (Some(3), true), // `projects/todo` also ends `a/projects/todo`: shortest wins
+                (Some(1), false),
+                (Some(2), true),
+            ]
+        );
+    }
+
+    #[test]
     fn separators_are_equivalent_in_wiki_links() {
         let s = snap(&[
             ("ebpf-notes.md", "x"),

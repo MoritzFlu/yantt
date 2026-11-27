@@ -10,6 +10,7 @@ import { notePath } from "../src/editor/preview/note-path";
 import { commands, runCommand, views } from "../src/registry";
 import { setDockApi } from "../src/shell/api";
 import { registerEditorView } from "../src/views/editor";
+import { defaultLensDeps } from "../src/views/lenses";
 
 interface Call {
   version: number;
@@ -258,6 +259,41 @@ describe("moved", () => {
     expect(c.banner.shown).toBe(false);
     expect(allTracked().some((t) => t.path === "sub/new.md")).toBe(true);
     // the view disposes the controller through its own path
+    made.pop();
+    view.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  it("lens move of the open dirty note: docMoved retargets the tab and the next save is by id", async () => {
+    const setTitle = vi.fn();
+    const updateParameters = vi.fn();
+    setDockApi({ getPanel: (id: string) => (id === "editor:inbox/a.md" ? { api: { setTitle, updateParameters } } : undefined) } as never);
+    const sent: { type: string }[] = [];
+    setInvoke(async (_cmd, args) => {
+      const cmd = (args as { cmd: { type: string; data?: Record<string, unknown> } }).cmd;
+      sent.push(cmd);
+      if (cmd.type === "open") return { type: "opened", data: { id: 9, path: "inbox/a.md", text: "hi\n", meta: META, hash: "h1" } };
+      if (cmd.type === "move") {
+        // The core reports the rename to open documents before the reply.
+        emitCoreEvent({ type: "docMoved", data: { id: 9, path: "ideas/a.md" } });
+        return { type: "moved", data: { from: "inbox/a.md", to: "ideas/a.md", updated: 0, skipped: [] } };
+      }
+      return { type: "ok" };
+    });
+    if (!views.get("editor")) registerEditorView();
+    const view = views.get("editor")!({ path: "inbox/a.md" });
+    const el = document.createElement("div");
+    document.body.append(el);
+    view.mount(el, {});
+    await vi.advanceTimersByTimeAsync(0);
+    const c = controllerFor(9)!;
+    made.push(c);
+    edit(c, 0, "X");
+    await defaultLensDeps.move("inbox/a.md", "ideas/a.md", "h1");
+    expect(c.path).toBe("ideas/a.md");
+    expect(c.view.state.facet(notePath)).toBe("ideas/a.md");
+    expect(setTitle).toHaveBeenCalledWith("a");
+    expect(updateParameters).toHaveBeenCalledWith({ path: "ideas/a.md" });
+    expect(c.view.state.doc.toString()).toBe("Xhi\n");
     made.pop();
     view.dispose();
     await vi.advanceTimersByTimeAsync(0);

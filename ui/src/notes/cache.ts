@@ -153,6 +153,24 @@ export interface Resolved {
 }
 
 /**
+ * The text to put into `[[...]]` for the note at `path`: its stem, or when that
+ * stem is shared by several notes (D27 normalisation) the shortest path suffix
+ * without `.md` that resolves to this note alone (`projects/todo`).
+ */
+export function linkTargetFor(list: NoteSummary[], path: string): string {
+  const stem = stemOf(path);
+  const shared = (maps(list).byStem.get(linkNorm(stem)) ?? []).length > 1;
+  if (!shared) return stem;
+  const segs = (path.endsWith(".md") ? path.slice(0, -3) : path).split("/");
+  for (let k = 2; k <= segs.length; k++) {
+    const cand = segs.slice(-k).join("/");
+    const r = resolveWikiTarget(list, cand);
+    if (r && !r.ambiguous && r.note.path === path) return cand;
+  }
+  return segs.join("/");
+}
+
+/**
  * Resolves a wiki-link target like the index does (D19): file stem or `title:`,
  * case-insensitive; with a `/` the path suffix must match; ambiguity picks the
  * shortest path.
