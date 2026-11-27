@@ -28,8 +28,8 @@ export const defaultTransport: SaveTransport = {
     if (r.type === "missing") return { kind: "missing" };
     throw new Error(`unexpected reply: ${r.type}`);
   },
-  async journal(id, base, text) {
-    await dispatch({ type: "journal", data: { id, base, text } });
+  async journal(id, base, text, version) {
+    await dispatch({ type: "journal", data: { id, base, text, version } });
   },
   async discardRecovery(path) {
     await dispatch({ type: "discardRecovery", data: { path } });
@@ -83,7 +83,7 @@ export async function flushAll(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<vo
   } finally {
     clearTimeout(timer);
   }
-  // Whatever could not be saved goes to the swap journal right away.
+  // Whatever could not be saved goes to the journal right away.
   await Promise.allSettled(allTracked().filter((t) => t.saver.status !== "clean").map((t) => t.journalNow?.()));
 }
 

@@ -43,6 +43,10 @@ pub enum Cmd {
         id: DocId,
         base: ContentHash,
         text: String,
+        /// Editor document version the text belongs to (orders journal writes
+        /// against each other and against saves).
+        #[ts(type = "number")]
+        version: u64,
     },
     /// Drop the recovery journal of `path` (the UI resolved or declined it).
     DiscardRecovery { path: VaultPath },
@@ -171,7 +175,7 @@ pub struct DirEntry {
     pub is_dir: bool,
 }
 
-/// Unsaved text found in a swap journal when a note is opened.
+/// Unsaved text found in a journal when a note is opened.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -315,7 +319,7 @@ pub enum CoreEvent {
     },
     /// The user configuration was reloaded.
     ConfigChanged {
-        snapshot: ConfigPayload,
+        config: ConfigPayload,
     },
     /// A user command ended. `status` is `None` if it was killed (timeout) or
     /// did not exit normally.
@@ -516,10 +520,11 @@ mod tests {
             id: DocId(4),
             base: h,
             text: "t".into(),
+            version: 7,
         };
         assert_eq!(
             serde_json::to_value(&c).unwrap(),
-            json!({"type":"journal","data":{"id":4,"base":h,"text":"t"}})
+            json!({"type":"journal","data":{"id":4,"base":h,"text":"t","version":7}})
         );
         let c: Cmd =
             serde_json::from_value(json!({"type":"discardRecovery","data":{"path":"a/b.md"}}))

@@ -209,8 +209,7 @@ pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent])
             }
         }
         for (f, t) in rekeyed {
-            crate::journal::rekey(&app.swap_dir(), &root, &f, &t);
-            crate::journal::rekey_seen(&crate::journal::seen_dir(&app.state_file), &root, &f, &t);
+            rekey_files(app, &root, &f, &t);
         }
         let emit = app.emitter();
         for e in out {
@@ -252,6 +251,13 @@ struct DocSnap {
     missing: bool,
     /// The event path is the real file behind this symlinked note, not its path.
     linked: bool,
+}
+
+/// Moves the journal file and seen snapshot of a renamed note.
+fn rekey_files(app: &AppState, root: &Path, from: &VaultPath, to: &VaultPath) {
+    let _io = lock(&app.journal_io);
+    crate::journal::rekey(&app.journal_dir(), root, from, to);
+    crate::journal::rekey_seen(&crate::journal::seen_dir(&app.state_file), root, from, to);
 }
 
 fn snapshot(app: &AppState, root: &Path, p: &VaultPath) -> Vec<DocSnap> {
@@ -365,8 +371,7 @@ fn process(
             }
         }
         for (f, t) in rekeyed {
-            crate::journal::rekey(&app.swap_dir(), root, &f, &t);
-            crate::journal::rekey_seen(&crate::journal::seen_dir(&app.state_file), root, &f, &t);
+            rekey_files(app, root, &f, &t);
         }
         let emit = app.emitter();
         for e in out {
@@ -513,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_rekeys_the_swap_file() {
+    fn rename_rekeys_the_journal_file() {
         let f = fx();
         let id = f.open("a.md", "one\n");
         crate::dispatch::dispatch(
@@ -522,6 +527,7 @@ mod tests {
                 id,
                 base: ContentHash::of(b"one\n"),
                 text: "typed".into(),
+                version: 1,
             },
         )
         .unwrap();
@@ -540,7 +546,7 @@ mod tests {
         let seen = crate::journal::seen_dir(&f.app.state_file);
         assert!(crate::journal::read_seen(&seen, &f.root, &vp("b.md")).is_some());
         assert!(crate::journal::read_seen(&seen, &f.root, &vp("a.md")).is_none());
-        let dir = f.app.swap_dir();
+        let dir = f.app.journal_dir();
         assert!(crate::journal::read(&dir, &f.root, &vp("a.md")).is_none());
         let s = crate::journal::read(&dir, &f.root, &vp("b.md")).unwrap();
         assert_eq!((s.text.as_str(), s.path.as_str()), ("typed", "b.md"));

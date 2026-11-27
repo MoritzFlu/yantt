@@ -88,7 +88,7 @@ async function startBackend(): Promise<void> {
         toast(e.data.message);
         break;
       case "configChanged":
-        applyConfig(e.data.snapshot, { setTheme });
+        applyConfig(e.data.config, { setTheme });
         break;
       case "commandFinished":
         handleCommandFinished(e.data);

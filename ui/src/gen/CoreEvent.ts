@@ -9,4 +9,4 @@ import type { VaultPath } from "./VaultPath";
 /**
  * Events pushed from the core to the UI.
  */
-export type CoreEvent = { "type": "themeChanged", "data": { theme: ThemePayload, } } | { "type": "toast", "data": { message: string, } } | { "type": "docChanged", "data": { id: DocId, hash: ContentHash, text: string | null, } } | { "type": "docMissing", "data": { id: DocId, } } | { "type": "docMoved", "data": { id: DocId, path: VaultPath, } } | { "type": "configChanged", "data": { snapshot: ConfigPayload, } } | { "type": "commandFinished", "data": { name: string, status: number | null, output: string, outputMode: OutputMode, } };
+export type CoreEvent = { "type": "themeChanged", "data": { theme: ThemePayload, } } | { "type": "toast", "data": { message: string, } } | { "type": "docChanged", "data": { id: DocId, hash: ContentHash, text: string | null, } } | { "type": "docMissing", "data": { id: DocId, } } | { "type": "docMoved", "data": { id: DocId, path: VaultPath, } } | { "type": "configChanged", "data": { config: ConfigPayload, } } | { "type": "commandFinished", "data": { name: string, status: number | null, output: string, outputMode: OutputMode, } };

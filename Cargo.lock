@@ -5304,6 +5304,7 @@ dependencies = [
  "notify",
  "notify-debouncer-full",
  "png",
+ "rustix",
  "serde",
  "serde_json",
  "shell-words",

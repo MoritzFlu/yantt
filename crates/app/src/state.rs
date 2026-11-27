@@ -126,6 +126,11 @@ pub struct AppState {
     pub config_watcher: Mutex<Option<crate::config_watch::ConfigWatcher>>,
     /// Serialises read-modify-write cycles of `layouts.json`.
     pub(crate) layouts_io: Mutex<()>,
+    /// Serialises all journal and seen-snapshot file I/O (compare-and-write,
+    /// compare-and-delete, rekey).
+    pub(crate) journal_io: Mutex<()>,
+    /// Identifies this run of the app in journal entries.
+    pub(crate) session: u64,
     /// Weak self reference for background threads.
     pub self_ref: Weak<AppState>,
 }
@@ -157,6 +162,8 @@ impl AppState {
             config: Mutex::new(config),
             config_watcher: Mutex::new(None),
             layouts_io: Mutex::new(()),
+            journal_io: Mutex::new(()),
+            session: crate::journal::now_nanos(),
             self_ref: me.clone(),
         })
     }
@@ -193,8 +200,8 @@ impl AppState {
         crate::layouts::layouts_file(&self.state_file)
     }
 
-    /// Directory of swap journal files.
-    pub fn swap_dir(&self) -> PathBuf {
-        crate::journal::swap_dir(&self.state_file)
+    /// Directory of journal files.
+    pub fn journal_dir(&self) -> PathBuf {
+        crate::journal::journal_dir(&self.state_file)
     }
 }

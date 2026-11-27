@@ -4,10 +4,11 @@ import { isolateHistory } from "@codemirror/commands";
 import type { ContentHash, DocId, DocMeta } from "../gen";
 import type { Recovery } from "../gen/Recovery";
 import { AutoSaver, type ConflictInfo, type SaveStatus, type SaveTransport } from "./autosave";
-import { Banner } from "./banner";
+import { Banner, type BannerSpec } from "./banner";
 import { changedRegion, unifiedDiff } from "./diff";
 import { createEditor } from "./editor-view";
-import { addExternalMarks, addMarksEffects, clearExternalMarks, externalChange, type MarkRange } from "./marks";
+import { markSeenChanges, recoveryBanner, replaceAll } from "./recovery";
+import { addMarksEffects, clearExternalMarks, externalChange, type MarkRange } from "./marks";
 
 export interface ControllerOptions {
   /** Element that becomes the panel content (banner above the editor). */
@@ -34,16 +35,6 @@ export interface ControllerOptions {
 }
 
 const JOURNAL_MS = 2000;
-
-/** "5 minutes ago" style text for a Unix-seconds timestamp. */
-export function relativeTime(tsSecs: number, nowMs: number = Date.now()): string {
-  const s = Math.max(0, Math.round(nowMs / 1000 - tsSecs));
-  if (s < 60) return "moments ago";
-  const unit = (n: number, w: string): string => `${n} ${w}${n === 1 ? "" : "s"} ago`;
-  if (s < 3600) return unit(Math.floor(s / 60), "minute");
-  if (s < 86400) return unit(Math.floor(s / 3600), "hour");
-  return unit(Math.floor(s / 86400), "day");
-}
 
 type BannerState = "none" | "recovery" | "conflict" | "missing" | "binary";
 
@@ -85,7 +76,7 @@ export class EditorController {
     this.view.dom.addEventListener("focusin", () => o.onFocus?.(this));
     this.view.dom.addEventListener("focusout", () => void this.saver.flush());
     if (o.recovery) this.showRecovery(o.recovery);
-    else if (o.seenText != null) this.markSeenChanges(o.seenText);
+    else if (o.seenText != null) markSeenChanges(this.view, o.seenText);
   }
 
   // --- journal -----------------------------------------------------------
@@ -96,13 +87,13 @@ export class EditorController {
     this.journalTimer = setTimeout(() => void this.journalNow(), JOURNAL_MS);
   }
 
-  /** Writes the swap journal if the document is dirty (never while clean or while a recovery is pending). */
+  /** Writes the journal if the document is dirty (never while clean or while a recovery is pending). */
   async journalNow(): Promise<void> {
     clearTimeout(this.journalTimer);
     this.journalTimer = undefined;
     if (this.disposed || this.bannerState === "recovery" || !this.saver.dirty) return;
     try {
-      await this.o.transport.journal?.(this.docId, this.base, this.view.state.sliceDoc());
+      await this.o.transport.journal?.(this.docId, this.base, this.view.state.sliceDoc(), this.saver.currentVersion);
     } catch (e) {
       console.warn("journal failed", e);
     }
@@ -110,33 +101,18 @@ export class EditorController {
 
   // --- recovery and seen marks -------------------------------------------
 
-  private markSeenChanges(seen: string): void {
-    const state = this.view.state;
-    const r = changedRegion(state.toText(seen).toJSON(), state.doc.toJSON());
-    if (r.endB <= r.start) return; // nothing added or changed (pure deletion has no text to mark)
-    addExternalMarks(this.view, [{ from: state.doc.line(r.start + 1).from, to: state.doc.line(r.endB).to }]);
-  }
-
   private showRecovery(rec: Recovery): void {
-    this.bannerState = "recovery";
-    this.saver.pause();
-    this.banner.show(
-      {
-        text: `Unsaved changes from ${relativeTime(rec.ts)} were recovered`,
-        actions: [
-          { label: "Restore", key: "r", run: () => this.restoreRecovery(rec) },
-          { label: "Show changes", key: "d", run: () => this.banner.toggleDiff() },
-          { label: "Discard", key: "x", run: () => this.discardRecovery() },
-        ],
-      },
-      () => unifiedDiff(this.view.state.toText(rec.text).toJSON(), this.view.state.doc.toJSON()),
-    );
+    const { spec, diff } = recoveryBanner(rec, this.view, this.banner, {
+      restore: () => this.restoreRecovery(rec),
+      discard: () => this.discardRecovery(),
+    });
+    this.setBanner("recovery", spec, diff);
   }
 
   private restoreRecovery(rec: Recovery): void {
     if (this.bannerState !== "recovery") return;
     const diskText = this.view.state.sliceDoc();
-    this.replaceAll(rec.text);
+    replaceAll(this.view, rec.text);
     if (rec.baseMatchesDisk) {
       this.clearBanner();
       this.view.focus();
@@ -152,15 +128,6 @@ export class EditorController {
     if (this.bannerState !== "recovery") return;
     this.clearBanner();
     void Promise.resolve(this.o.transport.discardRecovery?.(this.path)).catch((e) => console.warn("discardRecovery failed", e));
-  }
-
-  private replaceAll(text: string): void {
-    const state = this.view.state;
-    if (state.sliceDoc() === text) return;
-    this.view.dispatch({
-      changes: { from: 0, to: state.doc.length, insert: text },
-      annotations: [Transaction.addToHistory.of(true), isolateHistory.of("full")],
-    });
   }
 
   /** Hash of the disk content the editor text derives from. */
@@ -230,10 +197,16 @@ export class EditorController {
   private mineLines = (): string[] => this.view.state.doc.toJSON();
   private diskLines = (): string[] => this.view.state.toText(this.diskText ?? "").toJSON();
 
-  private showConflict(): void {
-    this.bannerState = "conflict";
+  /** Shows a banner and pauses autosave until it is cleared. */
+  private setBanner(state: Exclude<BannerState, "none">, spec: BannerSpec, diff?: () => string[]): void {
+    this.bannerState = state;
     this.saver.pause();
-    this.banner.show(
+    this.banner.show(spec, diff);
+  }
+
+  private showConflict(): void {
+    this.setBanner(
+      "conflict",
       {
         text: "Changed on disk",
         actions: [
@@ -247,9 +220,7 @@ export class EditorController {
   }
 
   private showBinary(): void {
-    this.bannerState = "binary";
-    this.saver.pause();
-    this.banner.show({
+    this.setBanner("binary", {
       text: "Changed on disk (not UTF-8 text)",
       actions: [
         { label: "Reload", key: "r", disabled: true, run: () => {} },
@@ -259,9 +230,7 @@ export class EditorController {
   }
 
   private showMissing(): void {
-    this.bannerState = "missing";
-    this.saver.pause();
-    this.banner.show({
+    this.setBanner("missing", {
       text: "Deleted on disk",
       actions: [
         { label: "Save again", key: "s", run: () => this.saveAgain() },

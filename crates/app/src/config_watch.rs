@@ -18,14 +18,14 @@ pub struct ConfigWatcher {
 /// Reloads the config, emits `ConfigChanged` (plus one toast with all warnings)
 /// and, if the active theme is a user theme, pushes its current colours.
 pub fn config_changed(app: &AppState) {
-    let snapshot = app.reload_config();
+    let config = app.reload_config();
     let emit = app.emitter();
-    if !snapshot.warnings.is_empty() {
+    if !config.warnings.is_empty() {
         emit(CoreEvent::Toast {
-            message: format!("Config: {}", snapshot.warnings.join("; ")),
+            message: format!("Config: {}", config.warnings.join("; ")),
         });
     }
-    emit(CoreEvent::ConfigChanged { snapshot });
+    emit(CoreEvent::ConfigChanged { config });
     let active = lock(&app.inner).persisted.theme.clone();
     if let Some(id) = active
         && let Some(theme) = crate::dispatch::theme_payload(app, &id)
@@ -103,11 +103,11 @@ mod tests {
         let ev = log.lock().unwrap().clone();
         assert_eq!(ev.len(), 2, "{ev:?}");
         assert!(matches!(&ev[0], CoreEvent::Toast { message } if message.contains("bogus")));
-        let CoreEvent::ConfigChanged { snapshot } = &ev[1] else {
+        let CoreEvent::ConfigChanged { config } = &ev[1] else {
             panic!("{ev:?}")
         };
-        assert_eq!(snapshot.editor.font_size, 20);
-        assert_eq!(snapshot.user_css.as_deref(), Some("a{}"));
+        assert_eq!(config.editor.font_size, 20);
+        assert_eq!(config.user_css.as_deref(), Some("a{}"));
         // A broken file keeps the last good value.
         std::fs::write(cfg.join("config.toml"), "[editor\n").unwrap();
         config_changed(&app);
@@ -188,7 +188,7 @@ mod tests {
         let t = Instant::now();
         loop {
             let seen = log.lock().unwrap().iter().any(|e| {
-                matches!(e, CoreEvent::ConfigChanged { snapshot } if snapshot.editor.font_size == 22)
+                matches!(e, CoreEvent::ConfigChanged { config } if config.editor.font_size == 22)
             });
             if seen {
                 break;

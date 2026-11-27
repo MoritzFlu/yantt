@@ -4,10 +4,15 @@
 //! into arguments (shell-words syntax) first; `{file}`, `{selection}` and `{vault}`
 //! are then substituted inside each argument in a single pass, so substituted
 //! text is neither re-split nor re-scanned. The program (first argument) is taken
-//! literally. The process is started with `std::process::Command` directly.
+//! literally. The process is started with `std::process::Command` directly, in
+//! its own process group, and the whole group is killed on timeout.
+//!
+//! A selection that starts with `-` would be read as an option by most programs;
+//! it is refused as the start of an argument unless the template has `--` before it.
 
 use crate::state::{AppState, lock};
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -80,18 +85,26 @@ pub fn substitute(arg: &str, v: &Subst<'_>) -> Result<String, String> {
 /// Substitutes all arguments except the program (the first one).
 ///
 /// # Errors
-/// See [`substitute`].
+/// See [`substitute`]. Also fails if the selection starts with `-`, an argument
+/// of the template starts with `{selection}`, and no earlier argument is
+/// exactly `--`.
 pub fn expand(argv: &[String], v: &Subst<'_>) -> Result<Vec<String>, String> {
-    argv.iter()
-        .enumerate()
-        .map(|(i, a)| {
-            if i == 0 {
-                Ok(a.clone())
-            } else {
-                substitute(a, v)
-            }
-        })
-        .collect()
+    let mut after_dashes = false;
+    let mut out = Vec::with_capacity(argv.len());
+    for (i, a) in argv.iter().enumerate() {
+        if i == 0 {
+            out.push(a.clone());
+            continue;
+        }
+        if a.starts_with("{selection}") && v.selection.starts_with('-') && !after_dashes {
+            return Err(
+                "selection starts with '-'; add -- before {selection} in the command".to_owned(),
+            );
+        }
+        after_dashes |= a == "--";
+        out.push(substitute(a, v)?);
+    }
+    Ok(out)
 }
 
 /// Starts the program in `cwd` with no stdin and piped output. No shell.
@@ -108,6 +121,8 @@ pub fn spawn(argv: &[String], cwd: &Path) -> std::io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Own process group, so a timeout can kill the grandchildren too.
+        .process_group(0)
         .spawn()
 }
 
@@ -142,6 +157,14 @@ fn drain<R: Read + Send + 'static>(mut r: R, cap: usize) -> mpsc::Receiver<(Vec<
     rx
 }
 
+/// Kills the process group of `child` (which `spawn` made its leader).
+fn kill_group(child: &Child) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        let _ = kill_process_group(pid, Signal::KILL);
+    }
+}
+
 /// Waits for `child` (killing it after `timeout`) and collects its output.
 pub fn collect(mut child: Child, timeout: Duration, cap: usize) -> Outcome {
     let out = child.stdout.take().map(|s| drain(s, cap));
@@ -153,6 +176,7 @@ pub fn collect(mut child: Child, timeout: Duration, cap: usize) -> Outcome {
             Ok(Some(s)) => break s.code(),
             Ok(None) if Instant::now() >= deadline => {
                 timed_out = true;
+                kill_group(&child);
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -315,6 +339,92 @@ mod tests {
         .unwrap();
         assert_eq!(o.status, Some(0));
         assert_eq!(o.output, format!("pre\n{sel}\npost\n"));
+    }
+
+    #[test]
+    fn selection_starting_with_dash_needs_double_dash() {
+        let t = |run: &str, sel: &str| expand(&split_run(run).unwrap(), &sv(sel));
+        let msg = "selection starts with '-'; add -- before {selection} in the command";
+        assert_eq!(t("grep {selection} {file}", "-rf x").unwrap_err(), msg);
+        assert_eq!(t("grep -e {selection}", "--help").unwrap_err(), msg);
+        assert_eq!(
+            t("grep -- {selection}", "-x").unwrap(),
+            ["grep", "--", "-x"]
+        );
+        // `--` must come before, and be an argument of its own.
+        assert_eq!(t("grep {selection} --", "-x").unwrap_err(), msg);
+        assert!(t("grep --x={selection} y", "-x").is_ok());
+        assert!(t("grep ---- {selection}", "-x").is_err());
+        // Selections that do not start with '-' are fine anywhere.
+        assert!(t("grep {selection}", "x-y").is_ok());
+        assert!(t("grep {selection}", "").is_ok());
+        // Only the start of an argument matters; the program is never substituted.
+        assert!(t("grep a{selection}", "-x").is_ok());
+        assert!(t("{selection}", "-x").is_ok());
+    }
+
+    #[test]
+    fn dispatch_refuses_dash_selection_without_double_dash() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = d.path().join("cfg");
+        std::fs::create_dir(&cfg).unwrap();
+        std::fs::write(
+            cfg.join("config.toml"),
+            "[[commands]]\nname = \"g\"\nrun = \"printf %s {selection}\"\n",
+        )
+        .unwrap();
+        let a = AppState::with_config_dir(d.path().join("state.json"), cfg);
+        let vault = d.path().join("v");
+        std::fs::create_dir(&vault).unwrap();
+        dispatch(
+            &a,
+            Cmd::OpenVault {
+                path: vault.display().to_string(),
+            },
+        )
+        .unwrap();
+        let e = dispatch(
+            &a,
+            Cmd::RunUserCommand {
+                name: "g".into(),
+                file: None,
+                selection: Some("-n".into()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.kind, UiErrorKind::Command);
+        assert!(
+            e.message.contains("selection starts with '-'"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn timeout_kills_the_whole_process_group() {
+        // /bin/sh only as the program of this fixture, never through our substitution:
+        // it starts a sleeping grandchild, prints its pid and waits.
+        let o = run(
+            &["/bin/sh", "-c", "sleep 60 & echo $!; wait"],
+            Duration::from_millis(500),
+            OUTPUT_CAP,
+        )
+        .unwrap();
+        assert_eq!(o.status, None);
+        let pid: i32 = o.output.lines().next().unwrap().trim().parse().unwrap();
+        let alive = |pid: i32| {
+            std::path::Path::new(&format!("/proc/{pid}")).exists() && {
+                // A zombie (not yet reaped by init) counts as gone.
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .map(|s| !s.rsplit(") ").next().unwrap_or("").starts_with('Z'))
+                    .unwrap_or(false)
+            }
+        };
+        let t = Instant::now();
+        while alive(pid) && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "grandchild {pid} survived the timeout");
     }
 
     #[test]

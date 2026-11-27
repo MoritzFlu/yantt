@@ -1,10 +1,11 @@
 //! Command dispatcher: maps [`Cmd`] to [`Reply`]. No Tauri types, so it is unit-testable.
 
 use crate::journal;
+use crate::post_lock::{Effects, FileWork, finish};
 use crate::state::{AppState, Inner, lock, store};
 use std::path::{Path, PathBuf};
 use yantt_core_types::{
-    Cmd, ContentHash, DirEntry, Recovery, Reply, ThemePayload, UiError, UiErrorKind, VaultPath,
+    Cmd, DirEntry, DocId, Reply, ThemePayload, UiError, UiErrorKind, VaultPath,
 };
 use yantt_vault::assets::{pasted_image_name, store_image};
 use yantt_vault::firstrun::init_vault;
@@ -124,142 +125,9 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     };
     let mut guard = lock(&app.inner);
     let mut effects = Effects::default();
-    let mut reply = execute(app, &mut guard, cmd, clipboard, &mut effects);
+    let reply = execute(app, &mut guard, cmd, clipboard, &mut effects);
     drop(guard);
-    // The lock is released: starting a watcher or a thread may block on it.
-    if let Some(root) = effects.watch_root {
-        crate::watch::restart(app, &root);
-    }
-    if let Some(job) = effects.displaced {
-        drop(crate::displaced::spawn(
-            job,
-            app.conflicts_dir(),
-            app.emitter(),
-        ));
-    }
-    after_unlock(app, effects.files, &mut reply);
-    reply
-}
-
-fn snapshot_seen(seen: &Path, root: &Path, path: &VaultPath, disk: ContentHash) {
-    if let Err(e) = journal::write_seen_if_synced(seen, root, path, disk) {
-        eprintln!(
-            "yantt: cannot write seen snapshot for {}: {e}",
-            path.as_str()
-        );
-    }
-}
-
-/// Journal file work of one command, done after the lock is released.
-enum FileWork {
-    /// Write a swap file.
-    Journal {
-        root: PathBuf,
-        path: VaultPath,
-        base: ContentHash,
-        text: String,
-    },
-    /// Delete the swap file of a note.
-    Discard { root: PathBuf, path: VaultPath },
-    /// A save went through: drop the swap file if it holds the saved text.
-    Saved {
-        root: PathBuf,
-        path: VaultPath,
-        text: String,
-        disk: ContentHash,
-    },
-    /// A document was closed: remember what the user had, if it is still on disk.
-    Closed {
-        root: PathBuf,
-        path: VaultPath,
-        disk: ContentHash,
-    },
-    /// A note was opened: attach recovery information to the reply.
-    Opened { root: PathBuf, path: VaultPath },
-    /// Read or change the layouts file; the reply is built from its content.
-    Layouts {
-        root: PathBuf,
-        op: crate::layouts::Op,
-    },
-}
-
-fn after_unlock(app: &AppState, work: Vec<FileWork>, reply: &mut Result<Reply, UiError>) {
-    let dir = app.swap_dir();
-    let seen = journal::seen_dir(&app.state_file);
-    for work in work {
-        if let FileWork::Layouts { root, op } = work {
-            let _io = lock(&app.layouts_io);
-            *reply = crate::layouts::run(&app.layouts_file(), &root, op);
-            continue;
-        }
-        run_work(&dir, &seen, work, reply);
-    }
-}
-
-fn run_work(dir: &Path, seen: &Path, work: FileWork, reply: &mut Result<Reply, UiError>) {
-    match work {
-        FileWork::Journal {
-            root,
-            path,
-            base,
-            text,
-        } => {
-            if let Err(e) = journal::write(dir, &root, &path, base, &text) {
-                *reply = Err(err(UiErrorKind::Io, format!("cannot write swap file: {e}")));
-            }
-        }
-        FileWork::Discard { root, path } => journal::discard(dir, &root, &path),
-        FileWork::Saved {
-            root,
-            path,
-            text,
-            disk,
-        } => {
-            journal::discard_if_text(dir, &root, &path, &text);
-            snapshot_seen(seen, &root, &path, disk);
-        }
-        FileWork::Closed { root, path, disk } => snapshot_seen(seen, &root, &path, disk),
-        FileWork::Layouts { .. } => {}
-        FileWork::Opened { root, path } => {
-            if let Ok(Reply::Opened {
-                text,
-                hash,
-                recovery,
-                seen_text,
-                ..
-            }) = reply
-            {
-                if let Some(s) = journal::read(dir, &root, &path) {
-                    if s.text == *text {
-                        journal::discard(dir, &root, &path);
-                    } else {
-                        *recovery = Some(Recovery {
-                            text: s.text,
-                            base: s.base,
-                            base_matches_disk: s.base == *hash,
-                            ts: s.ts,
-                        });
-                    }
-                }
-                if let Some(s) = journal::read_seen(seen, &root, &path)
-                    && s.text != *text
-                {
-                    *seen_text = Some(s.text);
-                }
-            }
-        }
-    }
-}
-
-/// Work a command leaves for after the state lock is released.
-#[derive(Default)]
-struct Effects {
-    /// A vault was opened: watch this root.
-    watch_root: Option<PathBuf>,
-    /// A displaced file to examine.
-    displaced: Option<crate::displaced::Job>,
-    /// Journal files to touch.
-    files: Vec<FileWork>,
+    finish(app, effects, reply)
 }
 
 type Clipboard = Option<(PathBuf, Result<Vec<u8>, UiError>)>;
@@ -400,6 +268,7 @@ fn execute(
                             path: d.path,
                             text: text.clone(),
                             disk: hash,
+                            stamp: stamp(app, id, version),
                         });
                     }
                     Ok(Reply::Saved { id, version, hash })
@@ -439,7 +308,12 @@ fn execute(
             }
             Ok(Reply::Ok)
         }
-        Cmd::Journal { id, base, text } => {
+        Cmd::Journal {
+            id,
+            base,
+            text,
+            version,
+        } => {
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let d = vault
                 .doc(id)
@@ -449,6 +323,7 @@ fn execute(
                 path: d.path,
                 base,
                 text,
+                stamp: stamp(app, id, version),
             });
             Ok(Reply::Ok)
         }
@@ -479,7 +354,7 @@ fn execute(
                 .root()
                 .to_path_buf();
             let op = crate::layouts::Op::from_cmd(cmd)?;
-            fx.files.push(FileWork::Layouts { root, op });
+            fx.layouts = Some((root, op));
             Ok(Reply::Ok)
         }
         Cmd::PasteImage { note } => {
@@ -535,6 +410,15 @@ fn scan_leftovers(app: &AppState, vault: &Vault<RealFs>) {
     ));
 }
 
+/// Journal stamp of a document at an editor version.
+fn stamp(app: &AppState, id: DocId, version: u64) -> crate::journal::Stamp {
+    crate::journal::Stamp {
+        session: app.session,
+        doc: u64::from(id.0),
+        version,
+    }
+}
+
 fn no_vault() -> UiError {
     err(UiErrorKind::NoVault, "no notes folder is open")
 }
@@ -542,7 +426,7 @@ fn no_vault() -> UiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yantt_core_types::{ContentHash, DocId};
+    use yantt_core_types::{ContentHash, Recovery};
 
     fn app(dir: &Path) -> std::sync::Arc<AppState> {
         AppState::new(dir.join("state/state.json"))
@@ -954,16 +838,20 @@ mod tests {
         fn open(&self, name: &str) -> Reply {
             dispatch(&self.app, Cmd::Open { path: vp(name) }).unwrap()
         }
-        fn swap(&self, name: &str) -> Option<journal::Swap> {
-            journal::read(&self.app.swap_dir(), &self.root, &vp(name))
+        fn entry(&self, name: &str) -> Option<journal::Entry> {
+            journal::read(&self.app.journal_dir(), &self.root, &vp(name))
         }
         fn journal(&self, id: yantt_core_types::DocId, base: ContentHash, text: &str) {
+            self.journal_v(id, base, text, 1);
+        }
+        fn journal_v(&self, id: yantt_core_types::DocId, base: ContentHash, text: &str, v: u64) {
             let r = dispatch(
                 &self.app,
                 Cmd::Journal {
                     id,
                     base,
                     text: text.into(),
+                    version: v,
                 },
             );
             assert!(matches!(r, Ok(Reply::Ok)));
@@ -994,12 +882,12 @@ mod tests {
     }
 
     #[test]
-    fn journal_writes_swap_file() {
+    fn journal_writes_file() {
         let t = j();
         std::fs::write(t.root.join("a.md"), "one\n").unwrap();
         let (id, h, _) = opened(t.open("a.md"));
         t.journal(id, h, "typed");
-        let s = t.swap("a.md").unwrap();
+        let s = t.entry("a.md").unwrap();
         assert_eq!(
             (s.text.as_str(), s.base, s.path.as_str()),
             ("typed", h, "a.md")
@@ -1008,7 +896,7 @@ mod tests {
         assert!(s.ts > 0);
         let raw = std::fs::read_to_string(
             t.app
-                .swap_dir()
+                .journal_dir()
                 .join(format!("{}.json", journal::key(&t.root, &vp("a.md")))),
         )
         .unwrap();
@@ -1016,20 +904,98 @@ mod tests {
     }
 
     #[test]
-    fn save_deletes_swap_only_for_the_same_text() {
+    fn save_deletes_journal_only_for_the_same_text() {
         let t = j();
         std::fs::write(t.root.join("a.md"), "one\n").unwrap();
         let (id, h, _) = opened(t.open("a.md"));
         t.journal(id, h, "newer");
         t.save(id, 1, h, "older\n");
-        assert!(t.swap("a.md").is_some());
+        assert!(t.entry("a.md").is_some());
         t.journal(id, h, "final\n");
         t.save(id, 2, ContentHash::of(b"older\n"), "final\n");
-        assert!(t.swap("a.md").is_none());
+        assert!(t.entry("a.md").is_none());
     }
 
     #[test]
-    fn open_with_swap_offers_recovery() {
+    fn journal_after_older_save_keeps_the_newer_text() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        // The UI saved version 1 ("A"), then journaled version 2 ("B"); the
+        // journal command is handled after the save.
+        t.save(id, 1, h, "A\n");
+        t.journal_v(id, h, "B\n", 2);
+        assert_eq!(t.entry("a.md").unwrap().text, "B\n");
+        // And the other order: B journaled first, then the save of A arrives.
+        t.journal_v(id, h, "C\n", 4);
+        t.save(id, 3, ContentHash::of(b"A\n"), "C\n");
+        assert!(t.entry("a.md").is_some(), "save of v3 must not delete v4");
+    }
+
+    #[test]
+    fn out_of_order_journal_writes_keep_the_newest() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        t.journal_v(id, h, "v5", 5);
+        t.journal_v(id, h, "v3", 3);
+        assert_eq!(t.entry("a.md").unwrap().text, "v5");
+        t.journal_v(id, h, "v6", 6);
+        assert_eq!(t.entry("a.md").unwrap().text, "v6");
+    }
+
+    #[test]
+    fn discard_then_late_journal_is_the_uis_call() {
+        // DiscardRecovery removes the file; a later journal (new edits) writes again.
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        t.journal_v(id, h, "x", 2);
+        dispatch(&t.app, Cmd::DiscardRecovery { path: vp("a.md") }).unwrap();
+        assert!(t.entry("a.md").is_none());
+        t.journal_v(id, h, "y", 3);
+        assert_eq!(t.entry("a.md").unwrap().text, "y");
+    }
+
+    #[test]
+    fn concurrent_journal_and_save_never_lose_the_newest_text() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        for round in 0..20u64 {
+            let app = std::sync::Arc::clone(&t.app);
+            let (v_old, v_new) = (round * 2 + 1, round * 2 + 2);
+            let jt = std::thread::spawn(move || {
+                dispatch(
+                    &app,
+                    Cmd::Journal {
+                        id,
+                        base: h,
+                        text: format!("t{v_new}"),
+                        version: v_new,
+                    },
+                )
+                .unwrap();
+            });
+            // A save of the older text races with the journal of the newer one.
+            let r = dispatch(
+                &t.app,
+                Cmd::Save {
+                    id,
+                    version: v_old,
+                    base: h,
+                    force: true,
+                    text: format!("t{v_old}"),
+                },
+            );
+            assert!(r.is_ok());
+            jt.join().unwrap();
+            assert_eq!(t.entry("a.md").unwrap().text, format!("t{v_new}"));
+        }
+    }
+
+    #[test]
+    fn open_with_journal_offers_recovery() {
         let t = j();
         std::fs::write(t.root.join("a.md"), "one\n").unwrap();
         let (id, h, _) = opened(t.open("a.md"));
@@ -1042,25 +1008,25 @@ mod tests {
         assert_eq!(rec.base, h);
         assert!(!rec.base_matches_disk);
         assert_ne!(h, h2);
-        assert!(t.swap("a.md").is_some());
+        assert!(t.entry("a.md").is_some());
         // Same disk: base matches.
         std::fs::write(t.root.join("a.md"), "one\n").unwrap();
         let (_, _, rec) = opened(t.open("a.md"));
         assert!(rec.unwrap().base_matches_disk);
         dispatch(&t.app, Cmd::DiscardRecovery { path: vp("a.md") }).unwrap();
-        assert!(t.swap("a.md").is_none());
+        assert!(t.entry("a.md").is_none());
         assert!(opened(t.open("a.md")).2.is_none());
     }
 
     #[test]
-    fn open_with_equal_swap_deletes_it() {
+    fn open_with_equal_journal_deletes_it() {
         let t = j();
         std::fs::write(t.root.join("a.md"), "one\n").unwrap();
         let (id, h, _) = opened(t.open("a.md"));
         t.journal(id, h, "one\n");
         let (_, _, rec) = opened(t.open("a.md"));
         assert!(rec.is_none());
-        assert!(t.swap("a.md").is_none());
+        assert!(t.entry("a.md").is_none());
     }
 
     fn seen_of(r: &Reply) -> Option<String> {

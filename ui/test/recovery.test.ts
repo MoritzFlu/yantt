@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SaveResult, SaveTransport } from "../src/editor/autosave";
-import { EditorController, relativeTime } from "../src/editor/controller";
+import { EditorController } from "../src/editor/controller";
 import { registerController, unregisterController } from "../src/editor/controllers";
 import { externalMarkCount } from "../src/editor/marks";
 import type { Recovery } from "../src/gen/Recovery";
+import { relativeTime } from "../src/util/time";
 
 Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 Range.prototype.getBoundingClientRect = () => new DOMRect();
@@ -14,15 +15,15 @@ let made: EditorController[] = [];
 
 function fake() {
   const saves: string[] = [];
-  const journals: { id: number; base: string; text: string }[] = [];
+  const journals: { id: number; base: string; text: string; version: number }[] = [];
   const discards: string[] = [];
   const transport: SaveTransport = {
     async save(_id, version, _base, _force, text): Promise<SaveResult> {
       saves.push(text);
       return { kind: "saved", version, hash: "s" + saves.length };
     },
-    async journal(id, base, text) {
-      journals.push({ id, base, text });
+    async journal(id, base, text, version) {
+      journals.push({ id, base, text, version });
     },
     async discardRecovery(path) {
       discards.push(path);
@@ -86,7 +87,7 @@ describe("journal", () => {
     await vi.advanceTimersByTimeAsync(1900);
     expect(f.journals.length).toBe(0);
     await vi.advanceTimersByTimeAsync(200);
-    expect(f.journals).toEqual([{ id: 1, base: "h1", text: "Xa\nb\nc\n" }]);
+    expect(f.journals).toEqual([{ id: 1, base: "h1", text: "Xa\nb\nc\n", version: 1 }]);
   });
 
   it("is not written while clean, and journal errors only warn", async () => {
@@ -118,6 +119,19 @@ describe("recovery on open", () => {
     expect(c.dirty()).toBe(true);
     await vi.advanceTimersByTimeAsync(1100);
     expect(f.saves).toEqual(["a\nB\nc\n"]);
+  });
+
+  it("keeps journaling after Restore, with growing versions", async () => {
+    const f = fake();
+    const c = make(f.transport, { recovery: rec() });
+    btn(c, "Restore").click();
+    c.saver.pause(); // keep the doc dirty without autosave
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(f.journals.map((j) => j.text)).toEqual(["a\nB\nc\n"]);
+    edit(c, 0, "Z");
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(f.journals.map((j) => j.text)).toEqual(["a\nB\nc\n", "Za\nB\nc\n"]);
+    expect(f.journals[1]!.version).toBeGreaterThan(f.journals[0]!.version);
   });
 
   it("Restore with a base mismatch opens the conflict flow", () => {

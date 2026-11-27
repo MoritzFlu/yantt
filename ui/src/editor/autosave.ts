@@ -7,9 +7,9 @@ export type SaveResult =
 export interface SaveTransport {
   /** `base` is the hash of the disk content the text derives from. */
   save(id: number, version: number, base: string, force: boolean, text: string): Promise<SaveResult>;
-  /** Writes the swap journal of an unsaved document. */
-  journal?(id: number, base: string, text: string): Promise<void>;
-  /** Deletes the swap journal of a note. */
+  /** Writes the journal of an unsaved document; `version` is the editor version of `text`. */
+  journal?(id: number, base: string, text: string, version: number): Promise<void>;
+  /** Deletes the journal of a note. */
   discardRecovery?(path: string): Promise<void>;
 }
 
@@ -76,6 +76,11 @@ export class AutoSaver {
   /** Hash the next save is based on. */
   get currentBase(): string {
     return this.base;
+  }
+
+  /** Editor version: grows with every edit (the same counter `save` sends). */
+  get currentVersion(): number {
+    return this.version;
   }
 
   /** True while there are edits not yet saved (or a save is in flight). */

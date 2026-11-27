@@ -2,7 +2,7 @@
 import type { ContentHash } from "./ContentHash";
 
 /**
- * Unsaved text found in a swap journal when a note is opened.
+ * Unsaved text found in a journal when a note is opened.
  */
 export type Recovery = { text: string, 
 /**

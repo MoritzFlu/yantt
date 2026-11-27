@@ -260,6 +260,10 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # Inside an argument, {file} is the absolute path of the active note,
 # {selection} the selected text (one single argument, whatever it contains) and
 # {vault} the notes folder. The command runs in the notes folder.
+# A selection that starts with "-" would be taken as an option, so a command
+# that begins an argument with {selection} must have -- before it
+# (run = "grep -n -- {selection} {file}"); otherwise the command is refused
+# when the selection starts with "-". On timeout the whole process group is killed.
 #
 # [[commands]]
 # name = "Word count"

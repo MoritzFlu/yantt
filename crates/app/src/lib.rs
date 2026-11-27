@@ -8,6 +8,7 @@ mod displaced;
 mod journal;
 mod layouts;
 mod metrics;
+mod post_lock;
 pub mod state;
 pub mod usercmd;
 pub mod watch;
