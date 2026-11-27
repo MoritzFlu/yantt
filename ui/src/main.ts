@@ -10,6 +10,8 @@ import { connectTauri } from "./bridge";
 import { dispatch, onCoreEvent } from "./ipc";
 import { applyTheme, prefersDark, setXtermTheme, type XtermTheme } from "./theme";
 import { appState } from "./app-state";
+import { registerVaultCommands, showWelcome, tauriVaultDeps } from "./firstrun";
+import { setExplorerVaultReady } from "./views/explorer";
 import type { Reply, ThemePayload } from "./gen";
 
 window.addEventListener("DOMContentLoaded", async () => {
@@ -64,6 +66,9 @@ async function startBackend(): Promise<void> {
   if (r.type !== "startup") return;
   appState.vault = r.data.vault;
   useTheme(r.data.theme);
+  registerVaultCommands();
+  if (typeof r.data.vault === "string") setExplorerVaultReady(true);
+  else showWelcome(document.body, tauriVaultDeps);
   onCoreEvent((ev) => {
     const e = ev as { type?: string; data?: { theme?: ThemePayload } };
     if (e.type === "themeChanged" && e.data?.theme) useTheme(e.data.theme);
