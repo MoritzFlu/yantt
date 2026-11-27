@@ -2,6 +2,12 @@ import { EditorState } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, highlightSpecialChars, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import type { DocMeta, Eol } from "../gen";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { languages } from "@codemirror/language-data";
+import { syntaxHighlighting } from "@codemirror/language";
+import { MarkExtension } from "./preview/syntax";
+import { livePreview } from "./preview";
+import { previewHighlight } from "./preview/theme";
 import { externalChange, externalMarks } from "./marks";
 
 export function separatorFor(eol: Eol): string {
@@ -53,6 +59,9 @@ export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, o
         // External (disk) changes are not user edits: they must not schedule a save.
         if (u.docChanged && !u.transactions.some((t) => t.annotation(externalChange))) onChange();
       }),
+      markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [MarkExtension] }),
+      syntaxHighlighting(previewHighlight),
+      livePreview(),
       externalMarks(),
       theme,
     ],

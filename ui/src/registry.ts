@@ -1,3 +1,7 @@
+import type { EditorState, Range } from "@codemirror/state";
+import type { Decoration, EditorView } from "@codemirror/view";
+import type { SyntaxNodeRef } from "@lezer/common";
+
 export interface ViewContext {
   // Reserved for services.
 }
@@ -25,6 +29,27 @@ export interface StatusItem {
   priority: number;
   render(el: HTMLElement): void;
   onClick?: () => void;
+}
+
+export interface DecorateCtx {
+  state: EditorState;
+  /** True if any selection range touches the lines of [from, to] (D9). */
+  revealed(from: number, to: number): boolean;
+}
+
+/** Decorates syntax-tree nodes of the given names (inline preview). */
+export interface Syntax {
+  id: string;
+  nodes: string[];
+  decorate(node: SyntaxNodeRef, ctx: DecorateCtx): Range<Decoration>[];
+  block?: boolean;
+}
+
+/** Renders a hover tooltip for syntax-tree nodes of the given names. */
+export interface Hover {
+  id: string;
+  nodes: string[];
+  render(node: SyntaxNodeRef, view: EditorView): HTMLElement | null;
 }
 
 export class Registry<T> {
@@ -56,6 +81,8 @@ export class Registry<T> {
 export const views = new Registry<ViewFactory>();
 export const commands = new Registry<Command>();
 export const statusItems = new Registry<StatusItem>();
+export const syntaxes = new Registry<Syntax>();
+export const hovers = new Registry<Hover>();
 
 export async function runCommand(id: string): Promise<void> {
   const cmd = commands.get(id);

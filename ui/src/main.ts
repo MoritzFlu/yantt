@@ -1,5 +1,6 @@
 import "./styles/base.css";
 import "./styles/shell.css";
+import "./styles/preview.css";
 import { buildShell } from "./shell/layout";
 import { buildActivityBar, setActiveItem } from "./shell/activitybar";
 import { createDock, registerShellCommands, registerViews } from "./shell/dock";

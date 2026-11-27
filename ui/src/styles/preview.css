@@ -1,0 +1,15 @@
+.cm-line.y-h1, .cm-line.y-h2, .cm-line.y-h3, .cm-line.y-h4, .cm-line.y-h5, .cm-line.y-h6 {
+  font-weight: 700;
+  color: var(--y-syn-heading);
+}
+.cm-line.y-h1 { font-size: 1.6em; }
+.cm-line.y-h2 { font-size: 1.4em; }
+.cm-line.y-h3 { font-size: 1.25em; }
+.cm-line.y-h4 { font-size: 1.15em; }
+.cm-line.y-h5 { font-size: 1.05em; }
+.cm-line.y-h6 { font-size: 1em; }
+.y-em { font-style: italic; color: var(--y-syn-emphasis); }
+.y-strong { font-weight: 700; color: var(--y-syn-strong); }
+.y-strike { text-decoration: line-through; }
+.y-mark { background: var(--y-syn-mark-bg); }
+.y-code { font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 0.92em; background: var(--y-syn-code-bg); color: var(--y-syn-code); border-radius: 3px; }

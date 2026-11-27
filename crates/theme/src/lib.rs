@@ -27,6 +27,31 @@ pub const REQUIRED_ROLES: &[&str] = &[
     "syntax.link",
     "syntax.quote",
     "syntax.meta",
+    "syn.heading",
+    "syn.emphasis",
+    "syn.strong",
+    "syn.link",
+    "syn.url",
+    "syn.code",
+    "syn.code-bg",
+    "syn.mark-bg",
+    "syn.quote",
+    "syn.list-marker",
+    "syn.meta",
+    "syn.keyword",
+    "syn.string",
+    "syn.number",
+    "syn.comment",
+    "syn.type",
+    "syn.function",
+    "syn.variable",
+    "text.red",
+    "text.orange",
+    "text.yellow",
+    "text.green",
+    "text.blue",
+    "text.purple",
+    "text.gray",
     "mark.external",
     "diag.error",
     "diag.warn",
@@ -479,6 +504,9 @@ mod tests {
         assert_eq!(get("--y-editor-bg"), Some("#1e1e2e"));
         assert_eq!(get("--y-ui-bg-alt"), Some("#11111b"));
         assert_eq!(get("--y-term-ansi15"), Some("#a6adc8"));
+        assert_eq!(get("--y-syn-code-bg"), Some("#313244"));
+        assert!(get("--y-syn-list-marker").is_some());
+        assert!(get("--y-text-purple").is_some());
         assert_eq!(v.iter().filter(|(n, _)| n.starts_with("--dv-")).count(), 10);
         assert_eq!(get("--dv-background-color"), get("--y-ui-bg"));
         assert_eq!(
