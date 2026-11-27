@@ -1,5 +1,28 @@
 # YANTT
 
-Yet Another (vibecoded) Note Taking Tool: a lightweight Markdown notes editor (Tauri v2 + CodeMirror 6, Rust core).
+**Yet Another (vibecoded) Note Taking Tool.**
 
-Design: `docs/design/`.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Rust](https://img.shields.io/badge/Rust-1.100-orange?logo=rust)
+![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri)
+![Status](https://img.shields.io/badge/status-early%20(M0)-lightgrey)
+
+There are a ton of note-taking tools. This one is mine: plain Markdown files in
+plain folders, an editor that stays out of the way, and exactly the features I
+want, nothing else.
+
+- Notes are plain `.md` files; saving never touches bytes you did not edit.
+- VS Code-like layout with movable panels, Catppuccin themes.
+- Built with agents (Claude Code) in mind: plain files and a `CLAUDE.md` in the notes folder.
+
+Planned: live preview, search by topic/type, quick-note inbox, Zotero `@` citations,
+integrated terminal, git backup. See [`docs/design/`](docs/design/).
+
+## Run
+
+```sh
+npm --prefix ui install
+cd crates/app && npx --prefix ../../ui tauri dev
+```
+
+Needs Rust and Node on Linux with WebKitGTK 4.1.

@@ -74,8 +74,8 @@ GPUI front end could replace the UI later without touching the core.
 | `zotero` | BBT JSON-RPC client, CSL-JSON auto-export fallback, disk cache, fuzzy match (nucleo) | citation cache | core-types |
 | `term` | PTY sessions (portable-pty), reader threads, resize | sessions | core-types |
 | `config` | TOML config, keymap, theme, hot reload | config snapshot | core-types |
-| `agentctx` | answer `notes context` (current file/cursor/selection over the single-instance socket); later MCP | – | core-types |
-| `app` | Tauri wiring, protocol, single-instance socket, `notes` CLI | `AppState` | all |
+| `agentctx` | answer `yantt context` (current file/cursor/selection over the single-instance socket); later MCP | – | core-types |
+| `app` | Tauri wiring, protocol, single-instance socket, `yantt` CLI | `AppState` | all |
 | `ui/` | rendering and editing only | live editor text (CM6) | protocol |
 
 Rule for where code goes (extensibility boundary): **anything that touches
@@ -131,11 +131,11 @@ commands and core events; no separate event bus until a consumer needs one.
 Core seams: `Extractor` (index facts), vault command `patch_line(path, line,
 expected, new)` for editing unopened notes (task toggles).
 
-Customisation without recompiling (v1, M1): `~/.config/notes/config.toml`
+Customisation without recompiling (v1, M1): `~/.config/yantt/config.toml`
 with `[[commands]] name/key/run = "script {file} {selection}"` (output to
 terminal, buffer or notify), `keymap.toml`, `user.css` loaded after the theme,
 `templates/*.md`. Commands "Open config"/"Open keymap" write a commented default.
-`notes doctor` checks Zotero, inotify limit, WebKit flags.
+`yantt doctor` checks Zotero, inotify limit, WebKit flags.
 
 ## Main flows
 1. **Typing + autosave:** CM6 edits locally (live preview decorations, cursor
@@ -154,7 +154,7 @@ terminal, buffer or notify), `keymap.toml`, `user.css` loaded after the theme,
 3. **Citation:** `@` in editor → `Cmd::CiteSearch` → cache + nucleo → popup
    (key, title, authors, year) → insert `[@key]`. Cache refreshes from BBT in
    background; Zotero closed → cache/CSL-JSON only, status shown.
-4. **Quick note:** `notes capture [-t meeting] [text]` (CLI, bindable to a
+4. **Quick note:** `yantt capture [-t meeting] [text]` (CLI, bindable to a
    compositor hotkey) or in-app key → single-instance socket → `inbox/
    2026-11-27-1532-<slug>.md` from template; optional `--type/--topic`, and
    topics autocomplete from the index. If the app is not running, the CLI
@@ -174,7 +174,7 @@ terminal, buffer or notify), `keymap.toml`, `user.css` loaded after the theme,
 - Webview liveness (V5): UI heartbeat; missing for 5 s → Rust keeps last swap,
   shows reload offer. Swap continues during Conflict, is re-keyed on Moved;
   recovery shows a 3-way diff when both swap and disk changed.
-- Swap: while dirty, every 2 s `Cmd::Swap` → `$XDG_STATE_HOME/notes/swap/<hash>.md`.
+- Swap: while dirty, every 2 s `Cmd::Swap` → `$XDG_STATE_HOME/yantt/swap/<hash>.md`.
   Startup offers recovery. A panic hook flushes nothing UI-side, so swap
   cadence bounds loss to ~2 s (webview crash) and 0 for Rust crashes after save.
 - Zotero slow/closed: timeouts (1 s), cache used, never blocks typing.
@@ -202,7 +202,7 @@ Markdown HTML rendered sanitised, no script), Zotero localhost API, PTY runs
 user's shell with user rights. Tauri capabilities restricted to the app's own
 commands; no remote content loaded; CSP strict. Config/state in XDG dirs; the
 vault contains only notes, `assets/`, `templates/` and optional `.notes.toml`.
-Logs via `tracing` to `$XDG_STATE_HOME/notes/log`.
+Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`.
 
 ## Alternatives considered
 - **GPUI + gpui-component (native).** Better RAM, one language, dock with
@@ -226,7 +226,7 @@ Logs via `tracing` to `$XDG_STATE_HOME/notes/log`.
 - **D3 Text ownership:** CM6 owns live text, Rust owns disk via snapshots.
 - **D4 Portable syntax:** HTML `<img width align>` and `<span style>` over
   Pandoc attributes (render on GitHub/Typora/Obsidian).
-- **D5 Agent context:** one channel: `notes` CLI (`context`, `search`, `new`,
+- **D5 Agent context:** one channel: `yantt` CLI (`context`, `search`, `new`,
   `append`, `move`) over the single-instance socket (tauri-plugin-single-instance
   for focusing); PTYs get `NOTES_VAULT`. Vault `CLAUDE.md` documents the
   frontmatter schema. MCP server later, only if needed.
@@ -243,7 +243,7 @@ Logs via `tracing` to `$XDG_STATE_HOME/notes/log`.
    NVIDIA over disabling DMABUF.
 1a. Image paste via `clipboardData` broken in WebKitGTK (bugs 218519, 325114)
    → native clipboard read in Rust, spiked in M0.
-1b. inotify watch limit on large vaults → `notes doctor` + polling fallback.
+1b. inotify watch limit on large vaults → `yantt doctor` + polling fallback.
 2. BBT `item.search` return shape undocumented → tolerant parsing, inspect live
    response in M5; CSL-JSON auto-export fallback.
 3. CM6 live preview edge cases (nested emphasis, lists) — Obsidian/many
@@ -262,8 +262,8 @@ Logs via `tracing` to `$XDG_STATE_HOME/notes/log`.
 - **M2 (M):** live preview (headings, emphasis, lists, code, links,
   highlight, colour), outline panel.
 - **M3 (M):** index + search panel (frontmatter facets), templates, inbox +
-  `notes capture` CLI + single-instance socket.
-- **M4 (M):** terminal (portable-pty + xterm.js), context.json, `notes` CLI
+  `yantt capture` CLI + single-instance socket.
+- **M4 (M):** terminal (portable-pty + xterm.js), context.json, `yantt` CLI
   for agents.
 - **M5 (M):** Zotero `@` autocomplete + cache + hover card.
 - **M6 (M):** image paste/resize (drag handle on the right edge writes
