@@ -7,7 +7,7 @@ import { refreshStatusBar, renderStatusBar } from "./shell/statusbar";
 import { installKeybindings } from "./shell/keys";
 import { commands, statusItems } from "./registry";
 import { connectTauri } from "./bridge";
-import { dispatch, onCoreEvent } from "./ipc";
+import { disableInvoke, dispatch, onCoreEvent } from "./ipc";
 import { applyTheme, prefersDark, setXtermTheme, toXtermTheme } from "./theme";
 import { toast } from "./shell/toast";
 import { appState } from "./app-state";
@@ -67,7 +67,10 @@ async function setTheme(id: string): Promise<void> {
 }
 
 async function startBackend(): Promise<void> {
-  if (!(await connectTauri())) return;
+  if (!(await connectTauri())) {
+    disableInvoke();
+    return;
+  }
   await installCloseFlush().catch((e) => console.warn("close flush unavailable", e));
   const r = await dispatch({ type: "getStartup" });
   if (r.type !== "startup") return;

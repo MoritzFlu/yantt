@@ -98,12 +98,8 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     let inner = &mut *guard;
     match cmd {
         Cmd::GetStartup => {
+            ensure_vault(inner);
             let dir = inner.persisted.vault.clone().filter(|p| p.is_dir());
-            if let Some(d) = &dir
-                && inner.vault.is_none()
-            {
-                inner.vault = Some(open_root(d));
-            }
             let id = inner.persisted.theme.as_deref().unwrap_or(DEFAULT_THEME);
             let theme = theme_payload(id)
                 .or_else(|| theme_payload(DEFAULT_THEME))
@@ -133,6 +129,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             })
         }
         Cmd::ListDir { dir } => {
+            ensure_vault(inner);
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let abs = match &dir {
                 Some(d) => d.resolve(vault.root()).map_err(|e| map_vault(e.into()))?,
@@ -163,6 +160,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::Dir { entries })
         }
         Cmd::Open { path } => {
+            ensure_vault(inner);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
             let opened = vault.open(&path).map_err(map_vault)?;
             Ok(Reply::Opened {
@@ -174,6 +172,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             })
         }
         Cmd::Save { id, version, text } => {
+            ensure_vault(inner);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
             match vault.save(id, version, &text).map_err(map_vault)? {
                 SaveOutcome::Saved { version, hash } => Ok(Reply::Saved { id, version, hash }),
@@ -194,6 +193,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::Theme { theme })
         }
         Cmd::PasteImage { note } => {
+            ensure_vault(inner);
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let (root_before, png) =
                 clipboard.ok_or_else(|| err(UiErrorKind::Internal, "clipboard not read"))?;
@@ -211,6 +211,16 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::ImageSaved { path })
         }
         Cmd::ReportMetric { .. } | Cmd::GetMetrics => unreachable!("handled above"),
+    }
+}
+
+/// Opens the persisted notes folder on first use. Views restored from the
+/// saved layout may dispatch before `GetStartup`.
+fn ensure_vault(inner: &mut Inner) {
+    if inner.vault.is_none()
+        && let Some(d) = inner.persisted.vault.clone().filter(|p| p.is_dir())
+    {
+        inner.vault = Some(open_root(&d));
     }
 }
 

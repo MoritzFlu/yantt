@@ -45,6 +45,12 @@ function errorKind(e: unknown): string | undefined {
   return undefined;
 }
 
+function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
+  return String(e);
+}
+
 function message(text: string): HTMLElement {
   const d = mutedMessage(text);
   d.classList.add("y-centered");
@@ -202,7 +208,7 @@ class EditorPanel implements View {
       const kind = errorKind(e);
       if (kind === "notUtf8") root.appendChild(message("This file is not UTF-8 text and cannot be edited."));
       else if (kind === "notFound") root.appendChild(message("File not found."));
-      else root.appendChild(message(`Could not open file: ${e instanceof Error ? e.message : String(e)}`));
+      else root.appendChild(message(`Could not open file: ${errorText(e)}`));
       return;
     }
     if (reply.type !== "opened") {
