@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { commands } from "../src/registry";
 import { openQuickInput, type Item } from "../src/shell/quickinput";
-import { collectNotes, openPalette, openQuickOpen, resetRecentCommands } from "../src/commands/quickopen";
+import { openPalette, openQuickOpen, resetRecentCommands, type QuickOpenDeps } from "../src/commands/quickopen";
 import { installKeybindings } from "../src/shell/keys";
-import type { DirEntry } from "../src/gen";
+import type { NoteSummary } from "../src/gen";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const input = () => document.querySelector<HTMLInputElement>(".y-qi-input")!;
@@ -43,7 +43,7 @@ describe("quick input", () => {
     await tick();
     key("ArrowUp");
     key("Enter");
-    expect(onPick).toHaveBeenCalledWith(ITEMS[2]);
+    expect(onPick).toHaveBeenCalledWith(ITEMS[2], "");
     expect(document.querySelector(".y-qi")).toBeNull();
   });
 
@@ -55,7 +55,7 @@ describe("quick input", () => {
     key("ArrowDown");
     key("ArrowDown");
     key("Enter");
-    expect(onPick).toHaveBeenCalledWith(ITEMS[0]);
+    expect(onPick).toHaveBeenCalledWith(ITEMS[0], "");
   });
 
   it("Escape closes, click picks, outside click closes", async () => {
@@ -67,7 +67,7 @@ describe("quick input", () => {
     openQuickInput({ placeholder: "p", items: () => ITEMS, onPick });
     await tick();
     document.querySelectorAll<HTMLElement>(".y-qi-row")[1]!.click();
-    expect(onPick).toHaveBeenCalledWith(ITEMS[1]);
+    expect(onPick).toHaveBeenCalledWith(ITEMS[1], "");
     openQuickInput({ placeholder: "p", items: () => ITEMS, onPick });
     document.querySelector(".y-qi-backdrop")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     expect(document.querySelector(".y-qi")).toBeNull();
@@ -108,7 +108,7 @@ describe("palette", () => {
 
   it("Ctrl+Shift+P opens it via the capture-phase key handler", async () => {
     const { registerQuickInputCommands } = await import("../src/commands/quickopen");
-    registerQuickInputCommands({ list: async () => [], open: () => {} });
+    registerQuickInputCommands({ notes: async () => ({ notes: [], indexing: false }), search: async () => ({ hits: [], total: 0, partial: false, indexing: false }), open: () => {} });
     const off = installKeybindings();
     const ta = document.createElement("div");
     document.body.append(ta);
@@ -121,36 +121,82 @@ describe("palette", () => {
 });
 
 describe("quick open", () => {
-  const e = (path: string, isDir = false): DirEntry => ({ path, name: path.split("/").pop()!, isDir });
-  const FS: Record<string, DirEntry[]> = {
-    "": [e("a", true), e("top.md"), e("img.png")],
-    a: [e("a/b", true), e("a/mid.md")],
-    "a/b": [e("a/b/deep.md")],
-  };
-  const deps = () => ({ list: vi.fn(async (d: string | null) => FS[d ?? ""] ?? []), open: vi.fn() });
-
-  it("collects nested notes only", async () => {
-    expect((await collectNotes(deps())).map((i) => i.id).sort()).toEqual(["a/b/deep.md", "a/mid.md", "top.md"]);
+  const N = (path: string, title: string, type: string | null = null, mtime = 0): NoteSummary => ({ path, title, type, topics: [], mtime });
+  const NOTES = [N("a/b/deep.md", "Deep Dive", "note", 3), N("top.md", "Top", null, 1), N("meeting-tsn.md", "TSN Sync", "meeting", 2)];
+  const deps = (over: Partial<QuickOpenDeps> = {}): QuickOpenDeps => ({
+    notes: vi.fn(async () => ({ notes: NOTES, indexing: false })),
+    search: vi.fn(async () => ({ hits: [], total: 0, partial: false, indexing: false })),
+    open: vi.fn(),
+    ...over,
   });
 
-  it("picks open the note; '>' switches to command mode", async () => {
+  it("lists notes by title with path and type, newest first", async () => {
+    openQuickOpen(deps());
+    await tick();
+    expect(rows()).toEqual(["Deep Dive", "TSN Sync", "Top"]);
+    expect(document.querySelector(".y-qi-detail")!.textContent).toBe("a/b/deep.md · note");
+  });
+
+  it("fuzzy matches title and path; pick opens", async () => {
     const d = deps();
-    commands.register("x", { id: "x", title: "Do X", run: () => {} });
     openQuickOpen(d);
     await tick();
-    expect(rows()).toContain("a/b/deep");
-    type("deep");
+    type("meet");
+    expect(rows()).toEqual(["TSN Sync"]);
     key("Enter");
-    expect(d.open).toHaveBeenCalledWith("a/b/deep.md");
+    expect(d.open).toHaveBeenCalledWith("meeting-tsn.md", undefined);
+  });
+
+  it("#heading suffix filters by the note part and passes the heading", async () => {
+    const d = deps();
+    openQuickOpen(d);
+    await tick();
+    type("deep#Intro");
+    expect(rows()).toEqual(["Deep Dive"]);
+    key("Enter");
+    expect(d.open).toHaveBeenCalledWith("a/b/deep.md", { heading: "Intro" });
+  });
+
+  it("facet tokens use the core search and show snippets", async () => {
+    const d = deps({
+      search: vi.fn(async () => ({
+        hits: [{ path: "x/m.md", title: "Meet", type: "meeting", topics: ["tsn"], line: 7, snippet: "about foo here" }],
+        total: 1,
+        partial: false,
+        indexing: false,
+      })),
+    });
+    openQuickOpen(d);
+    await tick();
+    type("type:meeting topic:tsn foo");
+    await tick();
+    expect(d.search).toHaveBeenCalledWith("type:meeting topic:tsn foo", 50);
+    expect(rows()).toEqual(["Meet"]);
+    expect(document.querySelector(".y-qi-detail")!.textContent).toBe("about foo here");
+    key("Enter");
+    expect(d.open).toHaveBeenCalledWith("x/m.md", { line: 7 });
+  });
+
+  it("shows an indexing placeholder that cannot be picked", async () => {
+    const d = deps({ notes: vi.fn(async () => ({ notes: [], indexing: true })) });
+    openQuickOpen(d);
+    await tick();
+    expect(rows()).toEqual(["indexing…"]);
+    key("Enter");
+    expect(d.open).not.toHaveBeenCalled();
+    expect(document.querySelector(".y-qi")).not.toBeNull();
+  });
+
+  it("'>' switches to command mode", async () => {
+    const d = deps();
+    commands.register("x", { id: "x", title: "Do X", run: () => {} });
     openQuickOpen(d);
     await tick();
     type(">");
     await tick();
     expect(rows()).toEqual(["Do X"]);
-    type(">do");
-    expect(rows()).toEqual(["Do X"]);
     type("");
     await tick();
-    expect(rows()).toContain("top");
+    expect(rows()).toContain("Top");
   });
 });

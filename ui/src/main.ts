@@ -24,6 +24,9 @@ import { loadConfig, applyConfig, registerPreferenceCommands } from "./config";
 import { handleCommandFinished, registerCommandOutputView } from "./commands/user-commands";
 import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
 import { registerOutlineView } from "./views/outline";
+import { registerBacklinksView } from "./views/backlinks";
+import { registerCaptureCommands } from "./commands/capture";
+import { installContextReplies } from "./commands/context";
 import { registerFocusCommands } from "./editor/focus";
 import { registerReflowCommand } from "./commands/reflow";
 import "./devhandle";
@@ -37,6 +40,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerExplorerView();
   registerEditorView();
   registerOutlineView();
+  registerBacklinksView();
   registerFocusCommands();
   registerReflowCommand();
   registerCommandOutputView();
@@ -86,6 +90,8 @@ async function startBackend(): Promise<void> {
   reportStartupMetrics();
   registerVaultCommands();
   registerPasteImageCommand(activeNotePath);
+  registerCaptureCommands();
+  installContextReplies();
   registerFormatCommands();
   registerPreferenceCommands();
   await loadConfig({ setTheme }).catch((e) => console.warn("cannot load config", e));

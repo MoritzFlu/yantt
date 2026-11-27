@@ -7,6 +7,7 @@ import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting } from "@codemirror/language";
 import { MarkExtension } from "./preview/parser/mark";
 import { MathExtension } from "./preview/parser/math";
+import { WikiLinkExtension } from "./preview/parser/wikilink";
 import { livePreview } from "./preview";
 import { previewHighlight } from "./preview/theme";
 import { notePath } from "./preview/note-path";
@@ -71,7 +72,7 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
   // Every DevConfig read is guarded by DEV so release builds drop the dev-only branches.
   if (DEV && cfg.plain) {
     return [
-      DEV && cfg.md ? markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension] }) : [],
+      DEV && cfg.md ? markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension, WikiLinkExtension] }) : [],
       DEV && cfg.highlight ? syntaxHighlighting(previewHighlight) : [],
       EditorState.lineSeparator.of(sep),
       EditorView.lineWrapping,
@@ -96,7 +97,7 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
         // External (disk) changes are not user edits: they must not schedule a save.
         if (u.docChanged && !u.transactions.some((t) => t.annotation(externalChange))) onChange();
       }),
-      markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension] }),
+      markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension, WikiLinkExtension] }),
       DEV && cfg.highlight === false ? [] : syntaxHighlighting(previewHighlight),
       pathSlot.of(notePath.of(path)),
       preview === "none" ? [] : livePreview(preview === "all" ? undefined : preview),

@@ -1,7 +1,8 @@
-import type { DirEntry } from "../gen";
+import type { NoteSummary, SearchHit } from "../gen";
 import { dispatch } from "../ipc";
+import { listNotes, type NoteList } from "../notes/cache";
+import { openNoteAt, type At } from "../editor/navigate";
 import { commands, runCommand, type Command } from "../registry";
-import { defaultDeps } from "../views/explorer";
 import { bindingFor } from "../shell/keys";
 import { toast } from "../shell/toast";
 import { openQuickInput, type Item, type QuickInputMode } from "../shell/quickinput";
@@ -39,38 +40,64 @@ export const commandMode: QuickInputMode = {
   onPick: runPicked,
 };
 
+export interface SearchReply {
+  hits: SearchHit[];
+  total: number;
+  partial: boolean;
+  indexing: boolean;
+}
+
 export interface QuickOpenDeps {
-  list(dir: string | null): Promise<DirEntry[]>;
-  open(path: string): void;
+  notes(): Promise<NoteList>;
+  search(query: string, limit: number): Promise<SearchReply>;
+  open(path: string, at?: At): void;
 }
 
 const defaultListDeps: QuickOpenDeps = {
-  async list(dir) {
-    const r = await dispatch({ type: "listDir", data: { dir } });
-    if (r.type !== "dir") throw new Error(`unexpected reply: ${r.type}`);
-    return r.data.entries;
+  notes: listNotes,
+  async search(query, limit) {
+    const r = await dispatch({ type: "search", data: { query, limit } });
+    if (r.type !== "searchResults") throw new Error(`unexpected reply: ${r.type}`);
+    return r.data;
   },
-  open: defaultDeps.open,
+  open: openNoteAt,
 };
 
-/**
- * STUB: walks ListDir recursively on every open (no cache, there is no
- * explorer-refresh hook). M3 replaces this with the core index
- * (titles, facets, headings).
- */
-export async function collectNotes(deps: Pick<QuickOpenDeps, "list">): Promise<Item[]> {
-  const out: Item[] = [];
-  const walk = async (dir: string | null): Promise<void> => {
-    const entries = await deps.list(dir);
-    const subdirs: string[] = [];
-    for (const en of entries) {
-      if (en.isDir) subdirs.push(en.path);
-      else if (en.name.endsWith(".md")) out.push({ id: en.path, label: en.path.slice(0, -3) });
-    }
-    for (const d of subdirs) await walk(d);
-  };
-  await walk(null);
-  return out;
+/** A query with a facet or date token (`type:meeting topic:tsn foo`) goes to the core search. */
+const FACET_TOKEN = /(^|\s)(type|topic|folder|created|before|after|re):/i;
+
+export function isFacetQuery(q: string): boolean {
+  return FACET_TOKEN.test(q);
+}
+
+/** Splits `foo#intro` into the note part and the heading (null without `#`). */
+export function splitHeading(q: string): { note: string; heading: string | null } {
+  const i = q.indexOf("#");
+  if (i < 0) return { note: q, heading: null };
+  return { note: q.slice(0, i).trim(), heading: q.slice(i + 1).trim() };
+}
+
+const INDEXING: Item = { id: "", label: "indexing…", disabled: true };
+
+export function noteItems(notes: NoteSummary[]): Item[] {
+  return [...notes]
+    .sort((a, b) => b.mtime - a.mtime || (a.path < b.path ? -1 : 1))
+    .map((n) => ({
+      id: n.path,
+      label: n.title,
+      detail: n.type ? `${n.path} · ${n.type}` : n.path,
+      key: `${n.title} ${n.path}`,
+    }));
+}
+
+function hitItems(r: SearchReply): Item[] {
+  if (r.indexing) return [INDEXING];
+  return r.hits.map((h) => ({
+    id: h.path + ":" + h.line,
+    label: h.title,
+    detail: h.snippet.trim() || h.path,
+    data: { path: h.path, line: h.line },
+  }));
 }
 
 export function openPalette(): () => void {
@@ -79,9 +106,25 @@ export function openPalette(): () => void {
 
 export function openQuickOpen(deps: QuickOpenDeps = defaultListDeps): () => void {
   return openQuickInput({
-    placeholder: "Go to file (type > for commands)",
-    items: () => collectNotes(deps),
-    onPick: (item) => deps.open(item.id),
+    placeholder: "Go to file: title, path, type:x topic:y text, name#heading (type > for commands)",
+    async items() {
+      const r = await deps.notes();
+      return r.indexing ? [INDEXING] : noteItems(r.notes);
+    },
+    matchQuery: (q) => splitHeading(q).note,
+    isSearch: isFacetQuery,
+    async search(q) {
+      return hitItems(await deps.search(q, 50));
+    },
+    onPick(item, q) {
+      const hit = item.data as { path: string; line: number } | undefined;
+      if (hit) {
+        deps.open(hit.path, hit.line > 0 ? { line: hit.line } : undefined);
+        return;
+      }
+      const { heading } = splitHeading(q);
+      deps.open(item.id, heading ? { heading } : undefined);
+    },
     prefixModes: { ">": commandMode },
   });
 }

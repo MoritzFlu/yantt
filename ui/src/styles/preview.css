@@ -50,3 +50,17 @@
 .y-text-blue { color: var(--y-text-blue); }
 .y-text-purple { color: var(--y-text-purple); }
 .y-text-gray { color: var(--y-text-gray); }
+
+/* wiki-links: a pill; dashed and dim when the target does not exist */
+.y-wikilink {
+  color: var(--y-syn-link);
+  background: var(--y-syn-code-bg);
+  border-radius: 4px;
+  padding: 0 3px;
+  cursor: pointer;
+}
+.y-wikilink-unresolved {
+  opacity: 0.6;
+  text-decoration: underline dashed;
+  text-underline-offset: 3px;
+}

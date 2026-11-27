@@ -5,12 +5,23 @@ export interface Item {
   id: string;
   label: string;
   detail?: string;
+  /** Text matched by the fuzzy filter instead of `label` (the label is shown first, so highlights stay valid). */
+  key?: string;
+  /** Not pickable (a status row such as "indexing…"). */
+  disabled?: boolean;
+  /** Payload for the mode's `onPick`. */
+  data?: unknown;
 }
 
 export interface QuickInputMode {
   placeholder: string;
   items: () => Promise<Item[]> | Item[];
-  onPick: (item: Item) => void;
+  onPick: (item: Item, query: string) => void;
+  /** The part of the input the fuzzy filter uses (default: all of it). */
+  matchQuery?: (query: string) => string;
+  /** True if `query` is answered by `search` (shown as returned) instead of the fuzzy filter. */
+  isSearch?: (query: string) => boolean;
+  search?: (query: string) => Promise<Item[]> | Item[];
 }
 
 export interface QuickInputOptions extends QuickInputMode {
@@ -22,6 +33,15 @@ export interface QuickInputOptions extends QuickInputMode {
 
 const MAX_VISIBLE = 12;
 let closeCurrent: (() => void) | null = null;
+
+/** Makes `close` the current overlay (closing any open quick-input box); returns a release function. */
+export function claimQuickInput(close: () => void): () => void {
+  closeCurrent?.();
+  closeCurrent = close;
+  return () => {
+    if (closeCurrent === close) closeCurrent = null;
+  };
+}
 
 /** Opens the quick-input box (replacing any open one); returns a function that closes it. */
 export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = document.body): () => void {
@@ -53,6 +73,7 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
   let active = 0;
   let closed = false;
   let loadSeq = 0;
+  let searchSeq = 0;
 
   const close = (): void => {
     if (closed) return;
@@ -105,11 +126,31 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
   }
 
   function render(): void {
-    shown = rank(query(), items, (t) => t.label, 50);
+    const q = query();
+    const searching = !!mode.search && !!mode.isSearch?.(q);
+    if (searching) {
+      const seq = ++searchSeq;
+      const m = mode;
+      void Promise.resolve()
+        .then(() => m.search!(q))
+        .catch((): Item[] => [])
+        .then((res) => {
+          if (closed || seq !== searchSeq || m !== mode) return;
+          show(res.map((item) => ({ item, score: 0, matches: [] })));
+        });
+      return;
+    }
+    searchSeq++;
+    const mq = mode.matchQuery ? mode.matchQuery(q) : q;
+    show(rank(mq, items, (t) => t.key ?? t.label, 50));
+  }
+
+  function show(rows: Ranked<Item>[]): void {
+    shown = rows;
     list.replaceChildren();
     shown.forEach((r, i) => {
       const row = document.createElement("div");
-      row.className = "y-qi-row";
+      row.className = r.item.disabled ? "y-qi-row y-qi-disabled" : "y-qi-row";
       row.id = `${listId}-${i}`;
       row.setAttribute("role", "option");
       const label = document.createElement("span");
@@ -132,10 +173,11 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
 
   function pick(i: number): void {
     const r = shown[i];
-    if (!r) return;
+    if (!r || r.item.disabled) return;
     const m = mode;
+    const q = query();
     close();
-    m.onPick(r.item);
+    m.onPick(r.item, q);
   }
 
   async function load(): Promise<void> {

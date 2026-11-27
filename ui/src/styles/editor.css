@@ -131,3 +131,15 @@
   outline: 1px solid var(--y-accent);
   outline-offset: -1px;
 }
+
+/* [[ autocomplete popup (CodeMirror's base theme hard-codes colours) */
+.cm-tooltip.cm-tooltip-autocomplete, .cm-tooltip.cm-completionInfo {
+  background: var(--y-ui-bg-inset) !important;
+  color: var(--y-ui-fg) !important;
+  border: 1px solid var(--y-ui-border) !important;
+  font: 13px Inter, system-ui, sans-serif;
+}
+.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--y-accent) !important;
+  color: var(--y-ui-bg) !important;
+}

@@ -68,3 +68,8 @@
 @media (prefers-reduced-motion: reduce) {
   .y-qi { animation: none; }
 }
+.y-qi-disabled {
+  opacity: 0.6;
+  cursor: default;
+  font-style: italic;
+}

@@ -5,6 +5,7 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import { syntaxes, type DecorateCtx, type Syntax } from "../../registry";
 import { revealed } from "./reveal";
 import { timed } from "../../devperf";
+import { refreshPreview } from "./refresh";
 
 export interface Built {
   decorations: DecorationSet;
@@ -78,7 +79,7 @@ class PreviewPlugin {
   }
 
   private run(u: ViewUpdate): void {
-    const changed = u.docChanged || u.viewportChanged || u.selectionSet || this.stale || u.startState.facet(notePath) !== u.state.facet(notePath);
+    const changed = u.docChanged || u.viewportChanged || u.selectionSet || this.stale || u.transactions.some((t) => t.effects.some((e) => e.is(refreshPreview))) || u.startState.facet(notePath) !== u.state.facet(notePath);
     if (!changed) return;
     if (u.view.composing) {
       // Keep the DOM under the IME stable: only map, rebuild after compositionend.

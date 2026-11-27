@@ -80,6 +80,13 @@ export function defaultLayout(api: DockviewApi): void {
     position: { direction: "right" },
   });
   api.addPanel({
+    id: "backlinks",
+    component: "backlinks",
+    title: "Backlinks",
+    position: { referencePanel: "context", direction: "within" },
+  });
+  api.getPanel("context")?.api.setActive();
+  api.addPanel({
     id: "terminal",
     component: "placeholder",
     title: "Terminal",

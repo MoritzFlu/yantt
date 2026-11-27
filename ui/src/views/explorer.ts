@@ -4,10 +4,14 @@ import { dispatch, onCoreEvent } from "../ipc";
 import { commands, runCommand, views, type View } from "../registry";
 import { mutedMessage } from "../shell/dom";
 import { toast } from "../shell/toast";
+import { listFacets, onNotesChange } from "../notes/cache";
+import { LENS_NAMES, LensPanel, defaultLensDeps, type Lens, type LensDeps } from "./lenses";
 
 export interface ExplorerDeps {
   list(dir: string | null): Promise<DirEntry[]>;
   open(path: string): void;
+  /** Index data for the Topics / Types / Inbox / Recent lenses. */
+  lens?: LensDeps;
 }
 
 export const openRequests = new EventTarget();
@@ -23,7 +27,6 @@ export const defaultDeps: ExplorerDeps = {
   },
 };
 
-const LENSES = ["Folders", "Topics", "Types", "Inbox", "Recent"];
 const CHEVRON =
   '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
 
@@ -44,6 +47,10 @@ export class ExplorerTree {
   private readonly expanded = new Set<string>();
   private rootEntries: DirEntry[] | null = null;
   private selected: HTMLElement | null = null;
+  private readonly strip: HTMLElement;
+  private readonly lensPanel: LensPanel;
+  private lens: Lens = "Folders";
+  private offNotes: (() => void) | null = null;
 
   constructor(
     private readonly root: HTMLElement,
@@ -51,21 +58,27 @@ export class ExplorerTree {
   ) {
     const strip = document.createElement("div");
     strip.className = "y-lens-strip";
-    for (const name of LENSES) {
+    this.strip = strip;
+    LENS_NAMES.forEach((name, i) => {
       const b = document.createElement("button");
       b.className = "y-lens";
       b.textContent = name;
+      b.dataset.lens = name;
+      b.title = `Alt+${i + 1}`;
       if (name === "Folders") b.classList.add("active");
-      else {
-        b.disabled = true;
-        b.title = "Coming later";
-      }
+      b.addEventListener("click", () => void this.setLens(name));
       strip.appendChild(b);
-    }
+    });
     this.tree = document.createElement("div");
     this.tree.setAttribute("role", "tree");
     this.tree.className = "y-tree";
     root.append(strip, this.tree);
+    this.lensPanel = new LensPanel(root, deps.lens ?? defaultLensDeps, (p) => deps.open(p));
+    this.offNotes = onNotesChange(() => {
+      void this.updateInboxBadge();
+      if (this.lens !== "Folders") void this.lensPanel.refresh();
+    });
+    void this.updateInboxBadge();
     this.tree.addEventListener("click", (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
       if (row) void this.activate(row);
@@ -134,7 +147,33 @@ export class ExplorerTree {
   }
 
   dispose(): void {
+    this.offNotes?.();
+    this.offNotes = null;
     this.root.replaceChildren();
+  }
+
+  get currentLens(): Lens {
+    return this.lens;
+  }
+
+  /** Switches the Explorer lens (Folders is the file tree; the others come from the index). */
+  async setLens(lens: Lens): Promise<void> {
+    this.lens = lens;
+    for (const b of this.strip.querySelectorAll<HTMLElement>(".y-lens")) b.classList.toggle("active", b.dataset.lens === lens);
+    this.tree.hidden = lens !== "Folders";
+    if (lens === "Folders") this.lensPanel.hide();
+    else await this.lensPanel.show(lens);
+  }
+
+  private async updateInboxBadge(): Promise<void> {
+    const b = this.strip.querySelector<HTMLElement>('[data-lens="Inbox"]');
+    if (!b) return;
+    try {
+      const f = await (this.deps.lens?.facets ?? listFacets)();
+      b.textContent = !f.indexing && f.inbox > 0 ? `Inbox (${f.inbox})` : "Inbox";
+    } catch {
+      b.textContent = "Inbox";
+    }
   }
 
   private async fetch(dir: string | null): Promise<DirEntry[] | null> {
@@ -331,6 +370,18 @@ export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
       },
       state: () => null,
     } satisfies View;
+  });
+  LENS_NAMES.forEach((name, i) => {
+    const id = `explorer.lens.${name.toLowerCase()}`;
+    if (!commands.has(id))
+      commands.register(id, {
+        id,
+        title: `Explorer: Show ${name}`,
+        keybinding: `Alt+${i + 1}`,
+        run: async () => {
+          await current?.setLens(name);
+        },
+      });
   });
   if (!commands.has("explorer.refresh"))
     commands.register("explorer.refresh", {

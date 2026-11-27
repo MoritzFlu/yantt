@@ -65,3 +65,26 @@
   border: 1px solid var(--y-ui-fg-muted);
   border-radius: 3px;
 }
+.y-lens-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.y-lens-panel[hidden] { display: none; }
+.y-tree-detail { margin-left: 8px; color: var(--y-ui-fg-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.y-badge {
+  margin: 0 8px 0 auto;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--y-ui-bg-inset);
+  color: var(--y-ui-fg-muted);
+  font-size: 11px;
+  flex: none;
+}
+.y-triage { display: flex; gap: 4px; padding: 4px 8px; }
+.y-triage-btn {
+  background: transparent;
+  color: var(--y-ui-fg-muted);
+  border: 1px solid var(--y-ui-border);
+  border-radius: 4px;
+  font: 11px Inter, system-ui, sans-serif;
+  padding: 1px 6px;
+  opacity: 0.6;
+}
+.y-triage[hidden] { display: none; }

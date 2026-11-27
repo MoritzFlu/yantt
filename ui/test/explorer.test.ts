@@ -81,11 +81,12 @@ describe("ExplorerTree", () => {
     expect(root.textContent).toContain("No notes yet");
   });
 
-  it("has disabled lenses", () => {
+  it("has five enabled lenses with Alt+N hints", () => {
     const { root } = mk();
     const l = [...root.querySelectorAll<HTMLButtonElement>(".y-lens")];
-    expect(l).toHaveLength(5);
-    expect(l.slice(1).every((b) => b.disabled && b.title === "Coming later")).toBe(true);
+    expect(l.map((b) => b.textContent)).toEqual(["Folders", "Topics", "Types", "Inbox", "Recent"]);
+    expect(l.every((b) => !b.disabled)).toBe(true);
+    expect(l.map((b) => b.title)).toEqual(["Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5"]);
   });
 });
 

@@ -196,3 +196,22 @@
   text-align: right;
   padding-left: 16px;
 }
+
+.y-backlinks { padding: 4px 0; overflow: auto; height: 100%; }
+.y-backlink {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: 3px 12px;
+  background: transparent;
+  color: var(--y-ui-fg);
+  border: 0;
+  font: 13px Inter, system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.y-backlink:hover { background: var(--y-ui-bg-inset); }
+.y-backlink:focus-visible { outline: 1px solid var(--y-accent); outline-offset: -1px; }
+.y-backlink-line { font-size: 11px; }
+.y-backlinks-empty { padding: 12px; font-size: 12px; }
