@@ -1,8 +1,11 @@
 //! Command dispatcher: maps [`Cmd`] to [`Reply`]. No Tauri types, so it is unit-testable.
 
+use crate::journal;
 use crate::state::{AppState, Inner, lock, store};
 use std::path::{Path, PathBuf};
-use yantt_core_types::{Cmd, DirEntry, Reply, ThemePayload, UiError, UiErrorKind, VaultPath};
+use yantt_core_types::{
+    Cmd, ContentHash, DirEntry, Recovery, Reply, ThemePayload, UiError, UiErrorKind, VaultPath,
+};
 use yantt_vault::assets::{pasted_image_name, store_image};
 use yantt_vault::firstrun::init_vault;
 use yantt_vault::fs::{Fs, RealFs};
@@ -96,7 +99,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     };
     let mut guard = lock(&app.inner);
     let mut effects = Effects::default();
-    let reply = execute(app, &mut guard, cmd, clipboard, &mut effects);
+    let mut reply = execute(app, &mut guard, cmd, clipboard, &mut effects);
     drop(guard);
     // The lock is released: starting a watcher or a thread may block on it.
     if let Some(root) = effects.watch_root {
@@ -109,7 +112,107 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             app.emitter(),
         ));
     }
+    after_unlock(app, effects.files, &mut reply);
     reply
+}
+
+fn snapshot_seen(seen: &Path, root: &Path, path: &VaultPath, disk: ContentHash) {
+    if let Err(e) = journal::write_seen_if_synced(seen, root, path, disk) {
+        eprintln!(
+            "yantt: cannot write seen snapshot for {}: {e}",
+            path.as_str()
+        );
+    }
+}
+
+/// Journal file work of one command, done after the lock is released.
+enum FileWork {
+    /// Write a swap file.
+    Journal {
+        root: PathBuf,
+        path: VaultPath,
+        base: ContentHash,
+        text: String,
+    },
+    /// Delete the swap file of a note.
+    Discard { root: PathBuf, path: VaultPath },
+    /// A save went through: drop the swap file if it holds the saved text.
+    Saved {
+        root: PathBuf,
+        path: VaultPath,
+        text: String,
+        disk: ContentHash,
+    },
+    /// A document was closed: remember what the user had, if it is still on disk.
+    Closed {
+        root: PathBuf,
+        path: VaultPath,
+        disk: ContentHash,
+    },
+    /// A note was opened: attach recovery information to the reply.
+    Opened { root: PathBuf, path: VaultPath },
+}
+
+fn after_unlock(app: &AppState, work: Vec<FileWork>, reply: &mut Result<Reply, UiError>) {
+    let dir = app.swap_dir();
+    let seen = journal::seen_dir(&app.state_file);
+    for work in work {
+        run_work(&dir, &seen, work, reply);
+    }
+}
+
+fn run_work(dir: &Path, seen: &Path, work: FileWork, reply: &mut Result<Reply, UiError>) {
+    match work {
+        FileWork::Journal {
+            root,
+            path,
+            base,
+            text,
+        } => {
+            if let Err(e) = journal::write(dir, &root, &path, base, &text) {
+                *reply = Err(err(UiErrorKind::Io, format!("cannot write swap file: {e}")));
+            }
+        }
+        FileWork::Discard { root, path } => journal::discard(dir, &root, &path),
+        FileWork::Saved {
+            root,
+            path,
+            text,
+            disk,
+        } => {
+            journal::discard_if_text(dir, &root, &path, &text);
+            snapshot_seen(seen, &root, &path, disk);
+        }
+        FileWork::Closed { root, path, disk } => snapshot_seen(seen, &root, &path, disk),
+        FileWork::Opened { root, path } => {
+            if let Ok(Reply::Opened {
+                text,
+                hash,
+                recovery,
+                seen_text,
+                ..
+            }) = reply
+            {
+                if let Some(s) = journal::read(dir, &root, &path) {
+                    if s.text == *text {
+                        journal::discard(dir, &root, &path);
+                    } else {
+                        *recovery = Some(Recovery {
+                            text: s.text,
+                            base: s.base,
+                            base_matches_disk: s.base == *hash,
+                            ts: s.ts,
+                        });
+                    }
+                }
+                if let Some(s) = journal::read_seen(seen, &root, &path)
+                    && s.text != *text
+                {
+                    *seen_text = Some(s.text);
+                }
+            }
+        }
+    }
 }
 
 /// Work a command leaves for after the state lock is released.
@@ -119,6 +222,8 @@ struct Effects {
     watch_root: Option<PathBuf>,
     /// A displaced file to examine.
     displaced: Option<crate::displaced::Job>,
+    /// Journal files to touch.
+    files: Vec<FileWork>,
 }
 
 type Clipboard = Option<(PathBuf, Result<Vec<u8>, UiError>)>;
@@ -200,7 +305,13 @@ fn execute(
             ensure_vault(app, inner, fx);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
             let opened = vault.open(&path).map_err(map_vault)?;
+            fx.files.push(FileWork::Opened {
+                root: vault.root().to_path_buf(),
+                path: opened.path.clone(),
+            });
             Ok(Reply::Opened {
+                recovery: None,
+                seen_text: None,
                 id: opened.id,
                 path: opened.path,
                 text: opened.text,
@@ -240,6 +351,14 @@ fn execute(
                     displaced,
                 }) => {
                     fx.displaced = displaced.map(|p| displaced_job(p, Some(base)));
+                    if let Some(d) = vault.doc(id) {
+                        fx.files.push(FileWork::Saved {
+                            root: vault.root().to_path_buf(),
+                            path: d.path,
+                            text: text.clone(),
+                            disk: hash,
+                        });
+                    }
                     Ok(Reply::Saved { id, version, hash })
                 }
                 Ok(SaveOutcome::Conflict {
@@ -266,8 +385,36 @@ fn execute(
         }
         Cmd::Close { id } => {
             if let Some(v) = inner.vault.as_mut() {
+                if let Some(d) = v.doc(id) {
+                    fx.files.push(FileWork::Closed {
+                        root: v.root().to_path_buf(),
+                        disk: d.disk(),
+                        path: d.path,
+                    });
+                }
                 v.close(id);
             }
+            Ok(Reply::Ok)
+        }
+        Cmd::Journal { id, base, text } => {
+            let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
+            let d = vault
+                .doc(id)
+                .ok_or_else(|| err(UiErrorKind::NotFound, "document is not open"))?;
+            fx.files.push(FileWork::Journal {
+                root: vault.root().to_path_buf(),
+                path: d.path,
+                base,
+                text,
+            });
+            Ok(Reply::Ok)
+        }
+        Cmd::DiscardRecovery { path } => {
+            let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
+            fx.files.push(FileWork::Discard {
+                root: vault.root().to_path_buf(),
+                path,
+            });
             Ok(Reply::Ok)
         }
         Cmd::SetTheme { id } => {
@@ -314,6 +461,10 @@ fn ensure_vault(app: &AppState, inner: &mut Inner, fx: &mut Effects) {
 
 /// Handles `.yantt-displaced-*` files left by an earlier run, in the background.
 fn scan_leftovers(app: &AppState, vault: &Vault<RealFs>) {
+    let seen = journal::seen_dir(&app.state_file);
+    drop(std::thread::spawn(move || {
+        journal::prune_seen(&seen, journal::now_secs());
+    }));
     drop(crate::displaced::spawn_startup_scan(
         vault.root().to_path_buf(),
         app.conflicts_dir(),
@@ -714,5 +865,192 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, UiErrorKind::NotFound);
         assert_eq!(std::fs::read_to_string(v2.join("b.md")).unwrap(), "b\n");
+    }
+
+    struct J {
+        _d: tempfile::TempDir,
+        app: std::sync::Arc<AppState>,
+        root: PathBuf,
+    }
+
+    fn j() -> J {
+        let d = tempfile::tempdir().unwrap();
+        let v = d.path().join("v");
+        std::fs::create_dir(&v).unwrap();
+        let app = app(d.path());
+        open_vault(&app, &v);
+        let root = v.canonicalize().unwrap();
+        J { _d: d, app, root }
+    }
+
+    fn vp(s: &str) -> VaultPath {
+        VaultPath::from_rel(s).unwrap()
+    }
+
+    impl J {
+        fn open(&self, name: &str) -> Reply {
+            dispatch(&self.app, Cmd::Open { path: vp(name) }).unwrap()
+        }
+        fn swap(&self, name: &str) -> Option<journal::Swap> {
+            journal::read(&self.app.swap_dir(), &self.root, &vp(name))
+        }
+        fn journal(&self, id: yantt_core_types::DocId, base: ContentHash, text: &str) {
+            let r = dispatch(
+                &self.app,
+                Cmd::Journal {
+                    id,
+                    base,
+                    text: text.into(),
+                },
+            );
+            assert!(matches!(r, Ok(Reply::Ok)));
+        }
+        fn save(&self, id: yantt_core_types::DocId, v: u64, base: ContentHash, text: &str) {
+            let r = dispatch(
+                &self.app,
+                Cmd::Save {
+                    id,
+                    version: v,
+                    base,
+                    force: false,
+                    text: text.into(),
+                },
+            );
+            assert!(matches!(r, Ok(Reply::Saved { .. })));
+        }
+    }
+
+    fn opened(r: Reply) -> (yantt_core_types::DocId, ContentHash, Option<Recovery>) {
+        let Reply::Opened {
+            id, hash, recovery, ..
+        } = r
+        else {
+            panic!("not opened")
+        };
+        (id, hash, recovery)
+    }
+
+    #[test]
+    fn journal_writes_swap_file() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        t.journal(id, h, "typed");
+        let s = t.swap("a.md").unwrap();
+        assert_eq!(
+            (s.text.as_str(), s.base, s.path.as_str()),
+            ("typed", h, "a.md")
+        );
+        assert_eq!(s.vault, t.root.display().to_string());
+        assert!(s.ts > 0);
+        let raw = std::fs::read_to_string(
+            t.app
+                .swap_dir()
+                .join(format!("{}.json", journal::key(&t.root, &vp("a.md")))),
+        )
+        .unwrap();
+        assert!(raw.contains("\"version\":1"));
+    }
+
+    #[test]
+    fn save_deletes_swap_only_for_the_same_text() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        t.journal(id, h, "newer");
+        t.save(id, 1, h, "older\n");
+        assert!(t.swap("a.md").is_some());
+        t.journal(id, h, "final\n");
+        t.save(id, 2, ContentHash::of(b"older\n"), "final\n");
+        assert!(t.swap("a.md").is_none());
+    }
+
+    #[test]
+    fn open_with_swap_offers_recovery() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        t.journal(id, h, "lost work");
+        // Another session: the disk moved on.
+        std::fs::write(t.root.join("a.md"), "two\n").unwrap();
+        let (_, h2, rec) = opened(t.open("a.md"));
+        let rec = rec.unwrap();
+        assert_eq!(rec.text, "lost work");
+        assert_eq!(rec.base, h);
+        assert!(!rec.base_matches_disk);
+        assert_ne!(h, h2);
+        assert!(t.swap("a.md").is_some());
+        // Same disk: base matches.
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (_, _, rec) = opened(t.open("a.md"));
+        assert!(rec.unwrap().base_matches_disk);
+        dispatch(&t.app, Cmd::DiscardRecovery { path: vp("a.md") }).unwrap();
+        assert!(t.swap("a.md").is_none());
+        assert!(opened(t.open("a.md")).2.is_none());
+    }
+
+    #[test]
+    fn open_with_equal_swap_deletes_it() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        t.journal(id, h, "one\n");
+        let (_, _, rec) = opened(t.open("a.md"));
+        assert!(rec.is_none());
+        assert!(t.swap("a.md").is_none());
+    }
+
+    fn seen_of(r: &Reply) -> Option<String> {
+        let Reply::Opened { seen_text, .. } = r else {
+            panic!()
+        };
+        seen_text.clone()
+    }
+
+    #[test]
+    fn close_records_seen_and_reopen_marks_external_edit() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "old\n").unwrap();
+        let r = t.open("a.md");
+        assert_eq!(seen_of(&r), None);
+        let (id, _, _) = opened(r);
+        dispatch(&t.app, Cmd::Close { id }).unwrap();
+        let seen = journal::seen_dir(&t.app.state_file);
+        assert_eq!(
+            journal::read_seen(&seen, &t.root, &vp("a.md"))
+                .unwrap()
+                .text,
+            "old\n"
+        );
+        // Unchanged: nothing to mark.
+        let r = t.open("a.md");
+        assert_eq!(seen_of(&r), None);
+        let (id, _, _) = opened(r);
+        dispatch(&t.app, Cmd::Close { id }).unwrap();
+        // An agent edits the note while it is closed.
+        std::fs::write(t.root.join("a.md"), "new\n").unwrap();
+        let r = t.open("a.md");
+        assert_eq!(seen_of(&r).as_deref(), Some("old\n"));
+        // The snapshot stays until close or save overwrites it.
+        assert!(journal::read_seen(&seen, &t.root, &vp("a.md")).is_some());
+        let (id, h, _) = opened(r);
+        t.save(id, 1, h, "mine\n");
+        assert_eq!(
+            journal::read_seen(&seen, &t.root, &vp("a.md"))
+                .unwrap()
+                .text,
+            "mine\n"
+        );
+    }
+
+    #[test]
+    fn close_skips_seen_when_disk_moved_on_unobserved() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "old\n").unwrap();
+        let (id, _, _) = opened(t.open("a.md"));
+        std::fs::write(t.root.join("a.md"), "ext\n").unwrap();
+        dispatch(&t.app, Cmd::Close { id }).unwrap();
+        let seen = journal::seen_dir(&t.app.state_file);
+        assert!(journal::read_seen(&seen, &t.root, &vp("a.md")).is_none());
     }
 }

@@ -157,4 +157,9 @@ impl AppState {
     pub fn conflicts_dir(&self) -> PathBuf {
         crate::displaced::conflicts_dir(&self.state_file)
     }
+
+    /// Directory of swap journal files.
+    pub fn swap_dir(&self) -> PathBuf {
+        crate::journal::swap_dir(&self.state_file)
+    }
 }

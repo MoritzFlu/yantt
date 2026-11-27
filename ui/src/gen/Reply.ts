@@ -3,10 +3,20 @@ import type { ContentHash } from "./ContentHash";
 import type { DirEntry } from "./DirEntry";
 import type { DocId } from "./DocId";
 import type { DocMeta } from "./DocMeta";
+import type { Recovery } from "./Recovery";
 import type { ThemePayload } from "./ThemePayload";
 import type { VaultPath } from "./VaultPath";
 
 /**
  * Replies to a [`Cmd`].
  */
-export type Reply = { "type": "startup", "data": { vault: string | null, theme: ThemePayload, } } | { "type": "vaultOpened", "data": { root: string, created: Array<string>, } } | { "type": "dir", "data": { entries: Array<DirEntry>, } } | { "type": "opened", "data": { id: DocId, path: VaultPath, text: string, meta: DocMeta, hash: ContentHash, } } | { "type": "saved", "data": { id: DocId, version: number, hash: ContentHash, } } | { "type": "conflict", "data": { id: DocId, disk: ContentHash, diskText: string | null, } } | { "type": "missing", "data": { id: DocId, } } | { "type": "theme", "data": { theme: ThemePayload, } } | { "type": "imageSaved", "data": { path: VaultPath, } } | { "type": "metrics", "data": { entries: Array<[string, number]>, } } | { "type": "ok" };
+export type Reply = { "type": "startup", "data": { vault: string | null, theme: ThemePayload, } } | { "type": "vaultOpened", "data": { root: string, created: Array<string>, } } | { "type": "dir", "data": { entries: Array<DirEntry>, } } | { "type": "opened", "data": { id: DocId, path: VaultPath, text: string, meta: DocMeta, hash: ContentHash, 
+/**
+ * Journaled unsaved text of an earlier session that differs from the disk.
+ */
+recovery: Recovery | null, 
+/**
+ * Text this note had when it was last closed or saved here, if the disk
+ * differs now (an external edit while the note was closed).
+ */
+seenText: string | null, } } | { "type": "saved", "data": { id: DocId, version: number, hash: ContentHash, } } | { "type": "conflict", "data": { id: DocId, disk: ContentHash, diskText: string | null, } } | { "type": "missing", "data": { id: DocId, } } | { "type": "theme", "data": { theme: ThemePayload, } } | { "type": "imageSaved", "data": { path: VaultPath, } } | { "type": "metrics", "data": { entries: Array<[string, number]>, } } | { "type": "ok" };

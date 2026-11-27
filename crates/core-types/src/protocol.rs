@@ -37,6 +37,15 @@ pub enum Cmd {
     },
     /// Close a document.
     Close { id: DocId },
+    /// Journal the unsaved `text` of document `id` (crash recovery). `base` is the
+    /// hash of the disk content the text derives from.
+    Journal {
+        id: DocId,
+        base: ContentHash,
+        text: String,
+    },
+    /// Drop the recovery journal of `path` (the UI resolved or declined it).
+    DiscardRecovery { path: VaultPath },
     /// Switch to a builtin theme.
     SetTheme { id: String },
     /// Spike: clipboard image to `assets/`.
@@ -55,6 +64,21 @@ pub struct DirEntry {
     pub path: VaultPath,
     pub name: String,
     pub is_dir: bool,
+}
+
+/// Unsaved text found in a swap journal when a note is opened.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Recovery {
+    pub text: String,
+    /// Disk hash the journaled text derived from.
+    pub base: ContentHash,
+    /// `base` equals the hash of the file now on disk.
+    pub base_matches_disk: bool,
+    /// Unix seconds when the text was journaled.
+    #[ts(type = "number")]
+    pub ts: u64,
 }
 
 /// A theme as sent to the UI.
@@ -98,6 +122,11 @@ pub enum Reply {
         text: String,
         meta: DocMeta,
         hash: ContentHash,
+        /// Journaled unsaved text of an earlier session that differs from the disk.
+        recovery: Option<Recovery>,
+        /// Text this note had when it was last closed or saved here, if the disk
+        /// differs now (an external edit while the note was closed).
+        seen_text: Option<String>,
     },
     Saved {
         id: DocId,
@@ -284,10 +313,14 @@ mod tests {
             text: "hi".into(),
             meta: detect(b"hi\n"),
             hash: ContentHash::of(b"hi\n"),
+            recovery: None,
+            seen_text: None,
         };
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["type"], "opened");
         assert_eq!(v["data"]["meta"]["finalNewline"], true);
+        assert_eq!(v["data"]["recovery"], serde_json::Value::Null);
+        assert_eq!(v["data"]["seenText"], serde_json::Value::Null);
         let back: Reply = serde_json::from_value(v).unwrap();
         match back {
             Reply::Opened { id, meta, .. } => {
@@ -296,6 +329,51 @@ mod tests {
             }
             _ => panic!("wrong variant"),
         }
+    }
+
+    #[test]
+    fn journal_cmds_and_recovery_shape() {
+        let h = ContentHash::of(b"b");
+        let c = Cmd::Journal {
+            id: DocId(4),
+            base: h,
+            text: "t".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&c).unwrap(),
+            json!({"type":"journal","data":{"id":4,"base":h,"text":"t"}})
+        );
+        let c: Cmd =
+            serde_json::from_value(json!({"type":"discardRecovery","data":{"path":"a/b.md"}}))
+                .unwrap();
+        assert!(matches!(c, Cmd::DiscardRecovery { .. }));
+        let r = Reply::Opened {
+            id: DocId(1),
+            path: VaultPath::from_rel("a.md").unwrap(),
+            text: String::new(),
+            meta: detect(b""),
+            hash: h,
+            recovery: Some(Recovery {
+                text: "r".into(),
+                base: h,
+                base_matches_disk: true,
+                ts: 9,
+            }),
+            seen_text: Some("s".into()),
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["data"]["seenText"], "s");
+        assert_eq!(v["data"]["recovery"]["baseMatchesDisk"], true);
+        assert_eq!(v["data"]["recovery"]["ts"], 9);
+        assert_eq!(v["data"]["recovery"]["text"], "r");
+        assert!(matches!(
+            serde_json::from_value::<Reply>(v).unwrap(),
+            Reply::Opened {
+                recovery: Some(_),
+                seen_text: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -192,12 +192,14 @@ pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent])
     // Renames: follow the note, then look at the new path (content may differ).
     if !renames.is_empty() {
         let mut out = Vec::new();
+        let mut rekeyed = Vec::new();
         {
             let mut g = lock(&app.inner);
             if let Some(v) = g.vault.as_mut().filter(|v| v.root() == root) {
                 for (f, t) in &renames {
                     for id in v.docs_at(f) {
                         v.retarget(id, t.clone());
+                        rekeyed.push((f.clone(), t.clone()));
                         out.push(CoreEvent::DocMoved {
                             id,
                             path: t.clone(),
@@ -205,6 +207,10 @@ pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent])
                     }
                 }
             }
+        }
+        for (f, t) in rekeyed {
+            crate::journal::rekey(&app.swap_dir(), &root, &f, &t);
+            crate::journal::rekey_seen(&crate::journal::seen_dir(&app.state_file), &root, &f, &t);
         }
         let emit = app.emitter();
         for e in out {
@@ -315,6 +321,7 @@ fn process(
             }
         }
         let mut out = Vec::new();
+        let mut rekeyed = Vec::new();
         {
             let mut g = lock(&app.inner);
             let Some(v) = g.vault.as_mut().filter(|v| v.root() == root) else {
@@ -340,6 +347,9 @@ fn process(
                     }
                     Settled::Gone => {
                         if let Some(to) = moved.get(&d.id) {
+                            if let Some(old) = v.doc(d.id) {
+                                rekeyed.push((old.path, to.clone()));
+                            }
                             v.retarget(d.id, to.clone());
                             out.push(CoreEvent::DocMoved {
                                 id: d.id,
@@ -353,6 +363,10 @@ fn process(
                     Settled::Unsettled => {}
                 }
             }
+        }
+        for (f, t) in rekeyed {
+            crate::journal::rekey(&app.swap_dir(), root, &f, &t);
+            crate::journal::rekey_seen(&crate::journal::seen_dir(&app.state_file), root, &f, &t);
         }
         let emit = app.emitter();
         for e in out {
@@ -496,6 +510,40 @@ mod tests {
         // The same bytes again are now an echo.
         f.run(&[WatchEvent::Changed(p)]);
         assert!(f.events().is_empty());
+    }
+
+    #[test]
+    fn rename_rekeys_the_swap_file() {
+        let f = fx();
+        let id = f.open("a.md", "one\n");
+        crate::dispatch::dispatch(
+            &f.app,
+            Cmd::Journal {
+                id,
+                base: ContentHash::of(b"one\n"),
+                text: "typed".into(),
+            },
+        )
+        .unwrap();
+        crate::journal::write_seen_if_synced(
+            &crate::journal::seen_dir(&f.app.state_file),
+            &f.root,
+            &vp("a.md"),
+            ContentHash::of(b"one\n"),
+        )
+        .unwrap();
+        std::fs::rename(f.root.join("a.md"), f.root.join("b.md")).unwrap();
+        f.run(&[WatchEvent::Renamed {
+            from: f.root.join("a.md"),
+            to: f.root.join("b.md"),
+        }]);
+        let seen = crate::journal::seen_dir(&f.app.state_file);
+        assert!(crate::journal::read_seen(&seen, &f.root, &vp("b.md")).is_some());
+        assert!(crate::journal::read_seen(&seen, &f.root, &vp("a.md")).is_none());
+        let dir = f.app.swap_dir();
+        assert!(crate::journal::read(&dir, &f.root, &vp("a.md")).is_none());
+        let s = crate::journal::read(&dir, &f.root, &vp("b.md")).unwrap();
+        assert_eq!((s.text.as_str(), s.path.as_str()), ("typed", "b.md"));
     }
 
     #[test]
