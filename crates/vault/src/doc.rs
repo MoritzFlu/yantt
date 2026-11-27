@@ -3,20 +3,21 @@
 use yantt_core_types::{ContentHash, DocMeta, VaultPath};
 
 /// What the vault knows about the disk side of an open document.
+///
+/// The UI owns dirtiness and conflict presentation; the core only tracks the
+/// disk. An observed hash equal to `disk` is our own write and is ignored.
 #[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskState {
-    /// Disk content is what the document was based on.
-    Synced {
-        /// Hash of the file bytes the document is based on.
-        base: ContentHash,
-    },
-    /// Disk content differs from the base; saving is refused.
-    Conflict {
-        /// Hash of the file bytes the document is based on.
-        base: ContentHash,
-        /// Hash of the current disk content.
+    /// The file exists.
+    Present {
+        /// Hash of the bytes the core last wrote or last observed at the path.
         disk: ContentHash,
+    },
+    /// The file is gone (set when the watcher notices).
+    Missing {
+        /// Hash of the last bytes the core wrote or observed.
+        last: ContentHash,
     },
 }
 

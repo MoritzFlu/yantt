@@ -2,12 +2,13 @@
 
 use crate::doc::{DiskState, Doc};
 use crate::error::VaultError;
-use crate::fs::Fs;
+use crate::fs::{DISPLACED_PREFIX, Fs};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use yantt_core_types::{ContentHash, DocId, DocMeta, VaultPath, detect};
+use yantt_core_types::{ContentHash, DocId, DocMeta, PathError, VaultPath, detect};
 
 /// Process-wide document id counter: ids are never reused, not even by a new
 /// [`Vault`], so a stale id from an earlier folder cannot address another note.
@@ -30,21 +31,41 @@ pub struct Opened {
     pub hash: ContentHash,
 }
 
+/// A save request from the UI.
+#[derive(Debug, Clone, Copy)]
+pub struct SaveRequest<'a> {
+    /// Must be greater than the last saved version of the document.
+    pub version: u64,
+    /// Hash of the disk content the UI's text derives from.
+    pub base: ContentHash,
+    /// Editor text (without BOM).
+    pub text: &'a str,
+    /// Write even if the disk differs from `base` (or the file is gone).
+    pub force: bool,
+}
+
 /// Result of a save.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SaveOutcome {
-    /// Written.
+    /// Written. `displaced`: file holding the bytes that were on disk at the moment of the swap
+    /// (caller re-checks it after settling: delete if hash == base, else keep as conflict copy).
     Saved {
         /// Saved version.
         version: u64,
         /// Hash of the written bytes.
         hash: ContentHash,
+        /// Sibling file with the replaced bytes, if any.
+        displaced: Option<PathBuf>,
     },
-    /// Disk content differs from the base; nothing was written.
+    /// Disk differs from `base`; nothing written, disk keeps the external text.
     Conflict {
         /// Hash of the current disk content.
         disk: ContentHash,
+        /// The disk text (BOM stripped), `None` if it is not UTF-8.
+        disk_text: Option<String>,
     },
+    /// File is gone and state is Missing; save again with force to recreate.
+    Missing,
 }
 
 /// The notes folder and its open documents.
@@ -53,6 +74,17 @@ pub struct Vault<F: Fs> {
     fs: F,
     docs: BTreeMap<DocId, Doc>,
     check_symlinks: bool,
+}
+
+enum Swap {
+    Saved(Option<PathBuf>),
+    Conflict(ContentHash, Option<String>),
+    Missing,
+}
+
+fn disk_text(bytes: &[u8]) -> Option<String> {
+    let body = bytes.strip_prefix(&BOM).unwrap_or(bytes);
+    String::from_utf8(body.to_vec()).ok()
 }
 
 fn io_err(path: &str, source: std::io::Error) -> VaultError {
@@ -119,7 +151,7 @@ impl<F: Fs> Vault<F> {
             Doc {
                 path: p.clone(),
                 meta,
-                state: DiskState::Synced { base: hash },
+                state: DiskState::Present { disk: hash },
                 last_version: 0,
             },
         );
@@ -132,62 +164,182 @@ impl<F: Fs> Vault<F> {
         })
     }
 
-    /// Saves editor text. `version` must be greater than the last saved version,
-    /// else `StaleVersion` (nothing written). The text is written as is (plus the
-    /// BOM if the file had one); the editor already uses the file's EOL style.
+    /// Resolves symlinks of the note itself: a link inside the vault is written
+    /// through (the link is kept); a target outside the vault is an error.
+    fn write_target(&self, abs: PathBuf) -> Result<PathBuf, VaultError> {
+        if !self.check_symlinks {
+            return Ok(abs);
+        }
+        match abs.symlink_metadata() {
+            Ok(m) if m.file_type().is_symlink() => {
+                let io = |e: std::io::Error| VaultError::Path(PathError::Io(e.to_string()));
+                let target = abs.canonicalize().map_err(io)?;
+                let root = self.root.canonicalize().map_err(io)?;
+                if target.starts_with(&root) {
+                    Ok(target)
+                } else {
+                    Err(PathError::Escapes.into())
+                }
+            }
+            _ => Ok(abs),
+        }
+    }
+
+    /// Saves editor text without ever overwriting an unseen external change.
     ///
-    /// If the disk content differs from the base, the state becomes `Conflict`,
-    /// nothing is written and `Ok(Conflict)` is returned; further saves also
-    /// return `Conflict` until resolved (resolution is M1). If the file was
-    /// deleted externally it is written back (recreated).
-    ///
-    /// The window between the hash check and the rename is not covered in M0
-    /// (M1 adds watcher verification).
-    pub fn save(&mut self, id: DocId, version: u64, text: &str) -> Result<SaveOutcome, VaultError> {
+    /// `req.version` must be greater than the last saved version, else
+    /// `StaleVersion`. The text is written as is (plus the BOM if the file had
+    /// one). The new bytes go to a temp file that is swapped with the note
+    /// (`RENAME_EXCHANGE`); the displaced bytes are then compared with `req.base`:
+    /// if they differ (an external write slipped in) the swap is undone and
+    /// `Conflict` is returned, unless `req.force`. A conflict does not change the
+    /// recorded disk hash: the next save must carry an explicit base or force.
+    /// On errors the note keeps its content.
+    pub fn save(&mut self, id: DocId, req: SaveRequest<'_>) -> Result<SaveOutcome, VaultError> {
         let doc = self
             .docs
             .get(&id)
             .ok_or_else(|| VaultError::NotFound(format!("doc {}", id.0)))?;
         let name = doc.path.as_str().to_owned();
-        if version <= doc.last_version {
-            return Err(VaultError::StaleVersion(name, version, doc.last_version));
+        if req.version <= doc.last_version {
+            return Err(VaultError::StaleVersion(
+                name,
+                req.version,
+                doc.last_version,
+            ));
         }
-        if let DiskState::Conflict { disk, .. } = doc.state {
-            return Ok(SaveOutcome::Conflict { disk });
-        }
-        let DiskState::Synced { base } = doc.state else {
-            unreachable!("DiskState has only Synced and Conflict");
-        };
+        let is_missing = matches!(doc.state, DiskState::Missing { .. });
         let bom = doc.meta.bom;
         let abs = self.abs(&doc.path)?;
-        match self.fs.read(&abs) {
-            Ok(cur) => {
-                let disk = ContentHash::of(&cur);
-                if disk != base {
-                    if let Some(d) = self.docs.get_mut(&id) {
-                        d.state = DiskState::Conflict { base, disk };
-                    }
-                    return Ok(SaveOutcome::Conflict { disk });
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&name, e)),
-        }
-        let mut bytes = Vec::with_capacity(text.len() + 3);
+        let abs = self.write_target(abs)?;
+        let mut bytes = Vec::with_capacity(req.text.len() + 3);
         if bom {
             bytes.extend_from_slice(&BOM);
         }
-        bytes.extend_from_slice(text.as_bytes());
-        self.fs
-            .write_atomic(&abs, &bytes)
+        bytes.extend_from_slice(req.text.as_bytes());
+        let ours = ContentHash::of(&bytes);
+        let tmp = self
+            .fs
+            .write_temp(&abs, &bytes)
             .map_err(|e| io_err(&name, e))?;
-        let hash = ContentHash::of(&bytes);
-        if let Some(d) = self.docs.get_mut(&id) {
-            d.state = DiskState::Synced { base: hash };
-            d.last_version = version;
-            d.meta.final_newline = detect(&bytes).final_newline;
+        let keep = Cell::new(false);
+        let res = self.swap_in(&abs, &tmp, &name, req, is_missing, ours, &keep);
+        // `Saved` consumed the temp file or returned it as `displaced`. Otherwise it
+        // holds our bytes and can go, unless `keep` says it holds external bytes.
+        if !matches!(res, Ok(Swap::Saved(_))) && !keep.get() {
+            let _ = self.fs.remove(&tmp);
         }
-        Ok(SaveOutcome::Saved { version, hash })
+        match res? {
+            Swap::Saved(displaced) => {
+                if let Some(d) = self.docs.get_mut(&id) {
+                    d.state = DiskState::Present { disk: ours };
+                    d.last_version = req.version;
+                    d.meta.final_newline = detect(&bytes).final_newline;
+                }
+                Ok(SaveOutcome::Saved {
+                    version: req.version,
+                    hash: ours,
+                    displaced,
+                })
+            }
+            Swap::Conflict(disk, disk_text) => Ok(SaveOutcome::Conflict { disk, disk_text }),
+            Swap::Missing => Ok(SaveOutcome::Missing),
+        }
+    }
+
+    /// Steps 4-6 of the save algorithm. `tmp` holds our bytes; on `Saved` the
+    /// temp file has been consumed (renamed) or is returned as `displaced`.
+    /// `keep` is set while `tmp` holds external bytes that `abs` no longer has.
+    #[allow(clippy::too_many_arguments)]
+    fn swap_in(
+        &self,
+        abs: &Path,
+        tmp: &Path,
+        name: &str,
+        req: SaveRequest<'_>,
+        is_missing: bool,
+        ours: ContentHash,
+        keep: &Cell<bool>,
+    ) -> Result<Swap, VaultError> {
+        let io = |e| io_err(name, e);
+        // A few attempts: the file may appear or vanish between our checks.
+        for _ in 0..4 {
+            if !self.fs.exists(abs) {
+                if is_missing && !req.force {
+                    return Ok(Swap::Missing);
+                }
+                match self.fs.rename(tmp, abs, true) {
+                    Ok(()) => return Ok(Swap::Saved(None)),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(io(e)),
+                }
+            }
+            match self.fs.exchange(tmp, abs) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) if e.kind() == ErrorKind::Unsupported => {
+                    // FALLBACK without RENAME_EXCHANGE: read-compare-rename. An external
+                    // write between the read and the rename is overwritten undetected
+                    // (documented race window; only on filesystems lacking the flag).
+                    let cur = match self.fs.read(abs) {
+                        Ok(c) => c,
+                        Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                        Err(e) => return Err(io(e)),
+                    };
+                    let dh = ContentHash::of(&cur);
+                    if dh != req.base && !req.force {
+                        return Ok(Swap::Conflict(dh, disk_text(&cur)));
+                    }
+                    self.fs.rename(tmp, abs, false).map_err(io)?;
+                    return Ok(Swap::Saved(None));
+                }
+                Err(e) => return Err(io(e)),
+            }
+            // abs now holds our bytes, tmp the displaced ones.
+            keep.set(true);
+            let dbytes = self.fs.read(tmp).map_err(io)?;
+            let dh = ContentHash::of(&dbytes);
+            if dh == req.base || req.force {
+                let kept = self.keep_displaced(abs, tmp, ours);
+                return Ok(Swap::Saved(Some(kept)));
+            }
+            // An external change slipped in: undo the swap.
+            self.fs.exchange(tmp, abs).map_err(io)?;
+            let back = self.fs.read(tmp).map_err(io)?;
+            if ContentHash::of(&back) != ours {
+                // Someone wrote again in between; what we just pulled out of abs is
+                // the newest external text. Put it back (never leave abs with ours).
+                self.fs.rename(tmp, abs, false).map_err(io)?;
+            }
+            keep.set(false);
+            let cur = self.fs.read(abs).map_err(io)?;
+            return Ok(Swap::Conflict(ContentHash::of(&cur), disk_text(&cur)));
+        }
+        Err(io(std::io::Error::other("file kept changing during save")))
+    }
+
+    /// Moves the displaced bytes in `tmp` to a unique sibling file; if that fails the
+    /// temp file itself is returned (it still holds the bytes).
+    fn keep_displaced(&self, abs: &Path, tmp: &Path, ours: ContentHash) -> PathBuf {
+        let file = abs
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let dir = abs.parent().unwrap_or(Path::new("."));
+        let hex = &ours.to_hex()[..12];
+        for n in 0..100 {
+            let suffix = if n == 0 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            let target = dir.join(format!("{DISPLACED_PREFIX}{file}-{hex}{suffix}"));
+            match self.fs.rename(tmp, &target, true) {
+                Ok(()) => return target,
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(_) => break,
+            }
+        }
+        tmp.to_path_buf()
     }
 
     /// Forgets the document `id` only.
@@ -200,6 +352,28 @@ impl<F: Fs> Vault<F> {
         self.docs.get(&id).map(|d| &d.state)
     }
 
+    /// Hash of the bytes the core last wrote or observed for `id`
+    /// (`Present.disk` or `Missing.last`).
+    pub fn disk(&self, id: DocId) -> Option<ContentHash> {
+        self.docs.get(&id).map(|d| match d.state {
+            DiskState::Present { disk } => disk,
+            DiskState::Missing { last } => last,
+        })
+    }
+
+    /// Records what the watcher saw at the path of `id`: `Some(h)` means the file
+    /// has hash `h`, `None` means it is gone (the last known hash is kept).
+    pub fn observe(&mut self, id: DocId, now: Option<ContentHash>) {
+        let Some(d) = self.docs.get_mut(&id) else {
+            return;
+        };
+        d.state = match (now, d.state) {
+            (Some(h), _) => DiskState::Present { disk: h },
+            (None, DiskState::Present { disk }) => DiskState::Missing { last: disk },
+            (None, missing @ DiskState::Missing { .. }) => missing,
+        };
+    }
+
     /// Metadata of an open document.
     pub fn meta(&self, id: DocId) -> Option<DocMeta> {
         self.docs.get(&id).map(|d| d.meta)
@@ -209,7 +383,62 @@ impl<F: Fs> Vault<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fs::{Fault, MemFs};
+    use crate::fs::{Fault, Hook, MemFs, RealFs};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Saves with the last known disk hash as base.
+    fn sv<F: Fs>(
+        v: &mut Vault<F>,
+        id: DocId,
+        version: u64,
+        text: &str,
+    ) -> Result<SaveOutcome, VaultError> {
+        let base = v.disk(id).unwrap_or_else(|| ContentHash::of(b""));
+        v.save(
+            id,
+            SaveRequest {
+                version,
+                base,
+                text,
+                force: false,
+            },
+        )
+    }
+
+    fn rq(version: u64, base: ContentHash, text: &str, force: bool) -> SaveRequest<'_> {
+        SaveRequest {
+            version,
+            base,
+            text,
+            force,
+        }
+    }
+
+    const A: &str = "/a.md";
+
+    fn mem_vault(content: &[u8]) -> (Vault<MemFs>, Opened) {
+        let fs = MemFs::new();
+        fs.write(Path::new(A), content);
+        let mut v = Vault::new(PathBuf::from("/"), fs).without_symlink_check();
+        let o = v.open(&VaultPath::from_rel("a.md").unwrap()).unwrap();
+        (v, o)
+    }
+
+    /// Hook that runs `f` once, at the first call of `at`.
+    fn once(at: Hook, f: impl Fn(&MemFs) + Send + 'static) -> Option<crate::fs::HookFn> {
+        let done = Arc::new(AtomicBool::new(false));
+        Some(Box::new(move |h, fs| {
+            if h == at && !done.swap(true, Ordering::SeqCst) {
+                f(fs);
+            }
+        }))
+    }
+
+    fn only_a(v: &Vault<MemFs>) {
+        let names: Vec<_> = v.fs().files().into_keys().collect();
+        assert_eq!(names, vec![PathBuf::from(A)]);
+    }
 
     #[test]
     fn failed_write_changes_nothing_and_retry_works() {
@@ -221,17 +450,40 @@ mod tests {
         let before = v.state(o.id).cloned();
         v.fs().inject(Some(Fault::FailWrite));
         assert!(matches!(
-            v.save(o.id, 1, "new\n"),
+            sv(&mut v, o.id, 1, "new\n"),
             Err(VaultError::Io { .. })
         ));
         assert_eq!(v.state(o.id).cloned(), before);
         assert_eq!(v.fs().read(Path::new("/a.md")).unwrap(), b"old\n");
         v.fs().inject(None);
         assert!(matches!(
-            v.save(o.id, 1, "new\n"),
+            sv(&mut v, o.id, 1, "new\n"),
             Ok(SaveOutcome::Saved { version: 1, .. })
         ));
         assert_eq!(v.fs().read(Path::new("/a.md")).unwrap(), b"new\n");
+    }
+
+    #[test]
+    fn observe_and_disk() {
+        let fs = MemFs::new();
+        fs.write(Path::new("/a.md"), b"old\n");
+        let mut v = Vault::new(PathBuf::from("/"), fs).without_symlink_check();
+        let o = v.open(&VaultPath::from_rel("a.md").unwrap()).unwrap();
+        let h0 = ContentHash::of(b"old\n");
+        assert_eq!(v.state(o.id), Some(&DiskState::Present { disk: h0 }));
+        assert_eq!(v.disk(o.id), Some(h0));
+        v.observe(o.id, None);
+        assert_eq!(v.state(o.id), Some(&DiskState::Missing { last: h0 }));
+        assert_eq!(v.disk(o.id), Some(h0));
+        v.observe(o.id, None);
+        assert_eq!(v.state(o.id), Some(&DiskState::Missing { last: h0 }));
+        let h1 = ContentHash::of(b"new\n");
+        v.observe(o.id, Some(h1));
+        assert_eq!(v.state(o.id), Some(&DiskState::Present { disk: h1 }));
+        v.observe(o.id, None);
+        assert_eq!(v.disk(o.id), Some(h1));
+        v.observe(DocId(u32::MAX), None);
+        assert_eq!(v.disk(DocId(u32::MAX)), None);
     }
 
     #[test]
@@ -246,7 +498,7 @@ mod tests {
         let b = v2.open(&VaultPath::from_rel("b.md").unwrap()).unwrap();
         assert_ne!(a.id, b.id);
         assert!(matches!(
-            v2.save(a.id, 1, "evil\n"),
+            sv(&mut v2, a.id, 1, "evil\n"),
             Err(VaultError::NotFound(_))
         ));
         assert_eq!(std::fs::read(d2.path().join("b.md")).unwrap(), b"b\n");
@@ -264,12 +516,277 @@ mod tests {
         assert_ne!(first.id, second.id);
         v.close(first.id);
         assert!(matches!(
-            v.save(first.id, 1, "x\n"),
+            sv(&mut v, first.id, 1, "x\n"),
             Err(VaultError::NotFound(_))
         ));
         assert!(matches!(
-            v.save(second.id, 1, "new\n"),
+            sv(&mut v, second.id, 1, "new\n"),
             Ok(SaveOutcome::Saved { version: 1, .. })
         ));
+    }
+
+    #[test]
+    fn failed_exchange_keeps_note_and_leaves_no_temp() {
+        let (mut v, o) = mem_vault(b"old\n");
+        v.fs().inject(Some(Fault::FailBeforeRename));
+        let e = v.save(o.id, rq(1, o.hash, "new\n", false)).unwrap_err();
+        assert!(matches!(e, VaultError::Io { .. }));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"old\n");
+        only_a(&v);
+        assert_eq!(v.disk(o.id), Some(o.hash));
+    }
+
+    #[test]
+    fn plain_save_leaves_displaced_with_old_bytes() {
+        let (mut v, o) = mem_vault(b"old\n");
+        let r = v.save(o.id, rq(1, o.hash, "new\n", false)).unwrap();
+        let SaveOutcome::Saved {
+            hash,
+            displaced: Some(d),
+            ..
+        } = r
+        else {
+            panic!("{r:?}")
+        };
+        assert_eq!(hash, ContentHash::of(b"new\n"));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"new\n");
+        assert_eq!(v.fs().read(&d).unwrap(), b"old\n");
+        assert!(
+            d.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(DISPLACED_PREFIX)
+        );
+        assert_eq!(v.disk(o.id), Some(hash));
+        // Saving the same text again must not overwrite the first displaced file.
+        let r = v.save(o.id, rq(2, hash, "new\n", false)).unwrap();
+        let SaveOutcome::Saved {
+            displaced: Some(d2),
+            ..
+        } = r
+        else {
+            panic!()
+        };
+        assert_ne!(d, d2);
+        assert_eq!(v.fs().read(&d).unwrap(), b"old\n");
+    }
+
+    #[test]
+    fn agent_write_before_exchange_conflicts() {
+        let (mut v, o) = mem_vault(b"old\n");
+        v.fs().set_hook(once(Hook::BeforeExchange, |fs| {
+            fs.write(Path::new(A), b"agent")
+        }));
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
+        let SaveOutcome::Conflict { disk, disk_text } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(disk, ContentHash::of(b"agent"));
+        assert_eq!(disk_text.as_deref(), Some("agent"));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"agent");
+        only_a(&v);
+        // Disk knowledge is unchanged: a retry with the old base still conflicts.
+        assert_eq!(v.disk(o.id), Some(o.hash));
+        let r = v.save(o.id, rq(2, o.hash, "mine\n", false)).unwrap();
+        assert!(matches!(r, SaveOutcome::Conflict { .. }));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"agent");
+        only_a(&v);
+    }
+
+    #[test]
+    fn agent_write_during_swap_back_is_kept() {
+        let (mut v, o) = mem_vault(b"old\n");
+        // After the first exchange another write lands on the note (our inode).
+        let n = Arc::new(AtomicBool::new(false));
+        let n2 = n.clone();
+        let first = once(Hook::BeforeExchange, |fs| fs.write(Path::new(A), b"agent1"));
+        let mut first = first.unwrap();
+        v.fs().set_hook(Some(Box::new(move |h, fs| {
+            first(h, fs);
+            if h == Hook::AfterExchange && !n2.swap(true, Ordering::SeqCst) {
+                fs.write(Path::new(A), b"agent2");
+            }
+        })));
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
+        let SaveOutcome::Conflict { disk, .. } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"agent2");
+        assert_eq!(disk, ContentHash::of(b"agent2"));
+        only_a(&v);
+    }
+
+    #[test]
+    fn forced_save_keeps_agent_text_displaced() {
+        let (mut v, o) = mem_vault(b"old\n");
+        v.fs().set_hook(once(Hook::BeforeExchange, |fs| {
+            fs.write(Path::new(A), b"agent")
+        }));
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", true)).unwrap();
+        let SaveOutcome::Saved {
+            hash,
+            displaced: Some(d),
+            ..
+        } = r
+        else {
+            panic!("{r:?}")
+        };
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"mine\n");
+        assert_eq!(v.fs().read(&d).unwrap(), b"agent");
+        assert_eq!(v.disk(o.id), Some(hash));
+    }
+
+    #[test]
+    fn fallback_without_exchange() {
+        let (mut v, o) = mem_vault(b"old\n");
+        v.fs().set_exchange_supported(false);
+        v.fs().write(Path::new(A), b"agent");
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
+        assert!(matches!(r, SaveOutcome::Conflict { .. }));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"agent");
+        only_a(&v);
+        v.fs().write(Path::new(A), b"old\n");
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
+        assert!(matches!(
+            r,
+            SaveOutcome::Saved {
+                displaced: None,
+                ..
+            }
+        ));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"mine\n");
+        only_a(&v);
+        // Force overrides the fallback conflict.
+        v.fs().write(Path::new(A), b"agent");
+        let r = v.save(o.id, rq(2, o.hash, "mine2\n", true)).unwrap();
+        assert!(matches!(r, SaveOutcome::Saved { .. }));
+        only_a(&v);
+    }
+
+    #[test]
+    fn missing_state_refuses_without_force() {
+        let (mut v, o) = mem_vault(b"old\n");
+        v.fs().remove(Path::new(A)).unwrap();
+        v.observe(o.id, None);
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
+        assert_eq!(r, SaveOutcome::Missing);
+        assert!(v.fs().files().is_empty());
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", true)).unwrap();
+        assert!(matches!(
+            r,
+            SaveOutcome::Saved {
+                displaced: None,
+                ..
+            }
+        ));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"mine\n");
+        only_a(&v);
+    }
+
+    #[test]
+    fn deleted_but_not_noticed_is_recreated() {
+        let (mut v, o) = mem_vault(b"old\n");
+        v.fs().remove(Path::new(A)).unwrap();
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
+        assert!(matches!(
+            r,
+            SaveOutcome::Saved {
+                displaced: None,
+                ..
+            }
+        ));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"mine\n");
+        only_a(&v);
+    }
+
+    #[test]
+    fn agent_creates_file_during_noreplace_conflicts() {
+        let (mut v, o) = mem_vault(b"old\n");
+        v.fs().remove(Path::new(A)).unwrap();
+        v.fs().set_hook(once(Hook::BeforeRename, |fs| {
+            fs.write(Path::new(A), b"agent")
+        }));
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
+        assert!(matches!(r, SaveOutcome::Conflict { .. }), "{r:?}");
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"agent");
+        only_a(&v);
+    }
+
+    #[test]
+    fn bom_is_preserved_and_non_utf8_disk_text_is_none() {
+        let (mut v, o) = mem_vault(b"\xEF\xBB\xBFold\n");
+        assert!(o.meta.bom);
+        sv(&mut v, o.id, 1, "new\n").unwrap();
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"\xEF\xBB\xBFnew\n");
+        v.fs().write(Path::new(A), &[0xff, 0xfe]);
+        let r = sv(&mut v, o.id, 2, "x\n").unwrap();
+        assert!(matches!(
+            r,
+            SaveOutcome::Conflict {
+                disk_text: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn symlink_inside_is_written_through_and_outside_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        std::fs::write(root.join("real.md"), "old\n").unwrap();
+        std::os::unix::fs::symlink("real.md", root.join("link.md")).unwrap();
+        std::fs::write(out.path().join("o.md"), "outside\n").unwrap();
+        let mut v = Vault::new(root.clone(), RealFs);
+        let o = v.open(&VaultPath::from_rel("link.md").unwrap()).unwrap();
+        let r = sv(&mut v, o.id, 1, "new\n").unwrap();
+        assert!(matches!(r, SaveOutcome::Saved { .. }));
+        assert!(
+            root.join("link.md")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(root.join("real.md")).unwrap(), b"new\n");
+        // Retarget the link outside the vault: saving must fail and write nothing.
+        std::fs::remove_file(root.join("link.md")).unwrap();
+        std::os::unix::fs::symlink(out.path().join("o.md"), root.join("link.md")).unwrap();
+        let e = sv(&mut v, o.id, 2, "evil\n").unwrap_err();
+        assert!(matches!(e, VaultError::Path(_)), "{e:?}");
+        assert_eq!(
+            std::fs::read(out.path().join("o.md")).unwrap(),
+            b"outside\n"
+        );
+        assert!(matches!(
+            v.open(&VaultPath::from_rel("link.md").unwrap()),
+            Err(VaultError::Path(_))
+        ));
+    }
+
+    #[test]
+    fn real_fs_plain_save_and_conflict() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.md"), "old\n").unwrap();
+        let mut v = Vault::new(root.clone(), RealFs);
+        let o = v.open(&VaultPath::from_rel("a.md").unwrap()).unwrap();
+        let r = v.save(o.id, rq(1, o.hash, "new\n", false)).unwrap();
+        let SaveOutcome::Saved {
+            displaced: Some(disp),
+            hash,
+            ..
+        } = r
+        else {
+            panic!()
+        };
+        assert_eq!(std::fs::read(&disp).unwrap(), b"old\n");
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), b"new\n");
+        std::fs::write(root.join("a.md"), "agent\n").unwrap();
+        let r = v.save(o.id, rq(2, hash, "mine\n", false)).unwrap();
+        assert!(matches!(r, SaveOutcome::Conflict { .. }));
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), b"agent\n");
+        let n = std::fs::read_dir(&root).unwrap().count();
+        assert_eq!(n, 2, "a.md + displaced only");
     }
 }

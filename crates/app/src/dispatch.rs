@@ -6,7 +6,7 @@ use yantt_core_types::{Cmd, DirEntry, Reply, ThemePayload, UiError, UiErrorKind,
 use yantt_vault::assets::{pasted_image_name, store_image};
 use yantt_vault::firstrun::init_vault;
 use yantt_vault::fs::{Fs, RealFs};
-use yantt_vault::{SaveOutcome, Vault, VaultError};
+use yantt_vault::{SaveOutcome, SaveRequest, Vault, VaultError};
 
 const DEFAULT_THEME: &str = "catppuccin-mocha";
 
@@ -174,9 +174,20 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         Cmd::Save { id, version, text } => {
             ensure_vault(inner);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
-            match vault.save(id, version, &text).map_err(map_vault)? {
-                SaveOutcome::Saved { version, hash } => Ok(Reply::Saved { id, version, hash }),
-                SaveOutcome::Conflict { disk } => Ok(Reply::Conflict { id, disk }),
+            // M0 behaviour until the protocol carries `base`: the last known disk hash.
+            let base = vault
+                .disk(id)
+                .ok_or_else(|| err(UiErrorKind::NotFound, "unknown document"))?;
+            let req = SaveRequest {
+                version,
+                base,
+                text: &text,
+                force: false,
+            };
+            match vault.save(id, req).map_err(map_vault)? {
+                SaveOutcome::Saved { version, hash, .. } => Ok(Reply::Saved { id, version, hash }),
+                SaveOutcome::Conflict { disk, .. } => Ok(Reply::Conflict { id, disk }),
+                SaveOutcome::Missing => Err(err(UiErrorKind::NotFound, "file was deleted")),
             }
         }
         Cmd::Close { id } => {
