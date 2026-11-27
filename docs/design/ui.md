@@ -1,0 +1,51 @@
+# UI design (consensus of styles A/B/C after cross-critique, 2026-11-27)
+
+Base: A's VS Code skeleton · navigation: C's lenses + context bar · surface: B's calm writing look.
+
+```
+┌──┬──────────────────┬─────────────────────────────────────────────┐
+│▣ │ EXPLORER  ▾Folders│ meeting-tsn-sync.md   related-work-ebpf.md │  text-only tabs
+│⌕ │ Folders Topics    │                                             │
+│⎇ │ Types Inbox(3)    │        # TSN sync with Siemens              │
+│  │ Recent            │        ‹meeting› ‹tsn› ‹time-sync›   chips  │
+│  │ ▸ inbox        3  │                                             │
+│  │ ▾ projects        │        Discussed gPTP drift over 802.1AS…   │
+│  │   ▸ tsn           │        see [@kurose2021] ‹pill›             │
+│  │   ▸ satellites    │        - [ ] send trace to Max              │
+│  │ ▸ related-work    │                                             │
+│  │ ▸ docs (shared ⎇) │          (centred 72ch column)              │
+│⚙ │                   │                                             │
+├──┴──────────────────┴─────────────────────────────────────────────┤
+│ ⎇ main ↑1 · docs ↓2   inbox 3   412 words   ◌ lint 0      Ln 12   │  quiet status bar
+└───────────────────────────────────────────────────────────────────┘
+Hidden by default: right Context bar (Ctrl+Alt+B: type/topic chips, outline,
+backlinks, citations, tasks) and bottom panel (Ctrl+J: terminal, problems).
+```
+
+## Layout
+- Activity bar (40 px): Explorer, Search, Git; settings at bottom. Tasks/Citations live in the Context bar or palette.
+- Explorer has lens switcher: Folders (default) / Topics / Types / Inbox / Recent (Alt+1..5). Topics/Types built from frontmatter values in use; "untagged" bucket.
+- Inbox lens keyboard triage: T set type, # add topic, M move to folder.
+- Right Context bar and bottom panel hidden by default; every panel is a dockview panel, draggable or "View: Move panel to…"; floating groups; layout saved per vault; "Reset layout".
+- Presets: **Write** (all chrome hidden, focus mode available) and **Research** (Explorer + Context + terminal).
+- No hover-reveal drawers.
+
+## Interactions
+- One quick-input box: Ctrl+P quick-open (paths, titles, facets `type:meeting topic:tsn`, `#heading`), Ctrl+Shift+P / `>` commands, Ctrl+Alt+N capture card (title, type dropdown, topic chips; Enter save to inbox, Ctrl+Enter save+open, Esc cancel). Same syntax in Search view.
+- Chips under the title (dim); clicking filters the Explorer lens; editable in Context bar.
+- External change: thin in-editor banner (Show changes / Reload / Keep mine), keyboard-driven, autosave paused; agent-changed text gets a fading mark until seen. Git conflict banner: Next, Take mine/theirs, Mark resolved.
+- Git: per-repo sections (backup vs shared) in Git view, dots in Explorer, repo badges, status-bar summary per repo.
+- `@` citation popup → pill; hover card: Open PDF / Create literature note.
+- Image: click → corner handle (snap 25/50/75/100 %, Alt free) + align buttons; writes `<img src width align>`.
+- Focus mode Ctrl+K Z: centred column, other paragraphs dimmed, optional typewriter scroll.
+- Status bar items open their panels on click.
+
+## Visual language
+- Fonts: UI Inter 13 px; editor iA Writer Quattro (fallback IBM Plex Sans) 16–17 px, line-height 1.6; code/terminal JetBrains Mono 13 px.
+- 4 px grid, rows 24–28 px, tabs 35 px; regions separated by background shade (Catppuccin crust/mantle/base), no borders.
+- Icons: Lucide 16 px.
+- One accent (focus, active tab, cursor); other colours only via roles `mark.external`, `diag.*`, git dots; neutral chips (no per-topic hues). No colour literals in `ui/`.
+- Motion ≤ 120 ms; mark fade 600 ms; none while typing; respects reduced-motion.
+
+## Cost notes
+dockview gives groups/tabs/split/floating/layout JSON; hand-built: activity bar + side bars + status bar (~3 d), quick-input (~2 d), lens navigator (~2–3 d), context bar (~2 d), chips (~1 d).
