@@ -8,6 +8,7 @@ import { closePanelsWithPrefix, openInCenter } from "../shell/api";
 import { mutedMessage } from "../shell/dom";
 import { refreshStatusBar } from "../shell/statusbar";
 import { toast } from "../shell/toast";
+import { showModal } from "../shell/overlay";
 import { openRequests } from "./explorer";
 
 const CONFLICT_MSG = "Changed on disk — autosave paused. Reload support comes in M1.";
@@ -21,7 +22,7 @@ export const defaultTransport: SaveTransport = {
   },
 };
 
-const savers = new Set<AutoSaver>();
+const savers = new Map<AutoSaver, string>();
 let lastFocusedPath: string | null = null;
 
 /** Path of the note whose editor had focus most recently, if any. */
@@ -54,7 +55,7 @@ const FLUSH_TIMEOUT_MS = 3000;
 
 /** Flushes every open editor; resolves after at most 3 s even if a save hangs. */
 export async function flushAll(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<void> {
-  const all = Promise.allSettled([...savers].map((s) => s.flush()));
+  const all = Promise.allSettled([...savers.keys()].map((s) => s.flush()));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((r) => {
     timer = setTimeout(r, timeoutMs);
@@ -71,17 +72,104 @@ export function closeAllEditors(): void {
   closePanelsWithPrefix("editor:");
 }
 
+/** Paths of open notes whose saver is not clean (call after `flushAll`). */
+export function unsavedNotes(): string[] {
+  return [...savers].filter(([s]) => s.status !== "clean").map(([, path]) => path);
+}
+
+/** Test hook: registers a saver for a path; returns an unregister function. */
+export function trackSaver(saver: AutoSaver, path: string): () => void {
+  savers.set(saver, path);
+  return () => void savers.delete(saver);
+}
+
+export interface CloseDeps {
+  flush(): Promise<void>;
+  unsaved(): string[];
+  destroy(): Promise<void> | void;
+}
+
+/** Builds a close-request handler that never drops unsaved edits without confirmation. */
+export function createCloseHandler(deps: CloseDeps): () => Promise<void> {
+  let closing = false;
+  return async () => {
+    if (closing) return;
+    closing = true;
+    let paths: string[] = [];
+    let failure: string | null = null;
+    try {
+      await deps.flush();
+      paths = deps.unsaved();
+    } catch {
+      failure = "Saving failed";
+    }
+    if (failure === null && paths.length === 0) {
+      try {
+        await deps.destroy();
+      } finally {
+        closing = false;
+      }
+      return;
+    }
+    const body = document.createElement("div");
+    if (failure) {
+      const p = document.createElement("p");
+      p.textContent = failure;
+      body.append(p);
+    }
+    if (paths.length) {
+      const ul = document.createElement("ul");
+      for (const path of paths) {
+        const li = document.createElement("li");
+        li.textContent = path;
+        ul.append(li);
+      }
+      body.append(ul);
+    }
+    const q = document.createElement("p");
+    q.textContent =
+      "These notes could not be saved (conflict or error). Close anyway and lose these changes?";
+    body.append(q);
+    showModal({
+      title: "Unsaved changes",
+      body,
+      actions: [
+        {
+          label: "Cancel",
+          run: (close) => {
+            close();
+            closing = false;
+          },
+        },
+        {
+          label: "Close anyway",
+          primary: true,
+          run: async (close) => {
+            close();
+            try {
+              await deps.destroy();
+            } finally {
+              closing = false;
+            }
+          },
+        },
+      ],
+    });
+  };
+}
+
 /** Intercepts window close so that pending edits are saved first (Tauri only). */
 export async function installCloseFlush(): Promise<void> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const win = getCurrentWindow();
-  await win.onCloseRequested(async (event) => {
+  const handler = createCloseHandler({
+    flush: flushAll,
+    unsaved: unsavedNotes,
+    destroy: () => win.destroy(),
+  });
+  await win.onCloseRequested((event) => {
     event.preventDefault();
-    try {
-      await flushAll();
-    } finally {
-      await win.destroy();
-    }
+    void handler();
   });
 }
 
@@ -143,7 +231,7 @@ class EditorPanel implements View {
       onError: (e) => toast(`Save failed: ${e instanceof Error ? e.message : String(e)}`),
     });
     this.saver = saver;
-    savers.add(saver);
+    savers.set(saver, this.path);
     active = saver;
     this.cm = createEditor(host, text, meta, () => saver.edited());
     this.cm.dom.addEventListener("focusin", () => {
@@ -206,7 +294,7 @@ export function registerEditorView(transport: SaveTransport = defaultTransport):
   if (!beforeUnloadInstalled && typeof window !== "undefined") {
     beforeUnloadInstalled = true;
     window.addEventListener("beforeunload", () => {
-      for (const s of savers) void s.flush();
+      for (const s of savers.keys()) void s.flush();
     });
   }
 }

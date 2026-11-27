@@ -5,7 +5,7 @@ import { commands, runCommand } from "./registry";
 import { showModal } from "./shell/overlay";
 import { toast } from "./shell/toast";
 import { setExplorerVaultReady } from "./views/explorer";
-import { closeAllEditors, flushAll } from "./views/editor";
+import { closeAllEditors, flushAll, unsavedNotes } from "./views/editor";
 
 export interface VaultDeps {
   pickFolder(): Promise<string | null>;
@@ -24,13 +24,53 @@ export const tauriVaultDeps: VaultDeps = {
   },
 };
 
+function confirmSwitch(paths: string[]): Promise<boolean> {
+  return new Promise((resolve) => {
+    const body = document.createElement("div");
+    const ul = document.createElement("ul");
+    for (const path of paths) {
+      const li = document.createElement("li");
+      li.textContent = path;
+      ul.append(li);
+    }
+    const q = document.createElement("p");
+    q.textContent =
+      "These notes could not be saved (conflict or error). Switch anyway and lose these changes?";
+    body.append(ul, q);
+    showModal({
+      title: "Unsaved changes",
+      body,
+      actions: [
+        {
+          label: "Cancel",
+          run: (close) => {
+            close();
+            resolve(false);
+          },
+        },
+        {
+          label: "Switch anyway",
+          primary: true,
+          run: (close) => {
+            close();
+            resolve(true);
+          },
+        },
+      ],
+    });
+  });
+}
+
 export async function chooseVault(deps: VaultDeps): Promise<boolean> {
   try {
     const path = await deps.pickFolder();
     if (path === null) return false;
     await flushAll();
-    closeAllEditors();
+    const unsaved = unsavedNotes();
+    if (unsaved.length > 0 && !(await confirmSwitch(unsaved))) return false;
     const { root, created } = await deps.openVault(path);
+    // Ids are unique, so old tabs could not reach the new vault; close them only now.
+    closeAllEditors();
     appState.vault = root;
     setExplorerVaultReady(true);
     try {

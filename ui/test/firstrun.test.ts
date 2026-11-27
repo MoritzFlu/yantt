@@ -15,8 +15,10 @@ vi.mock("../src/views/editor", () => ({
   closeAllEditors: vi.fn(() => {
     order.push("close");
   }),
+  unsavedNotes: vi.fn((): string[] => []),
 }));
 
+import { closeAllEditors, unsavedNotes } from "../src/views/editor";
 import { chooseVault, showWelcome, type VaultDeps } from "../src/firstrun";
 import { appState } from "../src/app-state";
 
@@ -56,7 +58,32 @@ describe("chooseVault", () => {
       }),
     });
     await chooseVault(d);
-    expect(order).toEqual(["flush", "close", "open"]);
+    expect(order).toEqual(["flush", "open", "close"]);
+  });
+  it("keeps editors open when openVault fails", async () => {
+    vi.mocked(closeAllEditors).mockClear();
+    const d = deps({ openVault: vi.fn(async () => { throw new Error("boom"); }) });
+    expect(await chooseVault(d)).toBe(false);
+    expect(closeAllEditors).not.toHaveBeenCalled();
+  });
+  it("asks before switching with unsaved notes; cancel keeps everything", async () => {
+    vi.mocked(unsavedNotes).mockReturnValueOnce(["a.md"]);
+    const d = deps();
+    const p = chooseVault(d);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.body.textContent).toContain("a.md");
+    [...document.querySelectorAll<HTMLButtonElement>(".y-modal-btn")].find((b) => b.textContent === "Cancel")!.click();
+    expect(await p).toBe(false);
+    expect(d.openVault).not.toHaveBeenCalled();
+  });
+  it("switches anyway when confirmed", async () => {
+    vi.mocked(unsavedNotes).mockReturnValueOnce(["a.md"]);
+    const d = deps();
+    const p = chooseVault(d);
+    await new Promise((r) => setTimeout(r, 0));
+    document.querySelector<HTMLButtonElement>(".y-modal-btn-primary")!.click();
+    expect(await p).toBe(true);
+    expect(d.openVault).toHaveBeenCalled();
   });
   it("does not flush on cancel", async () => {
     order.length = 0;
