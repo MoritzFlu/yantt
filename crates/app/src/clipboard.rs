@@ -22,17 +22,44 @@ fn via_arboard() -> Result<Vec<u8>, String> {
 }
 
 fn via_wl_paste() -> Result<Vec<u8>, String> {
-    let out = Command::new("wl-paste")
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = Command::new("wl-paste")
         .args(["--no-newline", "--type", "image/png"])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("exit {}", out.status));
+    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    // Drain stdout on a thread so a large image cannot block the child.
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout.read_to_end(&mut buf).map(|_| buf)
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(s) => break s,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("wl-paste timed out".to_owned());
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let out = reader
+        .join()
+        .map_err(|_| "reader thread panicked".to_owned())?
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("exit {status}"));
     }
-    if out.stdout.is_empty() {
+    if out.is_empty() {
         return Err("empty output".to_owned());
     }
-    Ok(out.stdout)
+    Ok(out)
 }
 
 /// Reads the clipboard image as PNG: arboard first, then `wl-paste`.

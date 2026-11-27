@@ -84,6 +84,9 @@ pub struct AppState {
     /// Location of `state.json`.
     pub state_file: PathBuf,
     /// Vault and settings.
+    ///
+    /// Saves serialise on this one lock in M0 (per-document locks are planned
+    /// for M1). Slow work such as clipboard reads must happen before locking.
     pub inner: Mutex<Inner>,
     /// Metrics reported by the UI.
     pub metrics: Mutex<Vec<(String, f64)>>,

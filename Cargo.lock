@@ -5119,7 +5119,6 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
- "thiserror 2.0.21",
  "yantt-core-types",
  "yantt-theme",
  "yantt-vault",
