@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-1.100-orange?logo=rust)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri)
-![Status](https://img.shields.io/badge/status-early%20(M0)-lightgrey)
+![Status](https://img.shields.io/badge/status-early%20(M1)-lightgrey)
 
 There are a ton of note-taking tools. This one is mine: plain Markdown files in
 plain folders, an editor that stays out of the way, and exactly the features I
@@ -14,6 +14,11 @@ want, nothing else.
 - Notes are plain `.md` files; saving never touches bytes you did not edit.
 - VS Code-like layout with movable panels, Catppuccin themes.
 - Built with agents (Claude Code) in mind: plain files and a `CLAUDE.md` in the notes folder.
+- Agents can edit open notes: changes show up live and highlighted; a save never
+  overwrites an edit it has not seen, and unsaved text survives crashes.
+- Command palette (`Ctrl+Shift+P`), quick-open (`Ctrl+P`), named layouts.
+- Configurable in `~/.config/yantt/`: settings, keymap, `user.css`, own themes,
+  own commands (run without a shell).
 
 Planned: live preview, search by topic/type, quick-note inbox, Zotero `@` citations,
 integrated terminal, git backup. See [`docs/design/`](docs/design/).
