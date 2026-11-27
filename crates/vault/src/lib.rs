@@ -1,6 +1,10 @@
 //! Notes folder access: open, save, first-run setup.
 
+pub mod doc;
 pub mod error;
 pub mod fs;
+pub mod vault;
 
+pub use doc::DiskState;
 pub use error::VaultError;
+pub use vault::{Opened, SaveOutcome, Vault};
