@@ -61,7 +61,8 @@ pub struct Stat {
     pub mtime_ns: i128,
 }
 
-const TMP_PREFIX: &str = ".yantt-tmp-";
+/// Prefix of the temp files written next to a note before they are swapped in.
+pub const TMP_PREFIX: &str = ".yantt-tmp-";
 
 /// Prefix of files that hold bytes displaced by an exchange-save. They may contain
 /// external text, so [`remove_stray_temps`] never deletes them.

@@ -396,6 +396,11 @@ impl<F: Fs> Vault<F> {
         self.docs.get(&id).map(|d| &d.path)
     }
 
+    /// Paths of all open documents (may contain duplicates).
+    pub fn open_paths(&self) -> Vec<VaultPath> {
+        self.docs.values().map(|d| d.path.clone()).collect()
+    }
+
     /// All open documents at `p` (several tabs may show the same note).
     pub fn docs_at(&self, p: &VaultPath) -> Vec<DocId> {
         self.docs
