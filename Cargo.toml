@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core-types", "crates/vault", "crates/theme", "crates/config", "crates/app"]
+members = ["crates/core-types", "crates/vault", "crates/theme", "crates/config", "crates/index", "crates/app"]
 
 [workspace.package]
 edition = "2024"
@@ -28,3 +28,8 @@ notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
 similar = "3.2.1"
 shell-words = "1.1.1"
+serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
+arc-swap = "1.9.5"
+rayon = "1.12.0"
+regex = "1.13.2"
+unicode-normalization = "0.1.26"

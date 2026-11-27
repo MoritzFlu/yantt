@@ -1,0 +1,23 @@
+[package]
+name = "yantt-index"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+yantt-core-types = { path = "../core-types" }
+yantt-vault = { path = "../vault" }
+serde-saphyr = { workspace = true }
+serde = { workspace = true }
+arc-swap = { workspace = true }
+rayon = { workspace = true }
+regex = { workspace = true }
+unicode-normalization = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
