@@ -1,0 +1,293 @@
+import "../styles/explorer.css";
+import type { DirEntry } from "../gen";
+import { dispatch } from "../ipc";
+import { commands, runCommand, views, type View } from "../registry";
+import { toast } from "../shell/toast";
+
+export interface ExplorerDeps {
+  list(dir: string | null): Promise<DirEntry[]>;
+  open(path: string): void;
+}
+
+export const openRequests = new EventTarget();
+
+export const defaultDeps: ExplorerDeps = {
+  async list(dir) {
+    const r = await dispatch({ type: "listDir", data: { dir } });
+    if (r.type !== "dir") throw new Error(`unexpected reply: ${r.type}`);
+    return r.data.entries;
+  },
+  open(path) {
+    openRequests.dispatchEvent(new CustomEvent("open", { detail: path }));
+  },
+};
+
+const LENSES = ["Folders", "Topics", "Types", "Inbox", "Recent"];
+const CHEVRON =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+
+function msg(text: string, level: number): HTMLElement {
+  const d = document.createElement("div");
+  d.className = "y-tree-msg";
+  d.style.paddingLeft = `${level * 12 + 22}px`;
+  d.textContent = text;
+  return d;
+}
+
+export class ExplorerTree {
+  private readonly tree: HTMLElement;
+  private readonly cache = new Map<string, DirEntry[]>();
+  private readonly expanded = new Set<string>();
+  private selected: HTMLElement | null = null;
+
+  constructor(
+    private readonly root: HTMLElement,
+    private readonly deps: ExplorerDeps,
+  ) {
+    const strip = document.createElement("div");
+    strip.className = "y-lens-strip";
+    for (const name of LENSES) {
+      const b = document.createElement("button");
+      b.className = "y-lens";
+      b.textContent = name;
+      if (name === "Folders") b.classList.add("active");
+      else {
+        b.disabled = true;
+        b.title = "Coming later";
+      }
+      strip.appendChild(b);
+    }
+    this.tree = document.createElement("div");
+    this.tree.setAttribute("role", "tree");
+    this.tree.className = "y-tree";
+    root.append(strip, this.tree);
+    this.tree.addEventListener("click", (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
+      if (row) void this.activate(row);
+    });
+    this.tree.addEventListener("keydown", (e) => void this.onKey(e));
+  }
+
+  async load(): Promise<void> {
+    this.tree.replaceChildren();
+    this.selected = null;
+    const entries = await this.fetch(null);
+    if (entries === null) {
+      this.tree.appendChild(msg("Could not read folder", 0));
+      return;
+    }
+    if (entries.length === 0) {
+      this.tree.appendChild(msg("No notes yet", 0));
+      return;
+    }
+    await this.renderEntries(this.tree, entries, 1);
+  }
+
+  async refresh(): Promise<void> {
+    this.cache.clear();
+    await this.load();
+  }
+
+  dispose(): void {
+    this.root.replaceChildren();
+  }
+
+  private async fetch(dir: string | null): Promise<DirEntry[] | null> {
+    if (dir !== null && this.cache.has(dir)) return this.cache.get(dir)!;
+    try {
+      const entries = await this.deps.list(dir);
+      if (dir !== null) this.cache.set(dir, entries);
+      return entries;
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
+  private async renderEntries(parent: HTMLElement, entries: DirEntry[], level: number): Promise<void> {
+    for (const en of entries) {
+      const row = document.createElement("div");
+      row.setAttribute("role", "treeitem");
+      row.setAttribute("aria-level", String(level));
+      row.tabIndex = -1;
+      row.className = "y-tree-row";
+      row.dataset.path = en.path;
+      row.dataset.dir = en.isDir ? "1" : "";
+      row.style.paddingLeft = `${(level - 1) * 12 + 4}px`;
+      const chev = document.createElement("span");
+      chev.className = "y-tree-chevron";
+      if (en.isDir) chev.innerHTML = CHEVRON;
+      const name = document.createElement("span");
+      name.className = "y-tree-name";
+      if (en.isDir) {
+        row.setAttribute("aria-expanded", "false");
+      } else if (en.name.endsWith(".md")) {
+        name.textContent = en.name.slice(0, -3);
+      } else {
+        name.textContent = en.name;
+        name.classList.add("y-tree-other");
+      }
+      if (en.isDir) name.textContent = en.name;
+      row.append(chev, name);
+      const group = document.createElement("div");
+      group.setAttribute("role", "group");
+      const wrap = document.createElement("div");
+      wrap.className = "y-tree-node";
+      wrap.append(row);
+      if (en.isDir) wrap.append(group);
+      parent.appendChild(wrap);
+      if (en.isDir && this.expanded.has(en.path)) await this.expand(row);
+    }
+    if (!this.selected) this.tree.querySelector<HTMLElement>('[role="treeitem"]')?.setAttribute("tabindex", "0");
+  }
+
+  private groupOf(row: HTMLElement): HTMLElement {
+    return row.nextElementSibling as HTMLElement;
+  }
+
+  private async expand(row: HTMLElement): Promise<void> {
+    if (row.getAttribute("aria-expanded") === "true") return;
+    const path = row.dataset.path!;
+    const level = Number(row.getAttribute("aria-level"));
+    row.setAttribute("aria-expanded", "true");
+    this.expanded.add(path);
+    const g = this.groupOf(row);
+    g.replaceChildren();
+    const entries = await this.fetch(path);
+    if (entries === null) g.appendChild(msg("Could not read folder", level));
+    else if (entries.length === 0) g.appendChild(msg("Empty", level));
+    else await this.renderEntries(g, entries, level + 1);
+  }
+
+  private collapse(row: HTMLElement): void {
+    row.setAttribute("aria-expanded", "false");
+    this.expanded.delete(row.dataset.path!);
+    this.groupOf(row).replaceChildren();
+  }
+
+  private async activate(row: HTMLElement): Promise<void> {
+    this.select(row);
+    if (row.dataset.dir) {
+      if (row.getAttribute("aria-expanded") === "true") this.collapse(row);
+      else await this.expand(row);
+    } else this.deps.open(row.dataset.path!);
+  }
+
+  private select(row: HTMLElement): void {
+    if (this.selected) {
+      this.selected.removeAttribute("aria-selected");
+      this.selected.tabIndex = -1;
+    }
+    this.selected = row;
+    row.setAttribute("aria-selected", "true");
+    row.tabIndex = 0;
+    row.focus();
+  }
+
+  private visible(): HTMLElement[] {
+    return [...this.tree.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+  }
+
+  private async onKey(e: KeyboardEvent): Promise<void> {
+    const rows = this.visible();
+    if (rows.length === 0) return;
+    const cur = this.selected && rows.includes(this.selected) ? this.selected : null;
+    const i = cur ? rows.indexOf(cur) : -1;
+    const go = (n: number) => {
+      e.preventDefault();
+      this.select(rows[Math.max(0, Math.min(rows.length - 1, n))]!);
+    };
+    switch (e.key) {
+      case "ArrowDown":
+        return go(i + 1);
+      case "ArrowUp":
+        return go(i < 0 ? 0 : i - 1);
+      case "Home":
+        return go(0);
+      case "End":
+        return go(rows.length - 1);
+      case "Enter":
+        if (cur) {
+          e.preventDefault();
+          await this.activate(cur);
+        }
+        return;
+      case "ArrowRight":
+        if (cur?.dataset.dir) {
+          e.preventDefault();
+          await this.expand(cur);
+        }
+        return;
+      case "ArrowLeft":
+        if (cur?.dataset.dir && cur.getAttribute("aria-expanded") === "true") {
+          e.preventDefault();
+          this.collapse(cur);
+        }
+        return;
+    }
+  }
+}
+
+let vaultReady = false;
+const mounted = new Set<() => void>();
+
+export function setExplorerVaultReady(ready: boolean): void {
+  vaultReady = ready;
+  for (const f of [...mounted]) f();
+}
+
+let current: ExplorerTree | null = null;
+
+export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
+  views.register("explorer", () => {
+    let root: HTMLElement | null = null;
+    let update: (() => void) | null = null;
+    return {
+      id: "explorer",
+      mount(el) {
+        const host = document.createElement("div");
+        host.className = "y-explorer";
+        root = host;
+        el.appendChild(host);
+        let tree: ExplorerTree | null = null;
+        update = () => {
+          if (!vaultReady) {
+            if (current === tree) current = null;
+            tree = null;
+            host.replaceChildren();
+            const m = document.createElement("div");
+            m.className = "y-muted y-explorer-empty";
+            m.textContent = "No notes folder open";
+            const b = document.createElement("button");
+            b.className = "y-explorer-open";
+            b.textContent = "Open folder…";
+            b.addEventListener("click", () => {
+              runCommand("vault.open").catch((e) => toast(e instanceof Error ? e.message : String(e)));
+            });
+            host.append(m, b);
+          } else if (!tree) {
+            host.replaceChildren();
+            tree = new ExplorerTree(host, deps);
+            current = tree;
+            void tree.load();
+          }
+        };
+        mounted.add(update);
+        update();
+      },
+      dispose() {
+        if (update) mounted.delete(update);
+        root?.remove();
+      },
+      state: () => null,
+    } satisfies View;
+  });
+  if (!commands.has("explorer.refresh"))
+    commands.register("explorer.refresh", {
+      id: "explorer.refresh",
+      title: "Explorer: Refresh",
+      run: async () => {
+        await current?.refresh();
+      },
+    });
+}

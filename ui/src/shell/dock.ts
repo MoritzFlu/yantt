@@ -3,6 +3,7 @@ import type { DockviewApi, IContentRenderer, GroupPanelPartInitParameters } from
 import { commands, views, type View } from "../registry";
 import { parse, serialise, type StoredLayout } from "./persist";
 import { toast } from "./toast";
+import { registerExplorerView } from "../views/explorer";
 
 export const STORAGE_KEY = "yantt.layout.v1";
 type Side = keyof StoredLayout["hidden"];
@@ -25,42 +26,10 @@ function muted(text: string, centered: boolean): View {
   };
 }
 
-const LENSES = ["Folders", "Topics", "Types", "Inbox", "Recent"];
-
 export function registerViews(): void {
   views.register("welcome", () => muted("Open a note from the Explorer (Ctrl+P)", true));
   views.register("placeholder", (p) => muted(String((p as { title?: string } | undefined)?.title ?? ""), false));
-  views.register("explorer", () => {
-    let root: HTMLElement | null = null;
-    return {
-      id: "explorer",
-      mount(el) {
-        root = document.createElement("div");
-        root.className = "y-explorer";
-        const strip = document.createElement("div");
-        strip.className = "y-lens-strip";
-        for (const name of LENSES) {
-          const b = document.createElement("button");
-          b.className = "y-lens";
-          b.textContent = name;
-          if (name === "Folders") b.classList.add("active");
-          else {
-            b.disabled = true;
-            b.title = "Coming later";
-          }
-          strip.appendChild(b);
-        }
-        const tree = document.createElement("div");
-        tree.className = "y-explorer-tree";
-        root.append(strip, tree);
-        el.appendChild(root);
-      },
-      dispose() {
-        root?.remove();
-      },
-      state: () => null,
-    };
-  });
+  registerExplorerView();
 }
 
 function renderer(name: string): IContentRenderer {
