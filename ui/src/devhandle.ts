@@ -1,11 +1,9 @@
 import { activeEditor } from "./editor/controllers";
 import { devReconfigure, type DevConfig } from "./editor/editor-view";
-import { prof } from "./devperf";
+import { DEV, prof } from "./devperf";
 
-// Build-time flag (esbuild `define`, set by YANTT_DEV=1); release builds drop this block.
-declare const __YANTT_DEV__: boolean;
-
-if (typeof __YANTT_DEV__ !== "undefined" && __YANTT_DEV__) {
+// DEV is the build-time flag (esbuild `define`, set by YANTT_DEV=1); release builds drop this block.
+if (DEV) {
   (globalThis as Record<string, unknown>).__yanttDev = {
     activeView: () => activeEditor()?.view ?? null,
     /** Reconfigures the active editor with a reduced extension set (see DevConfig). */

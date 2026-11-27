@@ -2,8 +2,9 @@ import katex from "katex";
 import { Decoration } from "@codemirror/view";
 import { WidgetType } from "@codemirror/view";
 import type { Range } from "@codemirror/state";
-import type { Syntax } from "../../registry";
-import { registerBlock } from "./block";
+import type { BlockSyntax, Syntax } from "../../../registry";
+import type { PreviewFeature } from "../feature";
+import { children } from "../helpers";
 
 interface Entry {
   html?: string;
@@ -112,20 +113,21 @@ export const inlineMathSyntax: Syntax = {
 
 const blockWidgets = new Map<string, MathWidget>();
 
-/** Registers the BlockMath renderer in the block-widget host. */
-export function registerBlockMath(): void {
-  registerBlock("BlockMath", (node, state) => {
-    let marks = 0;
-    for (let c = node.node.firstChild; c; c = c.nextSibling) if (c.name === "BlockMathMark") marks++;
-    if (marks < 2) return null; // unclosed: stays source
+const blockMath: BlockSyntax = {
+  id: "block-math",
+  node: "BlockMath",
+  build(node, state) {
+    if (children(node, "BlockMathMark").length < 2) return null; // unclosed: stays source
     const tex = state.sliceDoc(node.from + 2, node.to - 2).trim();
-    const key = tex;
-    let w = blockWidgets.get(key);
+    let w = blockWidgets.get(tex);
     if (!w) {
       if (blockWidgets.size > CACHE_SIZE) blockWidgets.clear();
       w = new MathWidget(tex, true);
-      blockWidgets.set(key, w);
+      blockWidgets.set(tex, w);
     }
     return w;
-  });
-}
+  },
+};
+
+/** `$…$` inline math and `$$…$$` display math (KaTeX). */
+export const mathFeature: PreviewFeature = { syntaxes: [inlineMathSyntax], blocks: [blockMath] };

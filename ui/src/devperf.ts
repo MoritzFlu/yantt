@@ -1,4 +1,5 @@
 // Dev-only (YANTT_DEV=1) cost attribution: accumulates wall time per label; read via __yanttDev.prof.
+// The only declaration of the esbuild `define` __YANTT_DEV__.
 declare const __YANTT_DEV__: boolean;
 
 export const DEV = typeof __YANTT_DEV__ !== "undefined" && __YANTT_DEV__;

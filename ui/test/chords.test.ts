@@ -63,10 +63,34 @@ describe("chords", () => {
     expect(ran).toEqual([]);
   });
 
-  it("a non-matching second stroke is swallowed and disarms", () => {
+  it("a non-matching second stroke disarms and passes through to the editor", () => {
     handleKey(key("k", { ctrlKey: true }));
-    expect(handleKey(key("x"))).toBe(true);
+    const x = key("x");
+    expect(handleKey(x)).toBe(false);
+    expect(x.defaultPrevented).toBe(false);
     expect(pendingChord()).toBeNull();
+    expect(ran).toEqual([]);
+  });
+
+  it("a matching second stroke and Escape are prevented", () => {
+    handleKey(key("k", { ctrlKey: true }));
+    const z = key("z");
+    handleKey(z);
+    expect(z.defaultPrevented).toBe(true);
+    handleKey(key("k", { ctrlKey: true }));
+    const esc = key("Escape");
+    expect(handleKey(esc)).toBe(true);
+    expect(esc.defaultPrevented).toBe(true);
+  });
+
+  it("ignores IME composition events entirely (armed or not)", () => {
+    const c1 = key("k", { ctrlKey: true, isComposing: true });
+    expect(handleKey(c1)).toBe(false);
+    expect(pendingChord()).toBeNull();
+    handleKey(key("k", { ctrlKey: true }));
+    expect(handleKey(key("z", { isComposing: true }))).toBe(false);
+    expect(handleKey(key("Process", { keyCode: 229 }))).toBe(false);
+    expect(pendingChord()).toBe("Ctrl+K");
     expect(ran).toEqual([]);
   });
 

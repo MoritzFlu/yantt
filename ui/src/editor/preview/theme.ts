@@ -1,6 +1,6 @@
 import { HighlightStyle } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
-import { markTag } from "./syntax";
+import { markTag } from "./parser/mark";
 
 /** Highlight style mapping lezer tags to theme roles (`--y-syn-*`); no colour literals. */
 export const previewHighlight = HighlightStyle.define([

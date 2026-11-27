@@ -16,8 +16,6 @@
   font-size: 12px;
   color: var(--y-editor-fg);
   background: color-mix(in srgb, var(--y-diag-warn) 20%, var(--y-editor-bg));
-}
-.y-banner {
   display: flex;
   align-items: center;
   gap: 8px;

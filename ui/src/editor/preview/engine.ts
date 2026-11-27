@@ -19,7 +19,6 @@ export interface Built {
 export function buildDecorations(state: EditorState, ranges: readonly { from: number; to: number }[]): Built {
   const byNode = new Map<string, Syntax[]>();
   for (const s of syntaxes.all()) {
-    if (s.block) continue; // block-level decorations cannot come from a plugin
     for (const name of s.nodes) {
       const l = byNode.get(name);
       if (l) l.push(s);
@@ -30,6 +29,9 @@ export function buildDecorations(state: EditorState, ranges: readonly { from: nu
   const out: Range<Decoration>[] = [];
   const atoms: Range<Decoration>[] = [];
   const tree = syntaxTree(state);
+  // A node spanning several visible ranges (around a folded region) is visited once per range:
+  // decorate it only the first time, but keep descending so its children in later ranges are seen.
+  const done = new Set<string>();
   if (byNode.size > 0) {
     for (const { from, to } of ranges) {
       tree.iterate({
@@ -38,6 +40,9 @@ export function buildDecorations(state: EditorState, ranges: readonly { from: nu
         enter(node) {
           const list = byNode.get(node.name);
           if (!list) return;
+          const key = `${node.name}:${node.from}`;
+          if (done.has(key)) return;
+          done.add(key);
           for (const s of list) {
             for (const r of s.decorate(node, ctx)) {
               out.push(r);
@@ -56,6 +61,7 @@ class PreviewPlugin {
   decorations: DecorationSet;
   atoms: DecorationSet;
   private stale = false;
+  destroyed = false;
 
   constructor(view: EditorView) {
     const b = buildDecorations(view.state, view.visibleRanges);
@@ -65,6 +71,10 @@ class PreviewPlugin {
 
   update(u: ViewUpdate): void {
     timed("plugin.update", () => this.run(u));
+  }
+
+  destroy(): void {
+    this.destroyed = true;
   }
 
   private run(u: ViewUpdate): void {
@@ -91,7 +101,9 @@ export const previewPlugin = ViewPlugin.fromClass(PreviewPlugin, {
   eventHandlers: {
     compositionend(this: PreviewPlugin, _e, view) {
       // The empty transaction triggers update() once composition state is cleared.
-      setTimeout(() => view.dispatch({}), 0);
+      setTimeout(() => {
+        if (!this.destroyed) view.dispatch({});
+      }, 0);
     },
   },
   provide: (plugin) =>

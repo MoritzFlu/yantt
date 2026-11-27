@@ -1,18 +1,8 @@
 import { Decoration } from "@codemirror/view";
 import type { Range } from "@codemirror/state";
-import type { SyntaxNodeRef } from "@lezer/common";
-import type { DecorateCtx, Syntax } from "../../registry";
-
-/** Replace decoration without widget: hides markup, treated as atomic. */
-export const hide = Decoration.replace({});
-
-/** Hides each child `markName` of the node unless the node's lines are revealed. */
-function hideMarks(node: SyntaxNodeRef, ctx: DecorateCtx, markName: string, out: Range<Decoration>[]): void {
-  if (ctx.revealed(node.from, node.to)) return;
-  for (let c = node.node.firstChild; c; c = c.nextSibling) {
-    if (c.name === markName && c.to > c.from) out.push(hide.range(c.from, c.to));
-  }
-}
+import type { Syntax } from "../../../registry";
+import type { PreviewFeature } from "../feature";
+import { hide, hideMarks } from "../helpers";
 
 function markup(id: string, node: string, cls: string, markName: string): Syntax {
   const deco = Decoration.mark({ class: cls });
@@ -47,7 +37,7 @@ export const headingSyntax: Syntax = {
   },
 };
 
-export const builtinSyntaxes: Syntax[] = [
+const inlineSyntaxes: Syntax[] = [
   headingSyntax,
   markup("emphasis", "Emphasis", "y-em", "EmphasisMark"),
   markup("strong", "StrongEmphasis", "y-strong", "EmphasisMark"),
@@ -55,3 +45,6 @@ export const builtinSyntaxes: Syntax[] = [
   markup("mark", "Mark", "y-mark", "MarkMark"),
   markup("inline-code", "InlineCode", "y-code", "CodeMark"),
 ];
+
+/** Headings and inline marks: emphasis, strong, strikethrough, `==mark==`, inline code. */
+export const inlineFeature: PreviewFeature = { syntaxes: inlineSyntaxes };

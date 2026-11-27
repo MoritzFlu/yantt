@@ -42,3 +42,5 @@ notify-debouncer-full = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Real asset-protocol scope in the symlink test.
+tauri = { version = "2.12.7", features = ["protocol-asset", "test"] }

@@ -1,22 +1,16 @@
 import { type EditorState, type Range, StateField, type Transaction } from "@codemirror/state";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { Decoration, type DecorationSet, EditorView, type WidgetType } from "@codemirror/view";
-import type { SyntaxNodeRef } from "@lezer/common";
+import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
+import { blocks, type BlockSyntax } from "../../registry";
 import { revealed } from "./reveal";
 import { notePath } from "./note-path";
 import { timed } from "../../devperf";
 
-/** Builds the block widget replacing a node, or null to leave the node as source. */
-export type BlockBuild = (node: SyntaxNodeRef, state: EditorState) => WidgetType | null;
+/** Registered block syntaxes by node name. */
+type Builders = Map<string, BlockSyntax>;
 
-const builders = new Map<string, BlockBuild>();
-
-/** Registers a block-widget builder for syntax-tree nodes named `nodeName` (replaces an earlier one). */
-export function registerBlock(nodeName: string, build: BlockBuild): () => void {
-  builders.set(nodeName, build);
-  return () => {
-    if (builders.get(nodeName) === build) builders.delete(nodeName);
-  };
+function builders(): Builders {
+  return new Map(blocks.all().map((b) => [b.node, b]));
 }
 
 interface Range2 {
@@ -40,17 +34,17 @@ function lineExtent(state: EditorState, from: number, to: number): Range2 | null
   return { from: a.from, to: b.to };
 }
 
-function collect(state: EditorState, r: Range2, out: Range<Decoration>[]): void {
-  if (builders.size === 0) return;
+function collect(state: EditorState, r: Range2, out: Range<Decoration>[], bs: Builders): void {
+  if (bs.size === 0) return;
   syntaxTree(state).iterate({
     from: r.from,
     to: r.to,
     enter(node) {
-      const build = builders.get(node.name);
-      if (!build) return;
+      const b = bs.get(node.name);
+      if (!b) return;
       if (revealed(state, node.from, node.to)) return false;
       const ext = lineExtent(state, node.from, node.to);
-      const w = ext && build(node, state);
+      const w = ext && b.build(node, state);
       if (ext && w) out.push(Decoration.replace({ widget: w, block: true }).range(ext.from, ext.to));
       return false;
     },
@@ -58,7 +52,7 @@ function collect(state: EditorState, r: Range2, out: Range<Decoration>[]): void 
 }
 
 /** Extends `r` to the extent of every registered node and existing decoration it overlaps. */
-function expand(state: EditorState, deco: DecorationSet, r: Range2): Range2 {
+function expand(state: EditorState, deco: DecorationSet, r: Range2, bs: Builders): Range2 {
   let { from, to } = r;
   const doc = state.doc;
   from = doc.lineAt(Math.min(from, doc.length)).from;
@@ -69,7 +63,7 @@ function expand(state: EditorState, deco: DecorationSet, r: Range2): Range2 {
       from,
       to,
       enter(node) {
-        if (!builders.has(node.name)) return;
+        if (!bs.has(node.name)) return;
         if (node.to >= from && node.from <= to) {
           from = Math.min(from, doc.lineAt(node.from).from);
           to = Math.max(to, doc.lineAt(node.to).to);
@@ -87,11 +81,12 @@ function expand(state: EditorState, deco: DecorationSet, r: Range2): Range2 {
 }
 
 function rebuild(state: EditorState, deco: DecorationSet, ranges: Range2[]): DecorationSet {
+  const bs = builders();
   for (const r of ranges) {
     if (r.to < r.from) continue;
-    const x = expand(state, deco, r);
+    const x = expand(state, deco, r, bs);
     const add: Range<Decoration>[] = [];
-    collect(state, x, add);
+    collect(state, x, add, bs);
     deco = deco.update({ filter: () => false, filterFrom: x.from, filterTo: x.to, add, sort: true });
   }
   return deco;
@@ -114,7 +109,7 @@ function create(state: EditorState): Value {
   }
   const parsedTo = (tree ?? syntaxTree(state)).length;
   const add: Range<Decoration>[] = [];
-  collect(state, { from: 0, to: parsedTo }, add);
+  collect(state, { from: 0, to: parsedTo }, add, builders());
   return { deco: Decoration.set(add, true), parsedTo };
 }
 
@@ -143,7 +138,7 @@ function update(value: Value, tr: Transaction): Value {
 /**
  * Generic block-widget host: a StateField over the whole document (not the viewport),
  * built from the syntax tree and updated incrementally around edits, parse progress
- * and selection moves. Builders are added with `registerBlock`.
+ * and selection moves. Builders come from the `blocks` registry.
  */
 export const blockField = StateField.define<Value>({
   create,

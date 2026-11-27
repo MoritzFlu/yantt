@@ -2,7 +2,8 @@ import { Decoration } from "@codemirror/view";
 import type { Range } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import type { Syntax } from "../../../registry";
-import { hide } from "../inline";
+import type { PreviewFeature } from "../feature";
+import { hide } from "../helpers";
 
 /** Colour names of D8; each maps to the theme role `text.NAME`. */
 export const TEXT_COLOURS = ["red", "orange", "yellow", "green", "blue", "purple", "gray"] as const;
@@ -64,3 +65,5 @@ export const colourSyntax: Syntax = {
     return out;
   },
 };
+
+export const colourFeature: PreviewFeature = { syntaxes: [colourSyntax] };

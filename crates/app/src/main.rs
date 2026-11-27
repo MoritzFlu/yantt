@@ -70,11 +70,8 @@ fn main() {
                 &for_setup,
                 Arc::new(move |op| {
                     let scope = scope_app.asset_protocol_scope();
-                    let r = match &op {
-                        ScopeOp::Allow(p) => scope.allow_directory(p, true),
-                        ScopeOp::Forbid(p) => scope.forbid_directory(p, true),
-                    };
-                    if let Err(e) = r {
+                    let ScopeOp::Allow(p) = &op;
+                    if let Err(e) = scope.allow_directory(p, true) {
                         eprintln!("yantt: cannot update the asset scope for {op:?}: {e}");
                     }
                 }),

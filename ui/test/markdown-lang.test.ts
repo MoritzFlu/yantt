@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
-import { MarkExtension } from "../src/editor/preview/syntax";
+import { MarkExtension } from "../src/editor/preview/parser/mark";
 
 function names(doc: string): string[] {
   const s = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage, extensions: [MarkExtension] })] });

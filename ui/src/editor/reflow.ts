@@ -1,4 +1,9 @@
-// Sentence-per-line reflow. Pure: text in, minimal whitespace-only changes out.
+// Sentence-per-line reflow. Pure: text in, minimal changes out.
+// Changes are whitespace only (space <-> line break), with one amendment (D15):
+// inside a blockquote a split inserts, and a join removes, the "> " prefix of the
+// continuation line (likewise the list-continuation indent). The invariant is
+// thus "whitespace and blockquote/list continuation prefixes only"; nothing else
+// (words, punctuation, code, math, tables, HTML, headings, list markers) changes.
 // Offsets are UTF-16 offsets relative to `text`. `sep` is the document's line
 // separator; a lone \r (not part of `sep`) is ordinary text and is never a
 // split/join point.

@@ -1,5 +1,5 @@
 import type { EditorState, Range } from "@codemirror/state";
-import type { Decoration, EditorView } from "@codemirror/view";
+import type { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import type { SyntaxNodeRef } from "@lezer/common";
 
 export interface ViewContext {
@@ -42,7 +42,15 @@ export interface Syntax {
   id: string;
   nodes: string[];
   decorate(node: SyntaxNodeRef, ctx: DecorateCtx): Range<Decoration>[];
-  block?: boolean;
+}
+
+/** Replaces a whole node by a block widget (cannot come from a plugin; see preview/block.ts). */
+export interface BlockSyntax {
+  id: string;
+  /** Syntax-tree node name. */
+  node: string;
+  /** The widget replacing the node's lines, or null to leave the node as source. */
+  build(node: SyntaxNodeRef, state: EditorState): WidgetType | null;
 }
 
 /** Renders a hover tooltip for syntax-tree nodes of the given names. */
@@ -83,6 +91,7 @@ export const commands = new Registry<Command>();
 export const statusItems = new Registry<StatusItem>();
 export const syntaxes = new Registry<Syntax>();
 export const hovers = new Registry<Hover>();
+export const blocks = new Registry<BlockSyntax>();
 
 export async function runCommand(id: string): Promise<void> {
   const cmd = commands.get(id);

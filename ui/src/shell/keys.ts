@@ -79,21 +79,31 @@ export function disarmChord(): void {
  * Runs the command bound to the pressed key; returns true if handled.
  * Chords: a first stroke that starts a bound chord ("Ctrl+K" of "Ctrl+K Z") arms
  * for CHORD_TIMEOUT_MS; the next stroke is matched as "<first> <stroke>".
- * Escape, a timeout, or any non-matching stroke disarms; modifier-only
- * keydowns are ignored while armed.
+ * Escape and a matching second stroke are consumed; a timeout or a stroke
+ * that matches no chord disarms and is left to the editor (not prevented), so
+ * typing after a stray Ctrl+K is not swallowed. Modifier-only keydowns are
+ * ignored while armed, and IME composition events (isComposing, keyCode 229)
+ * are ignored entirely.
  */
 export function handleKey(e: KeyboardEvent): boolean {
+  if (e.isComposing || e.keyCode === 229) return false;
   if (MODIFIER_KEYS.has(e.key)) return false;
   const stroke = normalise(e);
   const table = keyTable();
   if (armed) {
     const first = armed.first;
     disarmChord();
-    e.preventDefault();
-    if (stroke === "Escape") return true;
     const id = table.get(`${first} ${stroke}`);
-    if (id !== undefined && commands.has(id)) void runCommand(id);
-    return true;
+    if (id !== undefined && commands.has(id)) {
+      e.preventDefault();
+      void runCommand(id);
+      return true;
+    }
+    if (stroke === "Escape") {
+      e.preventDefault();
+      return true;
+    }
+    return false;
   }
   for (const combo of table.keys()) {
     if (combo.startsWith(stroke + " ")) {

@@ -5,12 +5,13 @@ import type { DocMeta, Eol } from "../gen";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting } from "@codemirror/language";
-import { MarkExtension } from "./preview/syntax";
-import { MathExtension } from "./preview/math-syntax";
+import { MarkExtension } from "./preview/parser/mark";
+import { MathExtension } from "./preview/parser/math";
 import { livePreview } from "./preview";
 import { previewHighlight } from "./preview/theme";
 import { notePath } from "./preview/note-path";
 import { externalChange, externalMarks } from "./marks";
+import { DEV } from "../devperf";
 
 const notePathSlot = new WeakMap<EditorView, Compartment>();
 
@@ -67,10 +68,11 @@ export interface DevConfig {
 }
 
 function extensions(sep: string, onChange: () => void, pathSlot: Compartment, path: string, cfg: DevConfig): Extension[] {
-  if (cfg.plain) {
+  // Every DevConfig read is guarded by DEV so release builds drop the dev-only branches.
+  if (DEV && cfg.plain) {
     return [
-      cfg.md ? markdown({ base: markdownLanguage, codeLanguages: cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension] }) : [],
-      cfg.highlight ? syntaxHighlighting(previewHighlight) : [],
+      DEV && cfg.md ? markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension] }) : [],
+      DEV && cfg.highlight ? syntaxHighlighting(previewHighlight) : [],
       EditorState.lineSeparator.of(sep),
       EditorView.lineWrapping,
       history(),
@@ -81,7 +83,7 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
       theme,
     ];
   }
-  const preview = cfg.preview ?? "all";
+  const preview = DEV ? (cfg.preview ?? "all") : "all";
   return [
       EditorState.lineSeparator.of(sep),
       EditorView.lineWrapping,
@@ -94,11 +96,11 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
         // External (disk) changes are not user edits: they must not schedule a save.
         if (u.docChanged && !u.transactions.some((t) => t.annotation(externalChange))) onChange();
       }),
-      markdown({ base: markdownLanguage, codeLanguages: cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension] }),
-      cfg.highlight === false ? [] : syntaxHighlighting(previewHighlight),
+      markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [MarkExtension, MathExtension] }),
+      DEV && cfg.highlight === false ? [] : syntaxHighlighting(previewHighlight),
       pathSlot.of(notePath.of(path)),
       preview === "none" ? [] : livePreview(preview === "all" ? undefined : preview),
-      cfg.marks === false ? [] : externalMarks(),
+      DEV && cfg.marks === false ? [] : externalMarks(),
       theme,
   ];
 }

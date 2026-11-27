@@ -1,7 +1,8 @@
 import { Decoration, type EditorView, WidgetType } from "@codemirror/view";
 import type { Range } from "@codemirror/state";
 import type { Syntax } from "../../../registry";
-import { hide } from "../inline";
+import type { PreviewFeature } from "../feature";
+import { hide } from "../helpers";
 
 class BulletWidget extends WidgetType {
   eq(): boolean {
@@ -119,4 +120,7 @@ export const hrSyntax: Syntax = {
   },
 };
 
-export const blockSyntaxes: Syntax[] = [listMarkSyntax, taskSyntax, blockquoteSyntax, quoteMarkSyntax, hrSyntax];
+/** Lists, task checkboxes, blockquotes and horizontal rules. */
+export const structureFeature: PreviewFeature = {
+  syntaxes: [listMarkSyntax, taskSyntax, blockquoteSyntax, quoteMarkSyntax, hrSyntax],
+};

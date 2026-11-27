@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { createEditor } from "../src/editor/editor-view";
-import { clearMathCache } from "../src/editor/preview/math";
+import { clearMathCache } from "../src/editor/preview/syntax/math";
 import { percentiles } from "../src/metrics";
 import { genNote } from "../../scripts/gui/gen-bench-note.mjs";
 import type { DocMeta } from "../src/gen";

@@ -29,15 +29,20 @@
 /* links */
 .y-link { color: var(--y-syn-link); text-decoration: underline; text-underline-offset: 2px; }
 
-/* images */
+/* images: inline (default) and block widgets (.y-img-block, image alone on its lines) */
 .y-img { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .y-img img { max-width: 100%; height: auto; }
 .y-img-left { float: left; margin: 0 1em 0.5em 0; }
 .y-img-right { float: right; margin: 0 0 0.5em 1em; }
 .y-img-center { display: block; margin: 0 auto; width: fit-content; }
+.y-img-block { display: block; margin: 0.4em 0; }
+.y-img-block.y-img-left, .y-img-block.y-img-right { float: none; margin: 0.4em 0; }
+.y-img-block.y-img-right { width: fit-content; margin-left: auto; }
+.y-img-block.y-img-left { width: fit-content; }
 .y-img-missing { display: inline-block; max-width: 100%; padding: 0.4em 0.8em; border: 1px dashed var(--y-syn-meta); border-radius: 4px; color: var(--y-syn-meta); font-size: 0.9em; box-sizing: border-box; }
+.y-img-remote { font-style: italic; }
 
-/* text colours (D8) */
+/* text colours (D8): one class per name in TEXT_COLOURS (src/editor/preview/syntax/colour.ts), role text.NAME in the theme */
 .y-text-red { color: var(--y-text-red); }
 .y-text-orange { color: var(--y-text-orange); }
 .y-text-yellow { color: var(--y-text-yellow); }
@@ -45,8 +50,3 @@
 .y-text-blue { color: var(--y-text-blue); }
 .y-text-purple { color: var(--y-text-purple); }
 .y-text-gray { color: var(--y-text-gray); }
-.y-img-block { display: block; margin: 0.4em 0; }
-.y-img-block.y-img-left, .y-img-block.y-img-right { float: none; margin: 0.4em 0; }
-.y-img-block.y-img-right { width: fit-content; margin-left: auto; }
-.y-img-block.y-img-left { width: fit-content; }
-.y-img-remote { font-style: italic; }

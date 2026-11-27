@@ -4,7 +4,8 @@ import type { Extension, Range } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import type { Hover, Syntax } from "../../../registry";
 import { noteDir } from "../note-path";
-import { hide } from "../inline";
+import type { PreviewFeature } from "../feature";
+import { children, hide } from "../helpers";
 
 const linkMark = Decoration.mark({ class: "y-link" });
 
@@ -13,8 +14,7 @@ export const linkSyntax: Syntax = {
   id: "link",
   nodes: ["Link"],
   decorate(n, ctx) {
-    const marks: SyntaxNode[] = [];
-    for (let c = n.node.firstChild; c; c = c.nextSibling) if (c.name === "LinkMark") marks.push(c);
+    const marks = children(n, "LinkMark");
     if (marks.length < 2 || marks[0].to - marks[0].from !== 1 || marks[1].to - marks[1].from !== 1) return [];
     const out: Range<Decoration>[] = [];
     if (marks[1].from > marks[0].to) out.push(linkMark.range(marks[0].to, marks[1].from));
@@ -46,8 +46,6 @@ export const autolinkSyntax: Syntax = {
     return out;
   },
 };
-
-export const linkSyntaxes: Syntax[] = [linkSyntax, autolinkSyntax];
 
 /** Destination of a Link / Autolink / URL node, if any. */
 export function linkUrl(node: SyntaxNode, doc: { sliceString(from: number, to: number): string }): string | null {
@@ -137,6 +135,9 @@ const domEvents: Extension = EditorView.domEventHandlers({
   },
 });
 
-export function linkClick(): Extension {
-  return domEvents;
-}
+/** Links: styled text, URL hover, Ctrl/Cmd+click on internal links. */
+export const linkFeature: PreviewFeature = {
+  syntaxes: [linkSyntax, autolinkSyntax],
+  hovers: [linkHover],
+  extensions: [domEvents],
+};

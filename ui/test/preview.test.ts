@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { cursorCharLeft, cursorCharRight } from "@codemirror/commands";
@@ -8,7 +8,8 @@ import { ensureSyntaxTree } from "@codemirror/language";
 import { createEditor } from "../src/editor/editor-view";
 import { buildDecorations } from "../src/editor/preview/engine";
 import { hoverAt } from "../src/editor/preview/hover";
-import { hovers, syntaxes } from "../src/registry";
+import { blocks, hovers, syntaxes } from "../src/registry";
+import { livePreview } from "../src/editor/preview";
 import type { DocMeta, Eol } from "../src/gen";
 
 const meta = (eol: Eol): DocMeta => ({ eol, bom: false }) as unknown as DocMeta;
@@ -143,5 +144,62 @@ describe("registry seams", () => {
     } finally {
       hovers.unregister("test-hover");
     }
+  });
+});
+
+describe("visible ranges and lifecycle", () => {
+  it("a node spanning several visible ranges (folded region) is decorated once", () => {
+    const doc = "> aa\n> bb\n> cc\n> dd\n\nend";
+    const v = mk(doc, "lf", doc.length);
+    const whole = ranges(v).filter((x) => x.cls === "y-quote").map((x) => x.from);
+    expect(whole).toEqual([0, 5, 10, 15]);
+    // Lines 2-3 folded away: two visible ranges, both inside the one Blockquote.
+    const b = buildDecorations(v.state, [
+      { from: 0, to: 4 },
+      { from: 15, to: 19 },
+    ]);
+    const quote: number[] = [];
+    for (const it = b.decorations.iter(); it.value; it.next()) if (it.value.spec.class === "y-quote") quote.push(it.from);
+    expect(quote).toEqual([0, 5, 10, 15]);
+  });
+
+  it("children in a later range are still decorated when the parent was seen earlier", () => {
+    const doc = "> **a**\n> x\n> **b**\n\nend";
+    const v = mk(doc, "lf", doc.length);
+    const b = buildDecorations(v.state, [
+      { from: 0, to: 7 },
+      { from: 12, to: 19 },
+    ]);
+    const strong: number[] = [];
+    for (const it = b.decorations.iter(); it.value; it.next()) if (it.value.spec.class === "y-strong") strong.push(it.from);
+    expect(strong).toEqual([2, 14]);
+  });
+
+  it("compositionend re-render is skipped once the view is destroyed", () => {
+    vi.useFakeTimers();
+    try {
+      const alive = mk("a **b** c");
+      const spyAlive = vi.spyOn(alive, "dispatch");
+      alive.contentDOM.dispatchEvent(new Event("compositionend"));
+      vi.runAllTimers();
+      expect(spyAlive).toHaveBeenCalledTimes(1);
+
+      const gone = mk("a **b** c");
+      const spyGone = vi.spyOn(gone, "dispatch");
+      gone.contentDOM.dispatchEvent(new Event("compositionend"));
+      gone.destroy();
+      vi.runAllTimers();
+      expect(spyGone).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("registering the built-in features is idempotent", () => {
+    livePreview();
+    const n = syntaxes.all().length;
+    expect(() => livePreview()).not.toThrow();
+    expect(syntaxes.all().length).toBe(n);
+    expect(blocks.all().map((b) => b.node).sort()).toEqual(["BlockMath", "HTMLBlock", "Paragraph"]);
   });
 });

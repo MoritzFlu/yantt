@@ -6,7 +6,7 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { createEditor } from "../src/editor/editor-view";
 import { buildDecorations } from "../src/editor/preview/engine";
 import { blockDecorations } from "../src/editor/preview/block";
-import { clearMathCache, mathRenderCount, renderMath } from "../src/editor/preview/math";
+import { clearMathCache, mathRenderCount, renderMath } from "../src/editor/preview/syntax/math";
 import type { DocMeta } from "../src/gen";
 
 const meta = { eol: "lf", bom: false } as unknown as DocMeta;

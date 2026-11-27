@@ -191,7 +191,23 @@ function gen(seed: number) {
 }
 
 describe("reflow properties", () => {
-  const stripWs = (s: string, sep: string) => s.replace(new RegExp(`[ \\t${sep.replace(/\r/g, "\\r").replace(/\n/g, "\\n")}]`, "g"), "");
+  // D15: reflow may add or remove the blockquote prefix of split/joined lines, so prefixes at line starts are not compared.
+  const stripWs = (s: string, sep: string) =>
+    s
+      .replace(/(^|[\r\n])[ \t]*(>[ \t]*)+/g, "$1")
+      .replace(new RegExp(`[ \\t${sep.replace(/\r/g, "\\r").replace(/\n/g, "\\n")}]`, "g"), "");
+
+  it("blockquote splits and joins change only whitespace and the quote prefix", () => {
+    for (const sep of ["\n", "\r\n"]) {
+      for (const doc of ["> One. Two.\n> Three four.", "> a long\n> line.", "> - one. Two.\n\n>> Deep. Down. here"]) {
+        const d = doc.replace(/\n/g, sep);
+        const out = apply(d, reflow(d, sep));
+        expect(out).not.toBe(d);
+        expect(stripWs(out, sep)).toBe(stripWs(d, sep));
+        expect(reflow(out, sep)).toEqual([]);
+      }
+    }
+  });
 
   it("whitespace-only, idempotent, protected regions untouched", () => {
     let changed = 0;
