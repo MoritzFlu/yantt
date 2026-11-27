@@ -5152,6 +5152,7 @@ name = "yantt-vault"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rustix",
  "tempfile",
  "thiserror 2.0.21",
  "yantt-core-types",

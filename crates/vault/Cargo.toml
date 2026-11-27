@@ -15,6 +15,7 @@ fault-inject = []
 yantt-core-types = { path = "../core-types" }
 thiserror = { workspace = true }
 tempfile = { workspace = true }
+rustix = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

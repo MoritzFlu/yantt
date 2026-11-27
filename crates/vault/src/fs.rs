@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 use yantt_core_types::{PathError, VaultPath};
 
@@ -35,9 +36,53 @@ pub trait Fs: Send + Sync {
     /// `RealFs` canonicalises via [`VaultPath::resolve`]; `MemFs` has no
     /// symlinks and only joins the paths.
     fn guard(&self, root: &Path, p: &VaultPath) -> Result<PathBuf, PathError>;
+    /// Writes `data` to a new temp file next to `target` (same dir, `TMP_PREFIX` name,
+    /// permissions copied from target or 0644, fsynced). Returns its path.
+    fn write_temp(&self, target: &Path, data: &[u8]) -> io::Result<PathBuf>;
+    /// Atomically swaps the two directory entries (`renameat2` `RENAME_EXCHANGE`), then fsyncs the dir.
+    /// Returns `ErrorKind::Unsupported` when the filesystem lacks the flag (`EINVAL`).
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()>;
+    /// Renames `from` to `to` and fsyncs the dir. With `no_replace`, fails with
+    /// `ErrorKind::AlreadyExists` if `to` exists (`RENAME_NOREPLACE`; fallback when
+    /// unsupported: `hard_link` + `remove(from)`).
+    fn rename(&self, from: &Path, to: &Path, no_replace: bool) -> io::Result<()>;
+    /// Removes a file.
+    fn remove(&self, p: &Path) -> io::Result<()>;
+    /// Size and modification time (ns since epoch) of a file.
+    fn stat(&self, p: &Path) -> io::Result<Stat>;
+}
+
+/// Size and modification time of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    /// Length in bytes.
+    pub len: u64,
+    /// Modification time in nanoseconds since the Unix epoch.
+    pub mtime_ns: i128,
 }
 
 const TMP_PREFIX: &str = ".yantt-tmp-";
+
+/// Prefix of files that hold bytes displaced by an exchange-save. They may contain
+/// external text, so [`remove_stray_temps`] never deletes them.
+pub const DISPLACED_PREFIX: &str = ".yantt-displaced-";
+
+fn parent_dir(p: &Path) -> &Path {
+    p.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    match std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        Err(e) if e.kind() != ErrorKind::InvalidInput => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn errno_err(e: rustix::io::Errno) -> io::Error {
+    io::Error::from_raw_os_error(e.raw_os_error())
+}
 
 /// The real filesystem.
 #[derive(Debug, Default, Clone, Copy)]
@@ -49,37 +94,95 @@ impl Fs for RealFs {
     }
 
     fn write_atomic(&self, p: &Path, data: &[u8]) -> io::Result<()> {
-        let dir = p
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let mut tmp = tempfile::Builder::new()
-            .prefix(TMP_PREFIX)
-            .tempfile_in(dir)?;
-        tmp.write_all(data)?;
-        match std::fs::metadata(p) {
-            Ok(m) => tmp.as_file().set_permissions(m.permissions())?,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                // Notes are created with mode 0644 (tempfile defaults to 0600).
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    tmp.as_file()
-                        .set_permissions(std::fs::Permissions::from_mode(0o644))?;
-                }
-            }
-            Err(e) => return Err(e),
-        }
-        tmp.as_file().sync_all()?;
+        let tmp = self.write_temp(p, data)?;
         #[cfg(feature = "fault-inject")]
         if std::env::var_os("YANTT_FAULT_ABORT_BEFORE_RENAME").is_some() {
             std::process::abort();
         }
-        tmp.persist(p).map_err(|e| e.error)?;
-        match std::fs::File::open(dir).and_then(|d| d.sync_all()) {
-            Err(e) if e.kind() != ErrorKind::InvalidInput => Err(e),
-            _ => Ok(()),
+        if let Err(e) = self.rename(&tmp, p, false) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
         }
+        Ok(())
+    }
+
+    fn write_temp(&self, target: &Path, data: &[u8]) -> io::Result<PathBuf> {
+        let dir = parent_dir(target);
+        let mut tmp = tempfile::Builder::new()
+            .prefix(TMP_PREFIX)
+            .tempfile_in(dir)?;
+        let res = (|| {
+            tmp.write_all(data)?;
+            match std::fs::metadata(target) {
+                Ok(m) => tmp.as_file().set_permissions(m.permissions())?,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    // Notes are created with mode 0644 (tempfile defaults to 0600).
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        tmp.as_file()
+                            .set_permissions(std::fs::Permissions::from_mode(0o644))?;
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+            tmp.as_file().sync_all()
+        })();
+        // On error the NamedTempFile drops and deletes the file.
+        res?;
+        let (_file, path) = tmp.keep().map_err(|e| e.error)?;
+        Ok(path)
+    }
+
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        match renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE) {
+            Ok(()) => {}
+            Err(Errno::INVAL) => {
+                return Err(io::Error::new(
+                    ErrorKind::Unsupported,
+                    "RENAME_EXCHANGE not supported by this filesystem",
+                ));
+            }
+            Err(e) => return Err(errno_err(e)),
+        }
+        sync_dir(parent_dir(b))
+    }
+
+    fn rename(&self, from: &Path, to: &Path, no_replace: bool) -> io::Result<()> {
+        if no_replace {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            use rustix::io::Errno;
+            match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+                Ok(()) => {}
+                Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+                    std::fs::hard_link(from, to)?;
+                    std::fs::remove_file(from)?;
+                }
+                Err(e) => return Err(errno_err(e)),
+            }
+        } else {
+            std::fs::rename(from, to)?;
+        }
+        sync_dir(parent_dir(to))?;
+        if parent_dir(from) != parent_dir(to) {
+            sync_dir(parent_dir(from))?;
+        }
+        Ok(())
+    }
+
+    fn remove(&self, p: &Path) -> io::Result<()> {
+        std::fs::remove_file(p)
+    }
+
+    fn stat(&self, p: &Path) -> io::Result<Stat> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(p)?;
+        Ok(Stat {
+            len: m.len(),
+            mtime_ns: i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()),
+        })
     }
 
     fn create_new(&self, p: &Path, data: &[u8]) -> io::Result<bool> {
@@ -153,11 +256,12 @@ pub fn remove_stray_temps(dir: &Path) -> io::Result<usize> {
 
 #[derive(Debug, Clone)]
 enum Node {
-    File(Vec<u8>),
+    File(Vec<u8>, u64),
     Dir,
 }
 
-/// Fault to inject into [`MemFs::write_atomic`].
+/// Fault to inject into [`MemFs::write_atomic`] and the temp-file save path
+/// (`FailWrite` fails `write_temp`, `FailBeforeRename` fails `exchange` and `rename`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// Write fails; old content is kept.
@@ -166,11 +270,36 @@ pub enum Fault {
     FailBeforeRename,
 }
 
+/// Point at which a [`MemFs`] hook is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hook {
+    /// Start of `exchange`, before anything is swapped.
+    BeforeExchange,
+    /// End of a successful `exchange`.
+    AfterExchange,
+    /// Start of `rename`, before anything is moved.
+    BeforeRename,
+}
+
+/// Boxed hook closure.
+pub type HookFn = Box<dyn FnMut(Hook, &MemFs) + Send>;
+
 /// In-memory filesystem with fault injection, for tests.
-#[derive(Debug)]
 pub struct MemFs {
     nodes: Mutex<BTreeMap<PathBuf, Node>>,
     fault: Mutex<Option<Fault>>,
+    /// Global write counter; doubles as the deterministic mtime.
+    clock: AtomicU64,
+    exchange_ok: AtomicBool,
+    hook: Mutex<Option<HookFn>>,
+}
+
+impl std::fmt::Debug for MemFs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemFs")
+            .field("nodes", &self.nodes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for MemFs {
@@ -191,12 +320,52 @@ impl MemFs {
         Self {
             nodes: Mutex::new(m),
             fault: Mutex::new(None),
+            clock: AtomicU64::new(0),
+            exchange_ok: AtomicBool::new(true),
+            hook: Mutex::new(None),
         }
     }
 
     /// Set (or clear) the fault applied to subsequent `write_atomic` calls.
     pub fn inject(&self, f: Option<Fault>) {
         *self.fault.lock().unwrap() = f;
+    }
+
+    /// Whether `exchange` works (default true); false makes it return `Unsupported`.
+    pub fn set_exchange_supported(&self, yes: bool) {
+        self.exchange_ok.store(yes, Ordering::SeqCst);
+    }
+
+    /// Installs (or clears) a hook called at the [`Hook`] points with no internal
+    /// lock held, so it may write files (simulating an external agent).
+    pub fn set_hook(&self, h: Option<HookFn>) {
+        *self.hook.lock().unwrap() = h;
+    }
+
+    /// Plain overwrite for tests: like `write_atomic` without faults or hooks.
+    ///
+    /// # Panics
+    /// If the parent directory does not exist.
+    pub fn write(&self, p: &Path, data: &[u8]) {
+        let mut nodes = self.nodes.lock().unwrap();
+        Self::check_parent(&nodes, p).unwrap();
+        let t = self.tick();
+        nodes.insert(p.to_path_buf(), Node::File(data.to_vec(), t));
+    }
+
+    fn tick(&self) -> u64 {
+        self.clock.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn call_hook(&self, h: Hook) {
+        let taken = self.hook.lock().unwrap().take();
+        if let Some(mut f) = taken {
+            f(h, self);
+            let mut slot = self.hook.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(f);
+            }
+        }
     }
 
     /// Snapshot of all files and their contents.
@@ -206,7 +375,7 @@ impl MemFs {
             .unwrap()
             .iter()
             .filter_map(|(k, v)| match v {
-                Node::File(d) => Some((k.clone(), d.clone())),
+                Node::File(d, _) => Some((k.clone(), d.clone())),
                 Node::Dir => None,
             })
             .collect()
@@ -229,7 +398,7 @@ impl MemFs {
 impl Fs for MemFs {
     fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
         match self.nodes.lock().unwrap().get(p) {
-            Some(Node::File(d)) => Ok(d.clone()),
+            Some(Node::File(d, _)) => Ok(d.clone()),
             Some(Node::Dir) => Err(io::Error::other("is a directory")),
             None => Err(not_found(p)),
         }
@@ -245,7 +414,8 @@ impl Fs for MemFs {
         if matches!(nodes.get(p), Some(Node::Dir)) {
             return Err(io::Error::other("is a directory"));
         }
-        nodes.insert(p.to_path_buf(), Node::File(data.to_vec()));
+        let t = self.tick();
+        nodes.insert(p.to_path_buf(), Node::File(data.to_vec(), t));
         Ok(())
     }
 
@@ -255,7 +425,8 @@ impl Fs for MemFs {
         if nodes.contains_key(p) {
             return Ok(false);
         }
-        nodes.insert(p.to_path_buf(), Node::File(data.to_vec()));
+        let t = self.tick();
+        nodes.insert(p.to_path_buf(), Node::File(data.to_vec(), t));
         Ok(true)
     }
 
@@ -266,7 +437,7 @@ impl Fs for MemFs {
                 continue;
             }
             match nodes.get(a) {
-                Some(Node::File(_)) => return Err(io::Error::other("not a directory")),
+                Some(Node::File(..)) => return Err(io::Error::other("not a directory")),
                 Some(Node::Dir) => {}
                 None => {
                     nodes.insert(a.to_path_buf(), Node::Dir);
@@ -301,6 +472,86 @@ impl Fs for MemFs {
 
     fn guard(&self, root: &Path, p: &VaultPath) -> Result<PathBuf, PathError> {
         Ok(p.to_path(root))
+    }
+
+    fn write_temp(&self, target: &Path, data: &[u8]) -> io::Result<PathBuf> {
+        let fault = *self.fault.lock().unwrap();
+        let mut nodes = self.nodes.lock().unwrap();
+        Self::check_parent(&nodes, target)?;
+        if fault == Some(Fault::FailWrite) {
+            return Err(io::Error::other("injected fault"));
+        }
+        let t = self.tick();
+        let dir = target.parent().unwrap_or(Path::new("/"));
+        let tmp = dir.join(format!("{TMP_PREFIX}{t}"));
+        nodes.insert(tmp.clone(), Node::File(data.to_vec(), t));
+        Ok(tmp)
+    }
+
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
+        self.call_hook(Hook::BeforeExchange);
+        if !self.exchange_ok.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "exchange unsupported",
+            ));
+        }
+        if *self.fault.lock().unwrap() == Some(Fault::FailBeforeRename) {
+            return Err(io::Error::other("injected fault"));
+        }
+        {
+            let mut nodes = self.nodes.lock().unwrap();
+            let na = nodes.get(a).cloned().ok_or_else(|| not_found(a))?;
+            let nb = nodes.get(b).cloned().ok_or_else(|| not_found(b))?;
+            nodes.insert(a.to_path_buf(), nb);
+            nodes.insert(b.to_path_buf(), na);
+        }
+        self.call_hook(Hook::AfterExchange);
+        Ok(())
+    }
+
+    fn rename(&self, from: &Path, to: &Path, no_replace: bool) -> io::Result<()> {
+        self.call_hook(Hook::BeforeRename);
+        if *self.fault.lock().unwrap() == Some(Fault::FailBeforeRename) {
+            return Err(io::Error::other("injected fault"));
+        }
+        let mut nodes = self.nodes.lock().unwrap();
+        Self::check_parent(&nodes, to)?;
+        if no_replace && nodes.contains_key(to) {
+            return Err(io::Error::new(
+                ErrorKind::AlreadyExists,
+                format!("{}: exists", to.display()),
+            ));
+        }
+        if matches!(nodes.get(to), Some(Node::Dir)) {
+            return Err(io::Error::other("is a directory"));
+        }
+        let n = nodes.remove(from).ok_or_else(|| not_found(from))?;
+        nodes.insert(to.to_path_buf(), n);
+        Ok(())
+    }
+
+    fn remove(&self, p: &Path) -> io::Result<()> {
+        let mut nodes = self.nodes.lock().unwrap();
+        match nodes.get(p) {
+            Some(Node::File(..)) => {
+                nodes.remove(p);
+                Ok(())
+            }
+            Some(Node::Dir) => Err(io::Error::other("is a directory")),
+            None => Err(not_found(p)),
+        }
+    }
+
+    fn stat(&self, p: &Path) -> io::Result<Stat> {
+        match self.nodes.lock().unwrap().get(p) {
+            Some(Node::File(d, t)) => Ok(Stat {
+                len: d.len() as u64,
+                mtime_ns: i128::from(*t),
+            }),
+            Some(Node::Dir) => Err(io::Error::other("is a directory")),
+            None => Err(not_found(p)),
+        }
     }
 }
 
@@ -386,6 +637,168 @@ mod tests {
             .unwrap();
         assert_eq!(remove_stray_temps(d.path()).unwrap(), 1);
         assert!(!old.exists() && fresh.exists() && normal.exists());
+    }
+
+    #[test]
+    fn displaced_files_survive_stray_cleanup() {
+        let d = TempDir::new().unwrap();
+        let disp = d
+            .path()
+            .join(format!("{DISPLACED_PREFIX}a.md-0123456789ab"));
+        std::fs::write(&disp, b"external").unwrap();
+        let f = File::options().write(true).open(&disp).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        assert_eq!(remove_stray_temps(d.path()).unwrap(), 0);
+        assert!(disp.exists());
+    }
+
+    fn exchange_contents(fs: &dyn Fs, a: &Path, b: &Path) {
+        fs.exchange(a, b).unwrap();
+        assert_eq!(fs.read(a).unwrap(), b"B");
+        assert_eq!(fs.read(b).unwrap(), b"A");
+    }
+
+    #[test]
+    fn exchange_swaps_contents() {
+        let d = TempDir::new().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        std::fs::write(&a, b"A").unwrap();
+        std::fs::write(&b, b"B").unwrap();
+        match RealFs.exchange(&a, &b) {
+            Ok(()) => {
+                assert_eq!(RealFs.read(&a).unwrap(), b"B");
+                assert_eq!(RealFs.read(&b).unwrap(), b"A");
+            }
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Unsupported),
+        }
+        let m = MemFs::new();
+        m.write(Path::new("/a"), b"A");
+        m.write(Path::new("/b"), b"B");
+        exchange_contents(&m, Path::new("/a"), Path::new("/b"));
+    }
+
+    #[test]
+    fn exchange_missing_is_not_found() {
+        let d = TempDir::new().unwrap();
+        let a = d.path().join("a");
+        std::fs::write(&a, b"A").unwrap();
+        let e = RealFs.exchange(&a, &d.path().join("nope")).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::NotFound);
+        let m = MemFs::new();
+        m.write(Path::new("/a"), b"A");
+        let e = m.exchange(Path::new("/a"), Path::new("/nope")).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::NotFound);
+        m.set_exchange_supported(false);
+        m.write(Path::new("/b"), b"B");
+        let e = m.exchange(Path::new("/a"), Path::new("/b")).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
+    fn no_replace_fails(fs: &dyn Fs, a: &Path, b: &Path) {
+        let e = fs.rename(a, b, true).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs.read(a).unwrap(), b"A");
+        assert_eq!(fs.read(b).unwrap(), b"B");
+    }
+
+    #[test]
+    fn rename_no_replace() {
+        let d = TempDir::new().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        std::fs::write(&a, b"A").unwrap();
+        std::fs::write(&b, b"B").unwrap();
+        no_replace_fails(&RealFs, &a, &b);
+        let c = d.path().join("c");
+        RealFs.rename(&a, &c, true).unwrap();
+        assert!(!a.exists());
+        assert_eq!(RealFs.read(&c).unwrap(), b"A");
+        RealFs.rename(&c, &b, false).unwrap();
+        assert_eq!(RealFs.read(&b).unwrap(), b"A");
+        let m = MemFs::new();
+        m.write(Path::new("/a"), b"A");
+        m.write(Path::new("/b"), b"B");
+        no_replace_fails(&m, Path::new("/a"), Path::new("/b"));
+    }
+
+    #[test]
+    fn write_temp_then_rename_equals_write_atomic() {
+        let d = TempDir::new().unwrap();
+        let (p, q) = (d.path().join("p"), d.path().join("q"));
+        std::fs::write(&p, b"old").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&q, b"old").unwrap();
+        std::fs::set_permissions(&q, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let t = RealFs.write_temp(&p, b"new").unwrap();
+        assert_eq!(t.parent(), p.parent());
+        assert!(
+            t.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(TMP_PREFIX)
+        );
+        RealFs.rename(&t, &p, false).unwrap();
+        RealFs.write_atomic(&q, b"new").unwrap();
+        assert_eq!(RealFs.read(&p).unwrap(), RealFs.read(&q).unwrap());
+        assert_eq!(mode(&p), mode(&q));
+        assert_eq!(RealFs.list(d.path()).unwrap().len(), 2);
+
+        let m = MemFs::new();
+        m.write(Path::new("/p"), b"old");
+        let t = m.write_temp(Path::new("/p"), b"new").unwrap();
+        m.rename(&t, Path::new("/p"), false).unwrap();
+        assert_eq!(m.read(Path::new("/p")).unwrap(), b"new");
+        assert_eq!(m.files().len(), 1);
+    }
+
+    #[test]
+    fn memfs_hook_fires_and_can_write() {
+        let m = MemFs::new();
+        m.write(Path::new("/a"), b"A");
+        m.write(Path::new("/b"), b"B");
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        m.set_hook(Some(Box::new(move |h, fs| {
+            s2.lock().unwrap().push(h);
+            if h == Hook::BeforeExchange {
+                fs.write(Path::new("/a"), b"agent");
+            }
+        })));
+        m.exchange(Path::new("/a"), Path::new("/b")).unwrap();
+        assert_eq!(m.read(Path::new("/b")).unwrap(), b"agent");
+        assert_eq!(m.read(Path::new("/a")).unwrap(), b"B");
+        m.rename(Path::new("/a"), Path::new("/c"), false).unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Hook::BeforeExchange,
+                Hook::AfterExchange,
+                Hook::BeforeRename
+            ]
+        );
+    }
+
+    #[test]
+    fn stat_changes_on_write() {
+        let d = TempDir::new().unwrap();
+        let p = d.path().join("a");
+        std::fs::write(&p, b"x").unwrap();
+        let s1 = RealFs.stat(&p).unwrap();
+        assert_eq!(s1.len, 1);
+        std::fs::write(&p, b"xyz").unwrap();
+        let f = File::options().write(true).open(&p).unwrap();
+        f.set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        let s2 = RealFs.stat(&p).unwrap();
+        assert_eq!(s2.len, 3);
+        assert!(s2.mtime_ns > s1.mtime_ns);
+        let m = MemFs::new();
+        m.write(Path::new("/a"), b"x");
+        let m1 = m.stat(Path::new("/a")).unwrap();
+        m.write(Path::new("/a"), b"xy");
+        let m2 = m.stat(Path::new("/a")).unwrap();
+        assert_eq!((m1.len, m2.len), (1, 2));
+        assert!(m2.mtime_ns > m1.mtime_ns);
     }
 
     #[test]
