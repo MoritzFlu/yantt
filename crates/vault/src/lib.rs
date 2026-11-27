@@ -5,6 +5,7 @@ pub mod doc;
 pub mod error;
 pub mod firstrun;
 pub mod fs;
+pub mod settle;
 pub mod vault;
 
 pub use doc::DiskState;

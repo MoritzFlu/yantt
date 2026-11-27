@@ -153,6 +153,7 @@ impl<F: Fs> Vault<F> {
                 meta,
                 state: DiskState::Present { disk: hash },
                 last_version: 0,
+                generation: 0,
             },
         );
         Ok(Opened {
@@ -234,6 +235,7 @@ impl<F: Fs> Vault<F> {
                 if let Some(d) = self.docs.get_mut(&id) {
                     d.state = DiskState::Present { disk: ours };
                     d.last_version = req.version;
+                    d.generation += 1;
                     d.meta.final_newline = detect(&bytes).final_newline;
                 }
                 Ok(SaveOutcome::Saved {
@@ -242,7 +244,14 @@ impl<F: Fs> Vault<F> {
                     displaced,
                 })
             }
-            Swap::Conflict(disk, disk_text) => Ok(SaveOutcome::Conflict { disk, disk_text }),
+            Swap::Conflict(disk, disk_text) => {
+                // The swap-and-undo briefly showed our bytes on disk: invalidate
+                // anything a watcher computed meanwhile.
+                if let Some(d) = self.docs.get_mut(&id) {
+                    d.generation += 1;
+                }
+                Ok(SaveOutcome::Conflict { disk, disk_text })
+            }
             Swap::Missing => Ok(SaveOutcome::Missing),
         }
     }
@@ -367,11 +376,41 @@ impl<F: Fs> Vault<F> {
         let Some(d) = self.docs.get_mut(&id) else {
             return;
         };
+        d.generation += 1;
         d.state = match (now, d.state) {
             (Some(h), _) => DiskState::Present { disk: h },
             (None, DiskState::Present { disk }) => DiskState::Missing { last: disk },
             (None, missing @ DiskState::Missing { .. }) => missing,
         };
+    }
+
+    /// Generation counter of `id`: changes on every save, observe and retarget, so
+    /// a caller can check that nothing happened to the document while it worked
+    /// without holding a lock.
+    pub fn generation(&self, id: DocId) -> Option<u64> {
+        self.docs.get(&id).map(|d| d.generation)
+    }
+
+    /// Current path of `id`.
+    pub fn path(&self, id: DocId) -> Option<&VaultPath> {
+        self.docs.get(&id).map(|d| &d.path)
+    }
+
+    /// All open documents at `p` (several tabs may show the same note).
+    pub fn docs_at(&self, p: &VaultPath) -> Vec<DocId> {
+        self.docs
+            .iter()
+            .filter(|(_, d)| d.path == *p)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Points `id` at a new path after the note was renamed or moved.
+    pub fn retarget(&mut self, id: DocId, new: VaultPath) {
+        if let Some(d) = self.docs.get_mut(&id) {
+            d.path = new;
+            d.generation += 1;
+        }
     }
 
     /// Metadata of an open document.
@@ -788,5 +827,49 @@ mod tests {
         assert_eq!(std::fs::read(root.join("a.md")).unwrap(), b"agent\n");
         let n = std::fs::read_dir(&root).unwrap().count();
         assert_eq!(n, 2, "a.md + displaced only");
+    }
+
+    #[test]
+    fn generation_bumps_on_save_observe_retarget() {
+        let (mut v, o) = mem_vault(b"x");
+        let g0 = v.generation(o.id).unwrap();
+        sv(&mut v, o.id, 1, "y").unwrap();
+        let g1 = v.generation(o.id).unwrap();
+        assert!(g1 > g0);
+        v.observe(o.id, Some(ContentHash::of(b"z")));
+        let g2 = v.generation(o.id).unwrap();
+        assert!(g2 > g1);
+        v.retarget(o.id, VaultPath::from_rel("b.md").unwrap());
+        assert!(v.generation(o.id).unwrap() > g2);
+        assert_eq!(v.generation(DocId(u32::MAX)), None);
+    }
+
+    #[test]
+    fn generation_bumps_on_conflict() {
+        let (mut v, o) = mem_vault(b"x");
+        v.fs().write(Path::new(A), b"ext");
+        let g0 = v.generation(o.id).unwrap();
+        let r = v.save(o.id, rq(1, o.hash, "mine", false)).unwrap();
+        assert!(matches!(r, SaveOutcome::Conflict { .. }));
+        assert!(v.generation(o.id).unwrap() > g0);
+    }
+
+    #[test]
+    fn retarget_and_lookup() {
+        let (mut v, o) = mem_vault(b"x");
+        let p = VaultPath::from_rel("a.md").unwrap();
+        let o2 = v.open(&p).unwrap();
+        let mut at = v.docs_at(&p);
+        at.sort();
+        assert_eq!(at.len(), 2);
+        assert_eq!(v.path(o.id), Some(&p));
+        let q = VaultPath::from_rel("sub/b.md").unwrap();
+        v.retarget(o.id, q.clone());
+        assert_eq!(v.path(o.id), Some(&q));
+        assert_eq!(v.docs_at(&q), vec![o.id]);
+        assert_eq!(v.docs_at(&p), vec![o2.id]);
+        v.close(o2.id);
+        assert!(v.docs_at(&p).is_empty());
+        assert_eq!(v.path(o2.id), None);
     }
 }

@@ -27,4 +27,7 @@ pub(crate) struct Doc {
     pub(crate) meta: DocMeta,
     pub(crate) state: DiskState,
     pub(crate) last_version: u64,
+    /// Bumped by every save, observe and retarget; lets slow work detect that the
+    /// document changed under it.
+    pub(crate) generation: u64,
 }
