@@ -119,6 +119,10 @@ pub enum Cmd {
         selection: Option<String>,
         cursor_line: Option<u32>,
     },
+    /// Compare every open document's file with what the core last saw and report
+    /// differences as `docChanged` / `docMissing` events (call on window focus: a
+    /// writer that swaps the file atomically can escape the file watcher). Replies `ok`.
+    CheckOpenDocs,
 }
 
 /// What [`Cmd::Complete`] completes.

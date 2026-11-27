@@ -1,5 +1,8 @@
 // Hand-written barrel for the ts-rs generated bindings in this directory.
+export type { BacklinkItem } from "./BacklinkItem";
+export type { Candidate } from "./Candidate";
 export type { Cmd } from "./Cmd";
+export type { CompleteKind } from "./CompleteKind";
 export type { ConfigFileKind } from "./ConfigFileKind";
 export type { ConfigPayload } from "./ConfigPayload";
 export type { ContentHash } from "./ContentHash";
@@ -9,9 +12,12 @@ export type { DocId } from "./DocId";
 export type { DocMeta } from "./DocMeta";
 export type { EditorSettings } from "./EditorSettings";
 export type { Eol } from "./Eol";
+export type { FacetCount } from "./FacetCount";
 export type { KeyBind } from "./KeyBind";
+export type { NoteSummary } from "./NoteSummary";
 export type { OutputMode } from "./OutputMode";
 export type { Reply } from "./Reply";
+export type { SearchHit } from "./SearchHit";
 export type { ThemePayload } from "./ThemePayload";
 export type { ThemeSummary } from "./ThemeSummary";
 export type { UiError } from "./UiError";

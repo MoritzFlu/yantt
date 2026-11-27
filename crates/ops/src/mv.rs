@@ -1,4 +1,9 @@
 //! `move`: rename a note, then rewrite the links that point to it.
+//!
+//! The check of the target (exists, expected hash) and the rename are not atomic: a
+//! writer that creates the target in between loses to `rename` with no-replace
+//! semantics (reported as a conflict), but a change of the source after the hash
+//! check is moved along unseen. Accepted: the caller's `expect` guards the common case.
 
 use crate::doc::Loaded;
 use crate::error::OpsError;
@@ -85,9 +90,10 @@ pub(crate) fn move_note<F: Fs>(
             let src_new = if id == moved_id { to } else { &entry.path };
             let res = (|| -> Result<Option<ContentHash>, String> {
                 let bytes = ctx.read_bytes(src_new).map_err(|e| e.to_string())?;
-                if ContentHash::of(&bytes) != entry.hash {
-                    return Err("changed since it was indexed".into());
-                }
+                // The new text derives from these bytes, so they are what the write
+                // must still find on disk. A note that changed since it was indexed is
+                // still fixed up; only a concurrent change before our write skips it.
+                let read_hash = ContentHash::of(&bytes);
                 let n = OpsCtx::<F>::parse_bytes(&entry.path, &bytes).map_err(|e| e.to_string())?;
                 let hits: Vec<bool> = snap.resolved[id as usize]
                     .iter()
@@ -96,7 +102,7 @@ pub(crate) fn move_note<F: Fs>(
                 let Some(new_text) = fix_links(&n, &hits, src_new, from, to)? else {
                     return Ok(None);
                 };
-                match w.write(ctx, src_new, Some(entry.hash), &n.bytes_for(&new_text)) {
+                match w.write(ctx, src_new, Some(read_hash), &n.bytes_for(&new_text)) {
                     Ok(h) => Ok(Some(h)),
                     Err(OpsError::Stale { .. }) => Err("changed on disk".into()),
                     Err(e) => Err(e.to_string()),

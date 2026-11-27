@@ -497,7 +497,7 @@ fn move_same_stem_only_fixes_path_links_and_refuses_conflicts() {
 }
 
 #[test]
-fn move_skips_notes_changed_since_indexed() {
+fn move_fixes_notes_changed_since_indexed() {
     let e = env(&[
         ("n.md", b"# N\n"),
         ("a.md", b"[[n]]\n"),
@@ -516,12 +516,40 @@ fn move_skips_notes_changed_since_indexed() {
     else {
         panic!()
     };
-    assert_eq!(updated, [vp("b.md")]);
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0].path, vp("a.md"));
-    // The edited note is untouched.
-    assert_eq!(e.read("a.md"), b"[[n]] edited\n");
+    // The note replaced after indexing is fixed up from the bytes now on disk.
+    assert_eq!(updated, [vp("a.md"), vp("b.md")]);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(e.read("a.md"), b"[[m]] edited\n");
     assert_eq!(e.read("b.md"), b"[[m]]\n");
+}
+
+#[test]
+fn replace_then_immediate_move_still_fixes_the_replaced_note() {
+    let e = env(&[("n.md", b"# N\n"), ("x.md", b"[[n]]\n")]);
+    // The op does not touch the index: it still holds the old hash of x.md.
+    let (h, _) = written(e.run(Request::Replace {
+        path: vp("x.md"),
+        expect: e.hash("x.md"),
+        from_line: None,
+        to_line: None,
+        text: "[[n]] and more words\n".into(),
+    }));
+    assert_eq!(e.hash("x.md"), h);
+    let Response::Move {
+        updated, skipped, ..
+    } = e
+        .run(Request::Move {
+            from: vp("n.md"),
+            to: vp("m.md"),
+            expect: None,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(updated, [vp("x.md")]);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(e.read("x.md"), b"[[m]] and more words\n");
 }
 
 #[test]

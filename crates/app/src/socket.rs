@@ -10,10 +10,21 @@
 //! CLI run holds the same lock; if it does, the server retries every 500 ms for up
 //! to 10 s and then gives up (the app runs without a socket). A socket file left by
 //! a crashed run is removed under the lock before binding.
+//!
+//! Order at vault switch (see also `indexer`): the lock is taken first, then
+//! [`spawn`]'s `after_lock` callback starts the index build (also when the socket
+//! cannot start; not when it is stopped meanwhile).
+//!
+//! Connections run on detached threads and are never joined: stopping the server
+//! sets a shared flag and closes the listener; a connection notices the flag within
+//! its 1 s read timeout and a blocked write fails after 5 s (`WRITE_TIMEOUT`), so a
+//! client that never reads cannot hold up shutdown. A connection that sends no
+//! complete line for 5 s before the hello, or 60 s after it, is closed.
 
 use crate::context::{CONTEXT_TIMEOUT, ContextInfo};
-use crate::indexer::IndexHost;
+use crate::indexer::{IndexHost, to_index_events};
 use crate::state::AppState;
+use crate::watch::WatchEvent;
 use serde_json::{Value, json};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -26,15 +37,22 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use yantt_ops::wire::{Hello, ReplyEnvelope, lock_path, negotiate, socket_dir, socket_path};
 use yantt_ops::{OpsError, Request, Response};
+use yantt_vault::settle::{RealSleeper, Sleeper};
 
 /// Longest accepted request line.
-const MAX_LINE: usize = 32 << 20;
+const MAX_LINE: usize = 4 << 20;
 /// Longest accepted hello line.
 const MAX_HELLO: usize = 4096;
 /// Connections served at the same time.
 const MAX_CONNS: usize = 32;
 /// How long the first build of the index may delay a request.
 const INDEX_WAIT: Duration = Duration::from_secs(60);
+/// A reply that cannot be written within this time closes the connection.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Time a client may take to send its hello.
+const HELLO_IDLE: Duration = Duration::from_secs(5);
+/// Time an idle connection stays open after the hello.
+const REQUEST_IDLE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(20);
 
 /// What the server asks of the application.
@@ -53,6 +71,41 @@ pub struct AppBackend {
     pub app: Weak<AppState>,
 }
 
+impl AppBackend {
+    /// D26: after an operation that wrote, the watcher's handler hears about every
+    /// written path directly (the debounced filesystem events may miss an exchange
+    /// write, or the displaced-file hint may not come when that file is kept), and
+    /// the index applies the same hints before the reply, so the next query sees the
+    /// new content and an open document is told it changed.
+    fn after_write(&self, index: &yantt_index::Index, resp: &Response) {
+        let root = self.host.root();
+        let abs = |p: &yantt_core_types::VaultPath| p.to_path(root);
+        let mut events = Vec::new();
+        match resp {
+            Response::Written { path, changed, .. } if *changed => {
+                events.push(WatchEvent::Changed(abs(path)));
+            }
+            Response::Capture { path, .. } => events.push(WatchEvent::Changed(abs(path))),
+            Response::Move { moved, updated, .. } => {
+                events.push(WatchEvent::Renamed {
+                    from: abs(&moved.from),
+                    to: abs(&moved.to),
+                });
+                events.extend(updated.iter().map(|p| WatchEvent::Changed(abs(p))));
+            }
+            _ => {}
+        }
+        if events.is_empty() {
+            return;
+        }
+        index.apply(to_index_events(root, &events));
+        if let Some(app) = self.app.upgrade() {
+            let sleeper: Arc<dyn Sleeper> = Arc::new(RealSleeper);
+            crate::watch::handle(&app, &sleeper, &events);
+        }
+    }
+}
+
 impl Backend for AppBackend {
     fn run(&self, req: Request) -> Result<Response, OpsError> {
         let index = self
@@ -61,7 +114,9 @@ impl Backend for AppBackend {
             .ok_or_else(|| OpsError::Io {
                 msg: "indexing: the index is not ready yet, try again".into(),
             })?;
-        self.host.run_op(&index, req)
+        let resp = self.host.run_op(&index, req)?;
+        self.after_write(&index, &resp);
+        Ok(resp)
     }
 
     fn context(&self) -> Result<ContextInfo, OpsError> {
@@ -272,11 +327,14 @@ fn prepare(cfg: &Config, stop: &AtomicBool) -> Result<(UnixListener, File, PathB
 
 /// Starts the server on its own thread. Taking the lock may wait (up to
 /// `cfg.max_wait`) for a direct-mode CLI run; if the server cannot start,
-/// `on_fail` is called once from that thread (not for a stop).
+/// `on_fail` is called once from that thread (not for a stop). `after_lock` is called
+/// once from that thread when the lock is held (or the start failed), before the
+/// first connection is accepted; it is not called if the server is stopped first.
 pub fn spawn(
     cfg: Config,
     backend: Arc<dyn Backend>,
     on_fail: Box<dyn FnOnce(StartError) + Send>,
+    after_lock: Box<dyn FnOnce() + Send>,
 ) -> SocketServer {
     let stop = Arc::new(AtomicBool::new(false));
     let path = socket_path(&cfg.runtime_dir, &cfg.root);
@@ -287,8 +345,13 @@ pub fn spawn(
             let (listener, lock, sock) = match prepare(&cfg, &st) {
                 Ok(p) => p,
                 Err(StartError::Cancelled) => return,
-                Err(e) => return on_fail(e),
+                Err(e) => {
+                    on_fail(e);
+                    after_lock();
+                    return;
+                }
             };
+            after_lock();
             accept_loop(&listener, &cfg, &backend, &st);
             drop(listener);
             let _ = std::fs::remove_file(&sock);
@@ -305,7 +368,6 @@ fn accept_loop(
     stop: &Arc<AtomicBool>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
-    let mut conns: Vec<JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -319,12 +381,11 @@ fn accept_loop(
                     Arc::clone(stop),
                     Arc::clone(&active),
                 );
-                let h = std::thread::spawn(move || {
+                // Detached: never joined, see the module docs.
+                drop(std::thread::spawn(move || {
                     serve(stream, &cfg, backend.as_ref(), &stop);
                     active.fetch_sub(1, Ordering::Relaxed);
-                });
-                conns.retain(|h| !h.is_finished());
-                conns.push(h);
+                }));
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -333,9 +394,6 @@ fn accept_loop(
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
-    }
-    for h in conns {
-        let _ = h.join();
     }
 }
 
@@ -402,6 +460,7 @@ fn serve(stream: UnixStream, cfg: &Config, backend: &dyn Backend, stop: &AtomicB
         || stream
             .set_read_timeout(Some(Duration::from_secs(1)))
             .is_err()
+        || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
     {
         return;
     }
@@ -409,8 +468,7 @@ fn serve(stream: UnixStream, cfg: &Config, backend: &dyn Backend, stop: &AtomicB
         return;
     };
     let mut reader = BufReader::new(stream);
-    let Ok(Some(line)) = read_line(&mut reader, MAX_HELLO, stop, Some(Duration::from_secs(10)))
-    else {
+    let Ok(Some(line)) = read_line(&mut reader, MAX_HELLO, stop, Some(HELLO_IDLE)) else {
         return;
     };
     let Ok(theirs) = serde_json::from_str::<Hello>(&line) else {
@@ -428,7 +486,7 @@ fn serve(stream: UnixStream, cfg: &Config, backend: &dyn Backend, stop: &AtomicB
     let Some(v) = negotiate(&mine, &theirs) else {
         return;
     };
-    while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE, stop, None) {
+    while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE, stop, Some(REQUEST_IDLE)) {
         if send(&mut writer, &respond(&line, v, backend)).is_err() {
             return;
         }
@@ -441,14 +499,14 @@ fn respond(line: &str, v: u32, backend: &dyn Backend) -> Value {
         serde_json::to_value(ReplyEnvelope::new(v, id, Err(OpsError::Invalid { msg })))
             .unwrap_or(Value::Null)
     };
-    let Ok(raw) = serde_json::from_str::<Value>(line) else {
+    let Ok(mut raw) = serde_json::from_str::<Value>(line) else {
         return invalid(0, "malformed request line".into());
     };
     let id = raw.get("id").and_then(Value::as_u64).unwrap_or(0);
     if raw.get("v").and_then(Value::as_u64) != Some(u64::from(v)) {
         return invalid(id, format!("expected protocol version {v}"));
     }
-    let Some(req) = raw.get("req") else {
+    let Some(req) = raw.get_mut("req").map(Value::take) else {
         return invalid(id, "missing req".into());
     };
     if req.get("op").and_then(Value::as_str) == Some("context") {
@@ -457,7 +515,7 @@ fn respond(line: &str, v: u32, backend: &dyn Backend) -> Value {
             Err(e) => json!({ "v": v, "id": id, "err": e }),
         };
     }
-    match serde_json::from_value::<Request>(req.clone()) {
+    match serde_json::from_value::<Request>(req) {
         Ok(r) => {
             serde_json::to_value(ReplyEnvelope::new(v, id, backend.run(r))).unwrap_or(Value::Null)
         }
@@ -480,6 +538,12 @@ mod tests {
                 Request::Search { query, .. } if query == "boom" => {
                     Err(OpsError::Stale { current: None })
                 }
+                Request::Search { query, .. } if query == "big" => Ok(Response::Get {
+                    hash: yantt_core_types::ContentHash::of(b""),
+                    text: "x".repeat(1 << 20),
+                    from_line: 1,
+                    to_line: 1,
+                }),
                 _ => Ok(Response::Search {
                     hits: vec![],
                     total: 7,
@@ -533,6 +597,7 @@ mod tests {
             c,
             Arc::new(Fake(Mutex::default())),
             Box::new(move |e| f.lock().unwrap().push(e)),
+            Box::new(|| {}),
         );
         (s, fails)
     }
@@ -625,6 +690,43 @@ mod tests {
         let ctx = ask(json!({"op":"context"}), v, 9);
         assert_eq!(ctx["ok"]["path"], "a.md");
         assert_eq!(ctx["ok"]["cursor_line"], 2);
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_a_client_that_never_reads() {
+        let f = fx();
+        let (mut s, _) = start(cfg(&f));
+        let (mut r, mut w) = connect(&f.sock);
+        send(&mut w, &serde_json::to_value(Hello::current("c")).unwrap()).unwrap();
+        let hello: Hello = serde_json::from_str(&line(&mut r)).unwrap();
+        let v = negotiate(&hello, &Hello::current("c")).unwrap();
+        // Replies of 1 MiB each: the server blocks writing them, we never read.
+        for id in 0..4 {
+            send(
+                &mut w,
+                &json!({"v": v, "id": id, "req": {"op":"search","query":"big"}}),
+            )
+            .unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        s.stop();
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(!f.sock.exists());
+        drop((r, w));
+    }
+
+    #[test]
+    fn idle_connection_before_the_hello_is_closed() {
+        // (the production limit is 5 s: only check that the limit is applied by
+        // `read_line` with a short one)
+        let (a, b) = UnixStream::pair().unwrap();
+        a.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let mut r = BufReader::new(a);
+        let stop = AtomicBool::new(false);
+        let e = read_line(&mut r, 10, &stop, Some(Duration::from_millis(100))).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        drop(b);
     }
 
     #[test]

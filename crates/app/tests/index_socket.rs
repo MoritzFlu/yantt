@@ -377,6 +377,124 @@ fn cli_over_the_socket_search_and_cas_replace_reach_open_documents() {
 }
 
 #[test]
+fn socket_write_with_a_kept_displaced_file_still_reaches_the_open_doc_and_index() {
+    let f = fx(&[("a.md", "# A\n\nwidgets here\n")], false);
+    wait("socket", || f.sock().exists());
+    f.ready();
+    // No watcher: only the direct call of the handler (D26) can report the write.
+    drop(f.app.watcher.lock().unwrap().take());
+    // The displaced file gets other bytes before it is settled, so it is kept and
+    // its removal (the fallback hint) never happens.
+    f.app
+        .index_host()
+        .unwrap()
+        .set_settle_hook(Some(Arc::new(|d: &Path| {
+            std::fs::write(d, "someone wrote into the old file\n").unwrap();
+        })));
+    let Reply::Opened { id, .. } = dispatch(
+        &f.app,
+        Cmd::Open {
+            path: VaultPath::from_rel("a.md").unwrap(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let o = yantt(&f, &["--json", "get", "a.md"], None);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let hash = v["hash"].as_str().unwrap().to_owned();
+    f.log.lock().unwrap().clear();
+    let o = yantt(
+        &f,
+        &["replace", "a.md", "--expect", &hash],
+        Some("# A\n\nreplaced text\n"),
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let kept = std::fs::read_dir(&f.root)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".yantt-displaced-")
+        })
+        .count();
+    assert_eq!(kept, 1, "the displaced file was kept");
+    // Synchronously, before the reply: no waiting.
+    assert!(
+        f.log.lock().unwrap().iter().any(|e| {
+            matches!(e, CoreEvent::DocChanged { id: i, text: Some(t), .. }
+                if *i == id && t.contains("replaced text"))
+        }),
+        "{:?}",
+        f.log.lock().unwrap()
+    );
+    assert_eq!(paths(&f.app, "replaced"), ["a.md"]);
+    assert!(paths(&f.app, "widgets").is_empty());
+}
+
+#[test]
+fn check_open_docs_finds_an_exchange_write_the_watcher_missed() {
+    let f = fx(&[("a.md", "# A\n\none\n")], false);
+    f.ready();
+    drop(f.app.watcher.lock().unwrap().take());
+    let Reply::Opened { id, .. } = dispatch(
+        &f.app,
+        Cmd::Open {
+            path: VaultPath::from_rel("a.md").unwrap(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    f.log.lock().unwrap().clear();
+    // Nothing changed: no event.
+    assert!(matches!(
+        dispatch(&f.app, Cmd::CheckOpenDocs),
+        Ok(Reply::Ok)
+    ));
+    assert!(
+        !f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::DocChanged { .. }))
+    );
+    // An external writer swaps a new file in with RENAME_EXCHANGE.
+    let tmp = f.root.join("tmp-writer");
+    std::fs::write(&tmp, "# A\n\ntwo\n").unwrap();
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &tmp,
+        rustix::fs::CWD,
+        f.root.join("a.md"),
+        rustix::fs::RenameFlags::EXCHANGE,
+    )
+    .unwrap();
+    std::fs::remove_file(&tmp).unwrap();
+    dispatch(&f.app, Cmd::CheckOpenDocs).unwrap();
+    assert!(
+        f.log.lock().unwrap().iter().any(|e| {
+            matches!(e, CoreEvent::DocChanged { id: i, text: Some(t), .. }
+                if *i == id && t.contains("two"))
+        }),
+        "{:?}",
+        f.log.lock().unwrap()
+    );
+    // Reported once: the core has observed it now.
+    f.log.lock().unwrap().clear();
+    dispatch(&f.app, Cmd::CheckOpenDocs).unwrap();
+    assert!(
+        !f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::DocChanged { .. }))
+    );
+}
+
+#[test]
 fn context_round_trip_over_the_socket() {
     let f = fx(&[("a.md", "# A\n")], true);
     wait("socket", || f.sock().exists());

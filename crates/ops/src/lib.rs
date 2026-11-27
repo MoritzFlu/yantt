@@ -21,7 +21,7 @@ pub use error::OpsError;
 pub use meta::MetaValue;
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use yantt_core_types::{ContentHash, VaultPath};
 use yantt_index::Index;
 use yantt_vault::fs::Fs;
@@ -38,6 +38,7 @@ pub struct OpsCtx<'a, F: Fs> {
     /// The index of the same folder.
     pub index: &'a Index,
     now: fn() -> Civil,
+    settle_hook: Option<&'a (dyn Fn(&Path) + Sync)>,
 }
 
 impl<'a, F: Fs> OpsCtx<'a, F> {
@@ -47,7 +48,15 @@ impl<'a, F: Fs> OpsCtx<'a, F> {
             vault,
             index,
             now: now_local,
+            settle_hook: None,
         }
+    }
+
+    /// Calls `hook` with each displaced file just before it is settled (tests use it
+    /// to make a displaced file differ so that it is kept).
+    pub fn with_settle_hook(mut self, hook: &'a (dyn Fn(&Path) + Sync)) -> Self {
+        self.settle_hook = Some(hook);
+        self
     }
 
     /// Replaces the clock used for `{{date}}` and friends (e.g. with a fixed time in tests).
@@ -379,6 +388,9 @@ impl Writes {
     pub(crate) fn settle<F: Fs>(self, ctx: &OpsCtx<'_, F>) {
         let fs = ctx.vault.fs();
         for (d, expect) in self.displaced {
+            if let Some(h) = ctx.settle_hook {
+                h(&d);
+            }
             if let Settled::Stable { hash, .. } = settle(fs, &d, &RealSleeper, false)
                 && Some(hash) == expect
             {

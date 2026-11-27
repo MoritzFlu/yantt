@@ -305,6 +305,57 @@ pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent])
     }
 }
 
+/// Hashes the file of every open document (outside the state lock) and feeds a
+/// `Changed` event through [`handle`] for each one that differs from what the core
+/// last wrote or observed, or whose presence changed. The normal handler then applies
+/// its echo rules and emits `DocChanged` / `DocMissing`. Catches writers whose
+/// atomic swap the debounced watcher does not report.
+pub fn check_open_docs(app: &AppState) {
+    let (root, docs) = {
+        let g = lock(&app.inner);
+        let Some(v) = g.vault.as_ref() else { return };
+        let docs: Vec<(VaultPath, ContentHash, bool)> = v
+            .open_paths()
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .flat_map(|p| {
+                v.docs_at(&p)
+                    .into_iter()
+                    .filter_map(|id| v.doc(id))
+                    .map(|d| {
+                        (
+                            p.clone(),
+                            d.disk(),
+                            matches!(d.state, DiskState::Missing { .. }),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        (v.root().to_path_buf(), docs)
+    };
+    let mut events = BTreeSet::new();
+    for (p, disk, missing) in docs {
+        let differs = match std::fs::read(p.to_path(&root)) {
+            Ok(bytes) => missing || ContentHash::of(&bytes) != disk,
+            Err(_) => !missing,
+        };
+        if differs {
+            events.insert(p);
+        }
+    }
+    if events.is_empty() {
+        return;
+    }
+    let events: Vec<WatchEvent> = events
+        .into_iter()
+        .map(|p| WatchEvent::Changed(p.to_path(&root)))
+        .collect();
+    let sleeper: Arc<dyn Sleeper> = Arc::new(RealSleeper);
+    handle(app, &sleeper, &events);
+}
+
 struct DocSnap {
     id: DocId,
     generation: u64,

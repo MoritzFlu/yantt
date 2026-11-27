@@ -105,6 +105,10 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             return Ok(Reply::Metrics { entries });
         }
         Cmd::ContextReply { .. } => return crate::index_cmds::handle(app, cmd),
+        Cmd::CheckOpenDocs => {
+            crate::watch::check_open_docs(app);
+            return Ok(Reply::Ok);
+        }
         _ if crate::index_cmds::is_index_cmd(&cmd) => {
             ensure_open(app);
             return crate::index_cmds::handle(app, cmd);
@@ -405,7 +409,8 @@ fn execute(
         | Cmd::Capture { .. }
         | Cmd::RenderTemplate { .. }
         | Cmd::Complete { .. }
-        | Cmd::ContextReply { .. } => unreachable!("handled above"),
+        | Cmd::ContextReply { .. }
+        | Cmd::CheckOpenDocs => unreachable!("handled above"),
     }
 }
 

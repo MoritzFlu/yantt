@@ -1,7 +1,16 @@
 //! The index of the open vault.
 //!
 //! [`IndexHost`] builds the index on a background thread when a vault is opened
-//! and then applies the batches the watcher tees to it ([`tee`]). Until the first
+//! and then applies the batches the watcher tees to it ([`tee`]).
+//!
+//! Start order on a vault switch ([`switch`]): the old socket and index are shut
+//! down, then the new socket thread takes the vault lock (`<hash>.lock`, waiting up
+//! to 10 s for a direct-mode CLI run), and only then does the index build start (also
+//! if the lock could not be had: the app then runs without a socket). So no
+//! direct-mode write can slip in between the scan and the lock. The watcher is
+//! restarted after `switch`; hints that arrive earlier are queued and applied after
+//! the build. Without `XDG_RUNTIME_DIR` there is no lock and the build starts at
+//! once. Until the first
 //! build is done [`IndexHost::index`] is `None`; the UI commands answer with empty
 //! results and `indexing: true` (reads) or a `busy` error (capture, templates).
 //! The socket server waits for the index instead.
@@ -26,29 +35,55 @@ const CHANGED_DEBOUNCE: Duration = Duration::from_millis(200);
 pub struct IndexHost {
     root: PathBuf,
     tx: Sender<Vec<IndexEvent>>,
+    rx: Mutex<Option<Receiver<Vec<IndexEvent>>>>,
+    app: Weak<AppState>,
     ready: Mutex<Option<Arc<Index>>>,
     ready_cv: Condvar,
     cancelled: AtomicBool,
+    settle_hook: Mutex<Option<SettleHook>>,
 }
 
+/// See [`yantt_ops::OpsCtx::with_settle_hook`].
+pub type SettleHook = Arc<dyn Fn(&Path) + Send + Sync>;
+
 impl IndexHost {
-    /// Starts the background build for `root` (canonical).
-    pub fn start(app: &AppState, root: PathBuf) -> Arc<Self> {
+    /// Creates the host for `root` (canonical); the build starts with [`Self::begin`].
+    /// Hints sent before that are queued.
+    pub fn new(app: &AppState, root: PathBuf) -> Arc<Self> {
         let (tx, rx) = channel();
-        let host = Arc::new(Self {
+        Arc::new(Self {
             root,
             tx,
+            rx: Mutex::new(Some(rx)),
+            app: app.self_ref.clone(),
             ready: Mutex::new(None),
             ready_cv: Condvar::new(),
             cancelled: AtomicBool::new(false),
-        });
-        let h = Arc::clone(&host);
-        let weak = app.self_ref.clone();
+            settle_hook: Mutex::new(None),
+        })
+    }
+
+    /// Starts the background build (once; later calls and calls after a cancel do
+    /// nothing).
+    pub fn begin(self: &Arc<Self>) {
+        let Some(rx) = lock(&self.rx).take() else {
+            return;
+        };
+        if self.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        let (h, weak) = (Arc::clone(self), self.app.clone());
         drop(
             std::thread::Builder::new()
                 .name("yantt-indexer".into())
                 .spawn(move || run(&h, &rx, &weak)),
         );
+    }
+
+    /// Starts the build for `root` at once.
+    pub fn start(app: &AppState, root: PathBuf) -> Arc<Self> {
+        let host = Self::new(app, root);
+        host.begin();
         host
     }
 
@@ -92,7 +127,17 @@ impl IndexHost {
     /// compare-and-swap on the file, so the watcher reports them as external changes.
     pub fn run_op(&self, index: &Index, req: Request) -> Result<Response, OpsError> {
         let vault = Vault::new(self.root.clone(), RealFs);
-        handle(&OpsCtx::new(&vault, index).with_clock(now_local), req)
+        let hook = lock(&self.settle_hook).clone();
+        let mut ctx = OpsCtx::new(&vault, index).with_clock(now_local);
+        if let Some(h) = hook.as_deref() {
+            ctx = ctx.with_settle_hook(h);
+        }
+        handle(&ctx, req)
+    }
+
+    /// Installs a hook called before each displaced file is settled (tests).
+    pub fn set_settle_hook(&self, hook: Option<SettleHook>) {
+        *lock(&self.settle_hook) = hook;
     }
 
     fn set_ready(&self, i: Arc<Index>) {
@@ -100,9 +145,12 @@ impl IndexHost {
         self.ready_cv.notify_all();
     }
 
-    fn cancel(&self) {
+    /// Stops the indexer thread and wakes waiters.
+    pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.ready_cv.notify_all();
+        // Wake the thread (it holds an `Arc` of this host, so `Drop` cannot do it).
+        let _ = self.tx.send(Vec::new());
     }
 }
 
@@ -196,12 +244,14 @@ pub(crate) fn tee(app: &AppState, root: &Path, events: &[WatchEvent]) {
 /// (hints that arrive during the build are queued and applied after it).
 pub(crate) fn switch(app: &AppState, root: &Path) {
     shutdown(app);
-    let host = IndexHost::start(app, root.to_path_buf());
+    let host = IndexHost::new(app, root.to_path_buf());
     *lock(&app.index) = Some(Arc::clone(&host));
     let Some(rt) = app.runtime_dir() else {
         eprintln!("yantt: XDG_RUNTIME_DIR is not set: no agent socket");
+        host.begin();
         return;
     };
+    let build = Arc::clone(&host);
     let backend = Arc::new(crate::socket::AppBackend {
         host,
         app: app.self_ref.clone(),
@@ -219,6 +269,7 @@ pub(crate) fn switch(app: &AppState, root: &Path) {
                 });
             }
         }),
+        Box::new(move || build.begin()),
     );
     *lock(&app.socket) = Some(server);
 }
@@ -229,5 +280,8 @@ pub fn shutdown(app: &AppState) {
     let socket = lock(&app.socket).take();
     drop(socket);
     let index = lock(&app.index).take();
+    if let Some(h) = &index {
+        h.cancel();
+    }
     drop(index);
 }
