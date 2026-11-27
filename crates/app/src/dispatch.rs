@@ -86,7 +86,14 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             .as_ref()
             .map(|v| v.root().to_path_buf())
             .ok_or_else(no_vault)?;
-        let png = (app.clipboard)().map_err(|m| err(UiErrorKind::Clipboard, m));
+        let png = {
+            let read = *app
+                .clipboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            read()
+        }
+        .map_err(|m| err(UiErrorKind::Clipboard, m));
         Some((root_before, png))
     } else {
         None
@@ -125,6 +132,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             let root = vault.root().to_path_buf();
             inner.persisted.vault = Some(root.clone());
             inner.vault = Some(vault);
+            inner.pending_watch = Some(root.clone());
             persist(app, inner);
             Ok(Reply::VaultOpened {
                 root: root.display().to_string(),
@@ -246,7 +254,11 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         }
         Cmd::ReportMetric { .. } | Cmd::GetMetrics => unreachable!("handled above"),
     };
+    let watch_root = inner.pending_watch.take();
     drop(guard);
+    if let Some(root) = watch_root {
+        crate::watch::restart(app, &root);
+    }
     if let Some(job) = after {
         drop(crate::displaced::spawn(
             job,
@@ -265,6 +277,7 @@ fn ensure_vault(app: &AppState, inner: &mut Inner) {
     {
         let vault = open_root(&d);
         scan_leftovers(app, &vault);
+        inner.pending_watch = Some(vault.root().to_path_buf());
         inner.vault = Some(vault);
     }
 }
@@ -293,7 +306,7 @@ mod tests {
     use super::*;
     use yantt_core_types::{ContentHash, DocId};
 
-    fn app(dir: &Path) -> AppState {
+    fn app(dir: &Path) -> std::sync::Arc<AppState> {
         AppState::new(dir.join("state/state.json"))
     }
 
@@ -612,16 +625,16 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let v = d.path().join("n");
         std::fs::create_dir(&v).unwrap();
-        let mut a = app(d.path());
+        let a = app(d.path());
         let cmd = || Cmd::PasteImage {
             note: VaultPath::from_rel("a.md").unwrap(),
         };
         assert_eq!(dispatch(&a, cmd()).unwrap_err().kind, UiErrorKind::NoVault);
         open_vault(&a, &v);
-        a.clipboard = || Err("No image in the clipboard (fake)".into());
+        *a.clipboard.lock().unwrap() = || Err("No image in the clipboard (fake)".into());
         let error = dispatch(&a, cmd()).unwrap_err();
         assert_eq!(error.kind, UiErrorKind::Clipboard);
-        a.clipboard = || Ok(b"\x89PNG fake".to_vec());
+        *a.clipboard.lock().unwrap() = || Ok(b"\x89PNG fake".to_vec());
         let Reply::ImageSaved { path } = dispatch(&a, cmd()).unwrap() else {
             panic!()
         };

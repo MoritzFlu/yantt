@@ -5,17 +5,12 @@
 //! `cd crates/app && npx --prefix ../../ui tauri build --no-bundle`.
 //! Set `YANTT_STATE_FILE` to use another state file.
 
-mod clipboard;
-mod clock;
 #[cfg(all(feature = "devhook", debug_assertions))]
 mod devhook;
-mod dispatch;
-mod displaced;
-mod metrics;
-mod state;
 
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
+use yantt_app::{dispatch, state};
 use yantt_core_types::{Cmd, CoreEvent, Reply, UiError, UiErrorKind};
 
 /// Emits a core event to the UI.
@@ -56,10 +51,10 @@ mod commands {
 
 fn main() {
     // First thing: `AppState::new` records the start `Instant`.
-    let app_state = Arc::new(state::AppState::new(
+    let app_state = state::AppState::new(
         std::env::var_os("YANTT_STATE_FILE")
             .map_or_else(state::default_state_file, std::path::PathBuf::from),
-    ));
+    );
     let for_setup = Arc::clone(&app_state);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

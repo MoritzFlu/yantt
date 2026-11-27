@@ -8,6 +8,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[lib]
+name = "yantt_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "yantt"
 path = "src/main.rs"
@@ -30,6 +34,8 @@ yantt-vault = { path = "../vault" }
 yantt-theme = { path = "../theme" }
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 png = "0.18.1"
+notify = { workspace = true }
+notify-debouncer-full = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

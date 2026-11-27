@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 use yantt_core_types::CoreEvent;
 use yantt_vault::Vault;
@@ -70,6 +70,9 @@ pub fn store(path: &Path, p: &Persisted) -> io::Result<()> {
     RealFs.write_atomic(path, &data)
 }
 
+/// Reads the clipboard image as PNG bytes.
+pub type ClipboardFn = fn() -> Result<Vec<u8>, String>;
+
 /// Sends a core event to the UI.
 pub type EmitFn = Arc<dyn Fn(CoreEvent) + Send + Sync>;
 
@@ -79,6 +82,9 @@ pub struct Inner {
     pub persisted: Persisted,
     /// The open vault, if any.
     pub vault: Option<Vault<RealFs>>,
+    /// Set when a vault was opened; the dispatcher starts the watcher for this
+    /// root once it has released the lock.
+    pub pending_watch: Option<PathBuf>,
 }
 
 /// Shared application state.
@@ -97,27 +103,36 @@ pub struct AppState {
     /// Process start.
     pub started: Instant,
     /// Reads the clipboard image as PNG bytes (replaceable in tests).
-    pub clipboard: fn() -> Result<Vec<u8>, String>,
+    pub clipboard: Mutex<ClipboardFn>,
     /// Event sink; a no-op until `main` installs the Tauri emitter. Behind a lock
     /// because Tauri's handle only exists once the app is being set up.
     emit: Mutex<EmitFn>,
+    /// File watcher of the open vault. Kept outside `inner` and replaced or dropped
+    /// only while `inner` is not held: the watcher thread locks `inner`, and
+    /// dropping a watcher waits for that thread.
+    pub watcher: Mutex<Option<crate::watch::Watcher>>,
+    /// Weak self reference for background threads.
+    pub self_ref: Weak<AppState>,
 }
 
 impl AppState {
     /// Creates the state, loading `state_file`.
-    pub fn new(state_file: PathBuf) -> Self {
+    pub fn new(state_file: PathBuf) -> Arc<Self> {
         let persisted = load(&state_file);
-        Self {
+        Arc::new_cyclic(|me| Self {
             state_file,
             inner: Mutex::new(Inner {
                 persisted,
                 vault: None,
+                pending_watch: None,
             }),
             metrics: Mutex::new(Vec::new()),
             started: Instant::now(),
-            clipboard: crate::clipboard::read_clipboard_png,
+            clipboard: Mutex::new(crate::clipboard::read_clipboard_png),
             emit: Mutex::new(Arc::new(|_| {})),
-        }
+            watcher: Mutex::new(None),
+            self_ref: me.clone(),
+        })
     }
 
     /// Installs the event sink.
