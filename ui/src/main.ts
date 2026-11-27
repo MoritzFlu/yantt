@@ -14,6 +14,7 @@ import { registerVaultCommands, showWelcome, tauriVaultDeps } from "./firstrun";
 import { setExplorerVaultReady } from "./views/explorer";
 import { activeNotePath } from "./views/editor";
 import { registerPasteImageCommand } from "./commands/paste-image";
+import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
 import type { Reply, ThemePayload } from "./gen";
 
 window.addEventListener("DOMContentLoaded", async () => {
@@ -68,6 +69,8 @@ async function startBackend(): Promise<void> {
   if (r.type !== "startup") return;
   appState.vault = r.data.vault;
   useTheme(r.data.theme);
+  registerMetricsCommands();
+  reportStartupMetrics();
   registerVaultCommands();
   registerPasteImageCommand(activeNotePath);
   if (typeof r.data.vault === "string") setExplorerVaultReady(true);

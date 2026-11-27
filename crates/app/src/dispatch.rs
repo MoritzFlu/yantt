@@ -61,10 +61,15 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             return Ok(Reply::Ok);
         }
         Cmd::GetMetrics => {
-            let mut entries = vec![(
-                "process_uptime_ms".to_owned(),
-                app.started.elapsed().as_secs_f64() * 1000.0,
-            )];
+            let (own, total) = crate::metrics::total_rss_kib();
+            let mut entries = vec![
+                (
+                    "process_uptime_ms".to_owned(),
+                    app.started.elapsed().as_secs_f64() * 1000.0,
+                ),
+                ("rss_self_mib".to_owned(), own as f64 / 1024.0),
+                ("rss_total_mib".to_owned(), total as f64 / 1024.0),
+            ];
             entries.extend(lock_metrics(app).iter().cloned());
             return Ok(Reply::Metrics { entries });
         }
@@ -418,7 +423,8 @@ mod tests {
             panic!()
         };
         assert_eq!(entries[0].0, "process_uptime_ms");
-        assert_eq!(entries[1], ("m".to_owned(), 2.0));
+        assert_eq!(entries[1].0, "rss_self_mib");
+        assert_eq!(entries[3], ("m".to_owned(), 2.0));
     }
 
     #[test]

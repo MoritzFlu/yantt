@@ -8,6 +8,7 @@
 mod clipboard;
 mod clock;
 mod dispatch;
+mod metrics;
 mod state;
 
 use std::sync::Arc;
@@ -51,11 +52,14 @@ mod commands {
 }
 
 fn main() {
-    let file = std::env::var_os("YANTT_STATE_FILE")
-        .map_or_else(state::default_state_file, std::path::PathBuf::from);
+    // First thing: `AppState::new` records the start `Instant`.
+    let app_state = Arc::new(state::AppState::new(
+        std::env::var_os("YANTT_STATE_FILE")
+            .map_or_else(state::default_state_file, std::path::PathBuf::from),
+    ));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(Arc::new(state::AppState::new(file)))
+        .manage(app_state)
         .invoke_handler(tauri::generate_handler![commands::dispatch])
         .run(tauri::generate_context!())
         .expect("error while running YANTT");
