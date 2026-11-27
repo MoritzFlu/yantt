@@ -33,8 +33,10 @@ fn map_vault(e: VaultError) -> UiError {
     err(kind, e.to_string())
 }
 
-fn theme_payload(id: &str) -> Option<ThemePayload> {
-    let t = yantt_theme::builtin(id)?;
+/// A theme by id: a user theme (which wins over a builtin of the same id) or a builtin.
+pub(crate) fn theme_payload(app: &AppState, id: &str) -> Option<ThemePayload> {
+    let user = lock(&app.config).user_theme(id).cloned();
+    let t = user.or_else(|| yantt_theme::builtin(id))?;
     Some(ThemePayload {
         id: id.to_owned(),
         appearance: match t.appearance {
@@ -65,6 +67,29 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             lock(&app.metrics).push((name, value_ms));
             return Ok(Reply::Ok);
         }
+        Cmd::GetConfig => {
+            return Ok(Reply::Config {
+                config: lock(&app.config).to_payload(),
+            });
+        }
+        Cmd::ListThemes => {
+            return Ok(Reply::Themes {
+                themes: lock(&app.config).themes.clone(),
+            });
+        }
+        Cmd::OpenConfigFile { which } => {
+            let path = yantt_config::ensure_file(&app.config_dir, which)
+                .map_err(|e| err(UiErrorKind::Io, format!("cannot create config file: {e}")))?;
+            let path = std::path::absolute(&path).unwrap_or(path);
+            return Ok(Reply::Path {
+                path: path.display().to_string(),
+            });
+        }
+        Cmd::RunUserCommand {
+            name,
+            file,
+            selection,
+        } => return crate::usercmd::run_user_command(app, &name, file, selection),
         Cmd::GetMetrics => {
             let (own, total) = crate::metrics::total_rss_kib();
             let mut entries = vec![
@@ -240,9 +265,16 @@ fn execute(
         Cmd::GetStartup => {
             ensure_vault(app, inner, fx);
             let dir = inner.persisted.vault.clone().filter(|p| p.is_dir());
-            let id = inner.persisted.theme.as_deref().unwrap_or(DEFAULT_THEME);
-            let theme = theme_payload(id)
-                .or_else(|| theme_payload(DEFAULT_THEME))
+            // A theme picked in the UI wins; `theme` in config.toml is the default.
+            let configured = lock(&app.config).config.theme.clone();
+            let id = inner
+                .persisted
+                .theme
+                .clone()
+                .or(configured)
+                .unwrap_or_else(|| DEFAULT_THEME.to_owned());
+            let theme = theme_payload(app, &id)
+                .or_else(|| theme_payload(app, DEFAULT_THEME))
                 .ok_or_else(|| err(UiErrorKind::Internal, "builtin theme missing"))?;
             Ok(Reply::Startup {
                 vault: dir.map(|d| d.display().to_string()),
@@ -418,7 +450,7 @@ fn execute(
             Ok(Reply::Ok)
         }
         Cmd::SetTheme { id } => {
-            let theme = theme_payload(&id)
+            let theme = theme_payload(app, &id)
                 .ok_or_else(|| err(UiErrorKind::NotFound, format!("unknown theme: {id}")))?;
             inner.persisted.theme = Some(id);
             persist(app, inner);
@@ -442,7 +474,12 @@ fn execute(
             let path = store_image(vault.fs(), vault.root(), &name, &png).map_err(map_vault)?;
             Ok(Reply::ImageSaved { path })
         }
-        Cmd::ReportMetric { .. } | Cmd::GetMetrics => unreachable!("handled above"),
+        Cmd::ReportMetric { .. }
+        | Cmd::GetMetrics
+        | Cmd::GetConfig
+        | Cmd::ListThemes
+        | Cmd::OpenConfigFile { .. }
+        | Cmd::RunUserCommand { .. } => unreachable!("handled above"),
     }
 }
 

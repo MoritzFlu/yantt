@@ -3,7 +3,8 @@
 //! Run: `cd crates/app && npx --prefix ../../ui tauri dev` (builds the UI first;
 //! there is no dev server). Build without bundling:
 //! `cd crates/app && npx --prefix ../../ui tauri build --no-bundle`.
-//! Set `YANTT_STATE_FILE` to use another state file.
+//! Set `YANTT_STATE_FILE` to use another state file and `YANTT_CONFIG_DIR` to use
+//! another config directory.
 
 #[cfg(all(feature = "devhook", debug_assertions))]
 mod devhook;
@@ -62,6 +63,7 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             for_setup.set_emit(Arc::new(move |ev| emit_core(&handle, &ev)));
+            yantt_app::config_watch::install(&for_setup);
             Ok(())
         });
     // Dev-only automation hook for scripts/gui (never in release builds).

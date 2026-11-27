@@ -35,6 +35,11 @@ export class Registry<T> {
     this.items.set(id, item);
   }
 
+  /** Removes an item; returns false if there was none. */
+  unregister(id: string): boolean {
+    return this.items.delete(id);
+  }
+
   get(id: string): T | undefined {
     return this.items.get(id);
   }

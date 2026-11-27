@@ -2,6 +2,7 @@ import type { DirEntry } from "../gen";
 import { dispatch } from "../ipc";
 import { commands, runCommand, type Command } from "../registry";
 import { defaultDeps } from "../views/explorer";
+import { bindingFor } from "../shell/keys";
 import { toast } from "../shell/toast";
 import { openQuickInput, type Item, type QuickInputMode } from "../shell/quickinput";
 
@@ -14,7 +15,10 @@ export function resetRecentCommands(): void {
 
 function commandItems(): Item[] {
   const avail = commands.all().filter((c: Command) => !c.when || c.when());
-  const mk = (c: Command): Item => ({ id: c.id, label: c.title, ...(c.keybinding ? { detail: c.keybinding } : {}) });
+  const mk = (c: Command): Item => {
+    const key = bindingFor(c.id);
+    return { id: c.id, label: c.title, ...(key ? { detail: key } : {}) };
+  };
   const first = recent.map((id) => avail.find((c) => c.id === id)).filter((c): c is Command => !!c);
   const rest = avail.filter((c) => !first.includes(c));
   return [...first, ...rest].map(mk);

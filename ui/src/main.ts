@@ -16,6 +16,8 @@ import { registerVaultCommands, showWelcome, tauriVaultDeps } from "./firstrun";
 import { registerExplorerView, setExplorerVaultReady } from "./views/explorer";
 import { activeNotePath, installCloseFlush, registerEditorView } from "./views/editor";
 import { registerPasteImageCommand } from "./commands/paste-image";
+import { loadConfig, applyConfig, registerPreferenceCommands } from "./config";
+import { handleCommandFinished, registerCommandOutputView } from "./commands/user-commands";
 import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
 import type { CoreEvent, Reply, ThemePayload } from "./gen";
 
@@ -26,6 +28,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerViews();
   registerExplorerView();
   registerEditorView();
+  registerCommandOutputView();
   buildActivityBar(shell.activity);
   const dock = createDock(shell.dock, (side, visible) => {
     if (side === "left") setActiveItem(shell.activity, "explorer", visible);
@@ -42,17 +45,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   renderStatusBar(shell.status);
   refreshStatusBar();
-  for (const [slug, id, title] of [
-    ["latte", "catppuccin-latte", "Catppuccin Latte"],
-    ["mocha", "catppuccin-mocha", "Catppuccin Mocha"],
-    ["default", "default", "Default"],
-  ]) {
-    commands.register(`theme.${slug}`, {
-      id: `theme.${slug}`,
-      title: `Theme: ${title}`,
-      run: () => setTheme(id),
-    });
-  }
   registerQuickInputCommands();
   installKeybindings();
   await startBackend();
@@ -82,6 +74,8 @@ async function startBackend(): Promise<void> {
   reportStartupMetrics();
   registerVaultCommands();
   registerPasteImageCommand(activeNotePath);
+  registerPreferenceCommands();
+  await loadConfig({ setTheme }).catch((e) => console.warn("cannot load config", e));
   if (typeof r.data.vault === "string") setExplorerVaultReady(true);
   else showWelcome(document.body, tauriVaultDeps);
   onCoreEvent((e: CoreEvent) => {
@@ -91,6 +85,12 @@ async function startBackend(): Promise<void> {
         break;
       case "toast":
         toast(e.data.message);
+        break;
+      case "configChanged":
+        applyConfig(e.data.snapshot, { setTheme });
+        break;
+      case "commandFinished":
+        handleCommandFinished(e.data);
         break;
     }
   });

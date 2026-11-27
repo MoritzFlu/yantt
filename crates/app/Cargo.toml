@@ -32,6 +32,8 @@ dirs = "7.0.0"
 yantt-core-types = { path = "../core-types" }
 yantt-vault = { path = "../vault" }
 yantt-theme = { path = "../theme" }
+yantt-config = { path = "../config" }
+shell-words = { workspace = true }
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 png = "0.18.1"
 notify = { workspace = true }

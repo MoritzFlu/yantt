@@ -2,9 +2,11 @@
 
 mod clipboard;
 mod clock;
+pub mod config_watch;
 pub mod dispatch;
 mod displaced;
 mod journal;
 mod metrics;
 pub mod state;
+pub mod usercmd;
 pub mod watch;

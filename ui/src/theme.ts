@@ -2,7 +2,38 @@ export type CssVars = ReadonlyArray<readonly [string, string]>;
 
 const warned = new Set<string>();
 
-export function applyTheme(vars: CssVars, root: HTMLElement = document.documentElement): void {
+/** Style elements in cascade order: theme, then settings, then the user's own CSS. */
+const STYLE_ORDER = ["y-theme", "y-settings", "y-user-css"];
+
+/**
+ * Sets (or with `null` removes) the content of the style element `id`. The
+ * element is created once and the known style elements are kept in
+ * {@link STYLE_ORDER}, so user CSS always comes after the theme.
+ */
+export function setStyle(id: string, css: string | null, doc: Document = document): void {
+  let el = doc.getElementById(id);
+  if (css === null) {
+    el?.remove();
+    return;
+  }
+  if (!el) {
+    el = doc.createElement("style");
+    el.id = id;
+  }
+  el.textContent = css;
+  for (const sid of STYLE_ORDER) {
+    const e = sid === id ? el : doc.getElementById(sid);
+    if (e) doc.head.appendChild(e);
+  }
+}
+
+/**
+ * Applies theme variables. Without `root` they go into a `:root` style element
+ * (so that `user.css` can override them); with a `root` element they are set
+ * as inline properties on it.
+ */
+export function applyTheme(vars: CssVars, root?: HTMLElement): void {
+  const valid: Array<readonly [string, string]> = [];
   for (const [name, value] of vars) {
     if (!name.startsWith("--y-") && !name.startsWith("--dv-")) {
       if (!warned.has(name)) {
@@ -11,8 +42,13 @@ export function applyTheme(vars: CssVars, root: HTMLElement = document.documentE
       }
       continue;
     }
-    root.style.setProperty(name, value);
+    valid.push([name, value]);
   }
+  if (root) {
+    for (const [name, value] of valid) root.style.setProperty(name, value);
+    return;
+  }
+  setStyle("y-theme", `:root{${valid.map(([n, v]) => `${n}:${v};`).join("")}}`);
 }
 
 export interface XtermTheme {

@@ -23,11 +23,11 @@ const theme = EditorView.theme({
   "&": { backgroundColor: "var(--y-editor-bg)", color: "var(--y-editor-fg)", height: "100%" },
   ".cm-scroller": { overflow: "auto" },
   ".cm-content": {
-    maxWidth: "72ch",
+    maxWidth: "var(--y-editor-width, 72ch)",
     margin: "0 auto",
     padding: "48px 24px",
     fontFamily: '"iA Writer Quattro", "IBM Plex Sans", system-ui, sans-serif',
-    fontSize: "16px",
+    fontSize: "var(--y-editor-font-size, 16px)",
     lineHeight: "1.6",
     caretColor: "var(--y-editor-cursor)",
   },

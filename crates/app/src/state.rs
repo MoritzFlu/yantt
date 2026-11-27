@@ -5,7 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
-use yantt_core_types::CoreEvent;
+use yantt_config::ConfigSnapshot;
+use yantt_core_types::{ConfigPayload, CoreEvent};
 use yantt_vault::Vault;
 use yantt_vault::fs::{Fs, RealFs};
 
@@ -117,14 +118,27 @@ pub struct AppState {
     /// Paths with a re-check thread pending (at most one per path, so a file that
     /// is written all the time does not accumulate threads).
     pub(crate) rechecks: Mutex<std::collections::BTreeSet<yantt_core_types::VaultPath>>,
+    /// The config directory (`config.toml`, `keymap.toml`, `themes/`, `user.css`).
+    pub config_dir: PathBuf,
+    /// The current (last good) user configuration.
+    pub config: Mutex<ConfigSnapshot>,
+    /// Watcher of the config directory (separate from the vault watcher).
+    pub config_watcher: Mutex<Option<crate::config_watch::ConfigWatcher>>,
     /// Weak self reference for background threads.
     pub self_ref: Weak<AppState>,
 }
 
 impl AppState {
-    /// Creates the state, loading `state_file`.
+    /// Creates the state, loading `state_file` and the user config from the
+    /// default config directory (`YANTT_CONFIG_DIR`, XDG).
     pub fn new(state_file: PathBuf) -> Arc<Self> {
+        Self::with_config_dir(state_file, yantt_config::config_dir())
+    }
+
+    /// Creates the state with an explicit config directory.
+    pub fn with_config_dir(state_file: PathBuf, config_dir: PathBuf) -> Arc<Self> {
         let persisted = load(&state_file);
+        let config = yantt_config::load(&config_dir);
         Arc::new_cyclic(|me| Self {
             state_file,
             inner: Mutex::new(Inner {
@@ -137,8 +151,21 @@ impl AppState {
             emit: Mutex::new(Arc::new(|_| {})),
             watcher: Mutex::new(None),
             rechecks: Mutex::new(std::collections::BTreeSet::new()),
+            config_dir,
+            config: Mutex::new(config),
+            config_watcher: Mutex::new(None),
             self_ref: me.clone(),
         })
+    }
+
+    /// Re-reads the config directory (a file that fails to parse keeps its last
+    /// good content) and stores the result.
+    pub fn reload_config(&self) -> ConfigPayload {
+        let prev = lock(&self.config).clone();
+        let next = yantt_config::load_with(&self.config_dir, Some(&prev));
+        let payload = next.to_payload();
+        *lock(&self.config) = next;
+        payload
     }
 
     /// Installs the event sink.
