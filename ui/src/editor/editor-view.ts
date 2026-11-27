@@ -2,6 +2,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, highlightSpecialChars, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import type { DocMeta, Eol } from "../gen";
+import { externalChange, externalMarks } from "./marks";
 
 export function separatorFor(eol: Eol): string {
   switch (eol) {
@@ -49,8 +50,10 @@ export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, o
       highlightActiveLine(),
       highlightSpecialChars({ specialChars: SPECIALS }),
       EditorView.updateListener.of((u) => {
-        if (u.docChanged) onChange();
+        // External (disk) changes are not user edits: they must not schedule a save.
+        if (u.docChanged && !u.transactions.some((t) => t.annotation(externalChange))) onChange();
       }),
+      externalMarks(),
       theme,
     ],
   });

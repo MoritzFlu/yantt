@@ -38,3 +38,16 @@ export function closePanelsWithPrefix(prefix: string): void {
   if (!api) return;
   for (const p of [...api.panels]) if (p.id.startsWith(prefix)) p.api.close();
 }
+
+/** Closes one panel by id (disposing its view). */
+export function closePanel(id: string): void {
+  dockApi?.getPanel(id)?.api.close();
+}
+
+/** Updates a panel's tab title and parameters (the panel id stays). */
+export function retitlePanel(id: string, title: string, params: Record<string, unknown>): void {
+  const p = dockApi?.getPanel(id);
+  if (!p) return;
+  p.api.setTitle(title);
+  p.api.updateParameters(params);
+}

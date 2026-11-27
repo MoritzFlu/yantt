@@ -38,6 +38,7 @@ export class AutoSaver {
   private state: SaveStatus = "clean";
   private disposed = false;
   private halted = false;
+  private paused = false;
   private base: string;
   /** Set when the last save was refused because the disk changed or the file is gone. */
   lastConflict: ConflictInfo | null = null;
@@ -65,7 +66,52 @@ export class AutoSaver {
     this.version += 1;
     if (this.disposed || this.halted || this.state === "conflict") return;
     if (this.state !== "saving") this.setStatus("dirty");
-    this.schedule();
+    if (!this.paused) this.schedule();
+  }
+
+  /** Hash the next save is based on. */
+  get currentBase(): string {
+    return this.base;
+  }
+
+  /** True while there are edits not yet saved (or a save is in flight). */
+  get dirty(): boolean {
+    return this.version > this.savedVersion || this.inflight !== null;
+  }
+
+  /** Stops automatic saves (and `flush`) until `resume`; edits keep the document dirty. */
+  pause(): void {
+    this.paused = true;
+    this.cancelTimer();
+  }
+
+  /** Leaves the paused or conflict state; saves pending edits after the idle delay. */
+  resume(): void {
+    this.paused = false;
+    if (this.disposed) return;
+    if (this.state === "conflict") this.setStatus(this.version > this.savedVersion ? "dirty" : "clean");
+    if (this.version > this.savedVersion && !this.halted) this.schedule();
+  }
+
+  /** Replaces the hash the next save is based on. */
+  setBase(base: string): void {
+    this.base = base;
+  }
+
+  /** Declares the current editor text identical to the disk (`base`): nothing left to save. */
+  markSynced(base: string): void {
+    this.base = base;
+    this.savedVersion = this.version;
+    this.lastConflict = null;
+    if (this.state === "dirty" || this.state === "conflict") this.setStatus("clean");
+  }
+
+  /** Saves now with `force`, ignoring pause and conflict state (the user decided). */
+  async saveForced(): Promise<void> {
+    this.cancelTimer();
+    while (this.inflight) await this.inflight;
+    this.lastConflict = null;
+    await this.doSave(true);
   }
 
   async flush(): Promise<void> {
@@ -76,7 +122,7 @@ export class AutoSaver {
         continue;
       }
       if (!this.needsSave()) return;
-      await this.doSave();
+      await this.doSave(false);
       if (this.state === "error") return;
     }
   }
@@ -87,7 +133,7 @@ export class AutoSaver {
   }
 
   private needsSave(): boolean {
-    return this.state !== "conflict" && !this.halted && this.version > this.savedVersion;
+    return this.state !== "conflict" && !this.halted && !this.paused && this.version > this.savedVersion;
   }
 
   private setStatus(s: SaveStatus): void {
@@ -103,26 +149,27 @@ export class AutoSaver {
 
   private schedule(): void {
     this.cancelTimer();
+    if (this.paused) return;
     this.timer = this.setTimer(() => {
       this.timer = undefined;
-      if (!this.inflight) void this.doSave();
+      if (!this.inflight && !this.paused) void this.doSave(false);
     }, this.idleMs);
   }
 
-  private doSave(): Promise<void> {
+  private doSave(force: boolean): Promise<void> {
     this.cancelTimer();
-    const p = this.run().finally(() => {
+    const p = this.run(force).finally(() => {
       this.inflight = null;
     });
     this.inflight = p;
     return p;
   }
 
-  private async run(): Promise<void> {
+  private async run(force: boolean): Promise<void> {
     const sent = this.version;
     this.setStatus("saving");
     try {
-      const r = await this.transport.save(this.id, sent, this.base, false, this.getText());
+      const r = await this.transport.save(this.id, sent, this.base, force, this.getText());
       if (r.kind === "conflict" || r.kind === "missing") {
         this.lastConflict = r.kind === "missing" ? r : { kind: "conflict", disk: r.disk, diskText: r.diskText };
         this.setStatus("conflict");

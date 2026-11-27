@@ -1,17 +1,23 @@
 import "../styles/editor.css";
-import type { EditorView } from "@codemirror/view";
 import { dispatch } from "../ipc";
-import { statusItems, views, type View } from "../registry";
-import { AutoSaver, type SaveStatus, type SaveTransport } from "../editor/autosave";
-import { createEditor } from "../editor/editor-view";
-import { closePanelsWithPrefix, openInCenter } from "../shell/api";
+import { commands, statusItems, views, type View } from "../registry";
+import type { SaveStatus, SaveTransport } from "../editor/autosave";
+import { EditorController } from "../editor/controller";
+import {
+  activeEditor,
+  allTracked,
+  installCoreEvents,
+  lastFocusedPath,
+  registerController,
+  setActiveController,
+  unregisterController,
+} from "../editor/controllers";
+import { closePanel, closePanelsWithPrefix, openInCenter, retitlePanel } from "../shell/api";
 import { mutedMessage } from "../shell/dom";
 import { refreshStatusBar } from "../shell/statusbar";
 import { toast } from "../shell/toast";
 import { showModal } from "../shell/overlay";
 import { openRequests } from "./explorer";
-
-const CONFLICT_MSG = "Changed on disk — autosave paused. Reload support comes in M1.";
 
 export const defaultTransport: SaveTransport = {
   async save(id, version, base, force, text) {
@@ -23,14 +29,12 @@ export const defaultTransport: SaveTransport = {
   },
 };
 
-const savers = new Map<AutoSaver, string>();
-let lastFocusedPath: string | null = null;
+export { trackSaver } from "../editor/controllers";
 
 /** Path of the note whose editor had focus most recently, if any. */
 export function activeNotePath(): string | null {
-  return lastFocusedPath;
+  return lastFocusedPath();
 }
-let active: AutoSaver | null = null;
 let beforeUnloadInstalled = false;
 
 const LABEL: Record<SaveStatus, string> = {
@@ -62,7 +66,7 @@ const FLUSH_TIMEOUT_MS = 3000;
 
 /** Flushes every open editor; resolves after at most 3 s even if a save hangs. */
 export async function flushAll(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<void> {
-  const all = Promise.allSettled([...savers.keys()].map((s) => s.flush()));
+  const all = Promise.allSettled(allTracked().map((t) => t.saver.flush()));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((r) => {
     timer = setTimeout(r, timeoutMs);
@@ -81,13 +85,9 @@ export function closeAllEditors(): void {
 
 /** Paths of open notes whose saver is not clean (call after `flushAll`). */
 export function unsavedNotes(): string[] {
-  return [...savers].filter(([s]) => s.status !== "clean").map(([, path]) => path);
-}
-
-/** Test hook: registers a saver for a path; returns an unregister function. */
-export function trackSaver(saver: AutoSaver, path: string): () => void {
-  savers.set(saver, path);
-  return () => void savers.delete(saver);
+  return allTracked()
+    .filter((t) => t.saver.status !== "clean")
+    .map((t) => t.path);
 }
 
 export interface CloseDeps {
@@ -183,15 +183,17 @@ export async function installCloseFlush(): Promise<void> {
 class EditorPanel implements View {
   readonly id = "editor";
   private root: HTMLElement | null = null;
-  private cm: EditorView | null = null;
-  private saver: AutoSaver | null = null;
+  private ctl: EditorController | null = null;
   private docId: number | null = null;
   private disposed = false;
+  private readonly panelId: string;
 
   constructor(
     private readonly path: string,
     private readonly transport: SaveTransport,
-  ) {}
+  ) {
+    this.panelId = "editor:" + path;
+  }
 
   mount(el: HTMLElement): void {
     const root = document.createElement("div");
@@ -222,63 +224,59 @@ class EditorPanel implements View {
       void dispatch({ type: "close", data: { id } }).catch(() => {});
       return;
     }
-    const host = document.createElement("div");
-    host.className = "y-editor-host";
-    root.appendChild(host);
-
-    const saver = new AutoSaver(id, this.transport, () => this.cm?.state.sliceDoc() ?? "", {
+    const ctl = new EditorController({
+      root,
+      path: this.path,
+      docId: id,
       base: hash,
+      text,
+      meta,
+      transport: this.transport,
+      panelId: this.panelId,
       onStatus: () => refreshStatusBar(),
-      onConflict: () => {
-        toast(CONFLICT_MSG);
-        const b = document.createElement("div");
-        b.className = "y-banner";
-        b.textContent = CONFLICT_MSG;
-        root.prepend(b);
+      onError: (e) => toast(`Save failed: ${errorText(e)}`),
+      onFocus: (c) => {
+        setActiveController(c);
+        refreshStatusBar();
       },
-      onError: (e) => toast(`Save failed: ${e instanceof Error ? e.message : String(e)}`),
+      onMoved: (c) => retitlePanel(c.panelId, titleOf(c.path), { path: c.path }),
+      onCloseRequest: (c) => closePanel(c.panelId),
     });
-    this.saver = saver;
-    savers.set(saver, this.path);
-    active = saver;
-    this.cm = createEditor(host, text, meta, () => saver.edited());
-    this.cm.dom.addEventListener("focusin", () => {
-      lastFocusedPath = this.path;
-    });
-    this.cm.dom.addEventListener("focusout", () => void saver.flush());
-    this.cm.dom.addEventListener("focusin", () => {
-      active = saver;
-      refreshStatusBar();
-    });
+    this.ctl = ctl;
+    registerController(ctl);
+    setActiveController(ctl);
     refreshStatusBar();
   }
 
   dispose(): void {
     this.disposed = true;
-    const { saver, docId, cm } = this;
-    this.saver = null;
+    const { ctl, docId } = this;
+    this.ctl = null;
     const done = async (): Promise<void> => {
       try {
-        await saver?.flush();
+        await ctl?.saver.flush();
       } catch {
         /* flush errors are reported via onError */
       }
-      saver?.dispose();
-      if (saver) savers.delete(saver);
-      if (active === saver) active = null;
-      cm?.destroy();
+      if (ctl) {
+        unregisterController(ctl);
+        ctl.dispose();
+      }
       refreshStatusBar();
       if (docId !== null) await dispatch({ type: "close", data: { id: docId } }).catch(() => {});
     };
     void done();
-    this.cm = null;
     this.root?.remove();
     this.root = null;
   }
 
   state(): unknown {
-    return { path: this.path };
+    return { path: this.ctl?.path ?? this.path };
   }
+}
+
+function titleOf(path: string): string {
+  return (path.split("/").pop() ?? path).replace(/\.md$/, "");
 }
 
 export function registerEditorView(transport: SaveTransport = defaultTransport): void {
@@ -286,23 +284,33 @@ export function registerEditorView(transport: SaveTransport = defaultTransport):
 
   openRequests.addEventListener("open", (ev) => {
     const path = String((ev as CustomEvent).detail);
-    const title = (path.split("/").pop() ?? path).replace(/\.md$/, "");
-    openInCenter("editor:" + path, "editor", title, { path });
+    openInCenter("editor:" + path, "editor", titleOf(path), { path });
   });
+
+  installCoreEvents();
+  if (!commands.has("editor.clearMarks")) {
+    commands.register("editor.clearMarks", {
+      id: "editor.clearMarks",
+      title: "Editor: Clear Change Marks",
+      when: () => activeEditor() !== null,
+      run: () => activeEditor()?.clearMarks(),
+    });
+  }
 
   statusItems.register("save-status", {
     id: "save-status",
     side: "right",
     priority: 10,
     render(el) {
-      el.textContent = active ? LABEL[active.status] : "";
+      const a = activeEditor();
+      el.textContent = a ? LABEL[a.saver.status] : "";
     },
   });
 
   if (!beforeUnloadInstalled && typeof window !== "undefined") {
     beforeUnloadInstalled = true;
     window.addEventListener("beforeunload", () => {
-      for (const s of savers.keys()) void s.flush();
+      for (const t of allTracked()) void t.saver.flush();
     });
   }
 }
