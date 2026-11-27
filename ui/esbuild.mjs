@@ -12,6 +12,7 @@ const options = {
   bundle: true,
   sourcemap: true,
   minify: true,
+  loader: { ".css": "css" },
   target: "es2022",
 };
 

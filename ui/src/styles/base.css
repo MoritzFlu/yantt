@@ -1,0 +1,23 @@
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  height: 100vh;
+  background: var(--y-ui-bg);
+  color: var(--y-ui-fg);
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 13px;
+}
+
+.y-toast {
+  position: fixed;
+  bottom: 32px;
+  right: 16px;
+  background: var(--y-ui-bg-inset);
+  color: var(--y-ui-fg);
+  border: 1px solid var(--y-ui-border);
+  padding: 8px 12px;
+  border-radius: 6px;
+}
