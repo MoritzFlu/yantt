@@ -115,6 +115,44 @@ enum Swap {
     Missing,
 }
 
+/// Result of [`Vault::write_path`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// Written. `displaced`: file holding the bytes that were on disk at the moment
+    /// of the swap (the caller settles it like the `displaced` file of a save).
+    Written {
+        /// Hash of the written bytes.
+        hash: ContentHash,
+        /// Sibling file with the replaced bytes, if any.
+        displaced: Option<PathBuf>,
+    },
+    /// The precondition failed; nothing was written.
+    Stale {
+        /// Hash of the file now on disk, `None` if it does not exist.
+        current: Option<ContentHash>,
+        /// Sibling file with an earlier external text that was replaced by a newer
+        /// one while the write undid its swap (to be kept as a conflict copy).
+        displaced: Option<PathBuf>,
+    },
+}
+
+/// The precondition of a compare-and-swap write.
+#[derive(Clone, Copy)]
+struct Cas {
+    /// Hash the disk must have; `None`: the file must not exist.
+    base: Option<ContentHash>,
+    /// The file is known to be gone: do not recreate it (unless `force`).
+    is_missing: bool,
+    /// Write whatever is on disk.
+    force: bool,
+}
+
+/// A failed [`Vault::write_cas`]: the error and bytes that must be kept.
+struct CasFail {
+    err: VaultError,
+    kept: Option<(PathBuf, Tmp)>,
+}
+
 /// What the temp file of a save holds while the save is running.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tmp {
@@ -281,26 +319,16 @@ impl<F: Fs> Vault<F> {
         }
         bytes.extend_from_slice(req.text.as_bytes());
         let ours = ContentHash::of(&bytes);
-        let tmp = self
-            .fs
-            .write_temp(&abs, &bytes)
-            .map_err(|e| io_err(&name, e))?;
-        let tmp_state = Cell::new(Tmp::Ours);
-        let res = self.swap_in(&abs, &tmp, &name, req, is_missing, ours, &tmp_state);
-        // `Saved` consumed the temp file or returned it as `displaced`. Otherwise it
-        // may go, unless it holds bytes that exist nowhere else.
-        let kept = match (&res, tmp_state.get()) {
-            (Ok(Swap::Saved(_)), _) => None,
-            (_, Tmp::Ours) => {
-                let _ = self.fs.remove(&tmp);
-                None
-            }
-            (_, st) => Some((self.keep_displaced(&abs, &tmp, ours), st)),
+        let cas = Cas {
+            base: Some(req.base),
+            is_missing,
+            force: req.force,
         };
+        let res = self.write_cas(&abs, &name, &bytes, cas);
         let target = self.target_for(&self.docs[&id].path, &abs);
         let res = match res {
             Ok(r) => r,
-            Err(e) => {
+            Err(CasFail { err, kept }) => {
                 // An error after the swap: the note may hold our bytes, and the
                 // watcher may have seen them: record what we know, invalidate.
                 if let Some(d) = self.docs.get_mut(&id) {
@@ -312,9 +340,9 @@ impl<F: Fs> Vault<F> {
                 return Err(match kept {
                     Some((displaced, _)) => VaultError::WithDisplaced {
                         displaced,
-                        source: Box::new(e),
+                        source: Box::new(err),
                     },
-                    None => e,
+                    None => err,
                 });
             }
         };
@@ -349,17 +377,97 @@ impl<F: Fs> Vault<F> {
         }
     }
 
+    /// Writes `bytes` to `abs` by the exchange algorithm of [`Vault::save`] (temp file,
+    /// swap, compare the displaced bytes with `cas.base`, undo on mismatch).
+    fn write_cas(&self, abs: &Path, name: &str, bytes: &[u8], cas: Cas) -> Result<Swap, CasFail> {
+        let ours = ContentHash::of(bytes);
+        let tmp = self.fs.write_temp(abs, bytes).map_err(|e| CasFail {
+            err: io_err(name, e),
+            kept: None,
+        })?;
+        let tmp_state = Cell::new(Tmp::Ours);
+        let res = self.swap_in(abs, &tmp, name, cas, ours, &tmp_state);
+        // `Saved` consumed the temp file or returned it as `displaced`. Otherwise it
+        // may go, unless it holds bytes that exist nowhere else.
+        let kept = match (&res, tmp_state.get()) {
+            (Ok(Swap::Saved(_)), _) => None,
+            (_, Tmp::Ours) => {
+                let _ = self.fs.remove(&tmp);
+                None
+            }
+            (_, st) => Some((self.keep_displaced(abs, &tmp, ours), st)),
+        };
+        res.map_err(|err| CasFail { err, kept })
+    }
+
+    /// Compare-and-swap write of `bytes` (exactly as given, no BOM handling) to the
+    /// note at `path`, for agent operations. `expect` is the hash of the bytes the
+    /// caller based its edit on; `None` means the file must not exist (it is created,
+    /// with missing parent folders).
+    ///
+    /// Uses the exchange algorithm of [`Vault::save`], including symlink target
+    /// resolution inside the vault and the fallback for filesystems without
+    /// `RENAME_EXCHANGE`. It does not touch the state of any open document: the
+    /// watcher reports the write as an external change (an agent write must never
+    /// look like the editor's own echo). Writing bytes equal to the disk bytes
+    /// succeeds with the same hash; the file is replaced by an identical one and no
+    /// content change is to be expected.
+    ///
+    /// `Stale` is returned when the file differs from `expect`, exists although
+    /// `expect` is `None`, or is missing although `expect` is `Some`; nothing is
+    /// written then. On an error after the swap the displaced bytes are kept and
+    /// reported through [`VaultError::WithDisplaced`].
+    pub fn write_path(
+        &self,
+        path: &VaultPath,
+        expect: Option<ContentHash>,
+        bytes: &[u8],
+    ) -> Result<WriteOutcome, VaultError> {
+        let name = path.as_str();
+        let abs = self.write_target(self.abs(path)?)?;
+        if expect.is_none()
+            && let Some(dir) = abs.parent()
+        {
+            self.fs.create_dir_all(dir).map_err(|e| io_err(name, e))?;
+        }
+        let cas = Cas {
+            base: expect,
+            is_missing: expect.is_some(),
+            force: false,
+        };
+        match self.write_cas(&abs, name, bytes, cas) {
+            Ok(Swap::Saved(displaced)) => Ok(WriteOutcome::Written {
+                hash: ContentHash::of(bytes),
+                displaced,
+            }),
+            Ok(Swap::Conflict(current, _, displaced)) => Ok(WriteOutcome::Stale {
+                current: Some(current),
+                displaced,
+            }),
+            Ok(Swap::Missing) => Ok(WriteOutcome::Stale {
+                current: None,
+                displaced: None,
+            }),
+            Err(CasFail {
+                err,
+                kept: Some((displaced, _)),
+            }) => Err(VaultError::WithDisplaced {
+                displaced,
+                source: Box::new(err),
+            }),
+            Err(CasFail { err, kept: None }) => Err(err),
+        }
+    }
+
     /// Steps 4-6 of the save algorithm. `tmp` holds our bytes; on `Saved` the
     /// temp file has been consumed (renamed) or is returned as `displaced`.
     /// `tmp_state` tells the caller what `tmp` holds when this returns an error.
-    #[allow(clippy::too_many_arguments)]
     fn swap_in(
         &self,
         abs: &Path,
         tmp: &Path,
         name: &str,
-        req: SaveRequest<'_>,
-        is_missing: bool,
+        cas: Cas,
         ours: ContentHash,
         tmp_state: &Cell<Tmp>,
     ) -> Result<Swap, VaultError> {
@@ -367,12 +475,22 @@ impl<F: Fs> Vault<F> {
         // A few attempts: the file may appear or vanish between our checks.
         for _ in 0..4 {
             if !self.fs.exists(abs) {
-                if is_missing && !req.force {
+                if cas.is_missing && !cas.force {
                     return Ok(Swap::Missing);
                 }
                 match self.fs.rename(tmp, abs, true) {
                     Ok(()) => return Ok(Swap::Saved(None)),
                     Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(io(e)),
+                }
+            }
+            if cas.base.is_none() && !cas.force {
+                // Create-only: the file exists, so there is nothing to swap.
+                match self.fs.read(abs) {
+                    Ok(cur) => {
+                        return Ok(Swap::Conflict(ContentHash::of(&cur), disk_text(&cur), None));
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => continue,
                     Err(e) => return Err(io(e)),
                 }
             }
@@ -389,7 +507,7 @@ impl<F: Fs> Vault<F> {
                         Err(e) => return Err(io(e)),
                     };
                     let dh = ContentHash::of(&cur);
-                    if dh != req.base && !req.force {
+                    if cas.base != Some(dh) && !cas.force {
                         return Ok(Swap::Conflict(dh, disk_text(&cur), None));
                     }
                     self.fs.rename(tmp, abs, false).map_err(io)?;
@@ -401,7 +519,7 @@ impl<F: Fs> Vault<F> {
             tmp_state.set(Tmp::Displaced { note_is_ours: true });
             let dbytes = self.fs.read(tmp).map_err(io)?;
             let dh = ContentHash::of(&dbytes);
-            if dh == req.base || req.force {
+            if cas.base == Some(dh) || cas.force {
                 let kept = self.keep_displaced(abs, tmp, ours);
                 tmp_state.set(Tmp::Ours); // moved away: nothing left to keep
                 return Ok(Swap::Saved(Some(kept)));
@@ -732,6 +850,193 @@ mod tests {
         };
         assert_ne!(d, d2);
         assert_eq!(v.fs().read(&d).unwrap(), b"old\n");
+    }
+
+    fn vp(s: &str) -> VaultPath {
+        VaultPath::from_rel(s).unwrap()
+    }
+
+    #[test]
+    fn write_path_cas_writes_and_leaves_displaced() {
+        let (v, o) = mem_vault(b"old\n");
+        let r = v.write_path(&vp("a.md"), Some(o.hash), b"new\n").unwrap();
+        let WriteOutcome::Written {
+            hash,
+            displaced: Some(d),
+        } = r
+        else {
+            panic!("{r:?}")
+        };
+        assert_eq!(hash, ContentHash::of(b"new\n"));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"new\n");
+        assert_eq!(v.fs().read(&d).unwrap(), b"old\n");
+    }
+
+    #[test]
+    fn write_path_stale_is_refused_with_current_hash() {
+        let (v, o) = mem_vault(b"old\n");
+        v.fs().write(Path::new(A), b"external\n");
+        let r = v.write_path(&vp("a.md"), Some(o.hash), b"mine\n").unwrap();
+        assert_eq!(
+            r,
+            WriteOutcome::Stale {
+                current: Some(ContentHash::of(b"external\n")),
+                displaced: None
+            }
+        );
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"external\n");
+        only_a(&v);
+    }
+
+    #[test]
+    fn write_path_stale_when_changed_between_check_and_swap() {
+        let (v, o) = mem_vault(b"old\n");
+        v.fs().set_hook(once(Hook::BeforeExchange, |fs| {
+            fs.write(Path::new(A), b"app save")
+        }));
+        let r = v.write_path(&vp("a.md"), Some(o.hash), b"agent\n").unwrap();
+        assert_eq!(
+            r,
+            WriteOutcome::Stale {
+                current: Some(ContentHash::of(b"app save")),
+                displaced: None
+            }
+        );
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"app save");
+        only_a(&v);
+    }
+
+    #[test]
+    fn write_path_missing_file_is_stale_unless_expect_none() {
+        let fs = MemFs::new();
+        let v = Vault::new(PathBuf::from("/"), fs).without_symlink_check();
+        let h = ContentHash::of(b"x");
+        let r = v.write_path(&vp("n.md"), Some(h), b"y").unwrap();
+        assert_eq!(
+            r,
+            WriteOutcome::Stale {
+                current: None,
+                displaced: None
+            }
+        );
+        assert!(v.fs().files().is_empty());
+        // Create, including the missing parent folder.
+        let r = v.write_path(&vp("sub/n.md"), None, b"y").unwrap();
+        assert_eq!(
+            r,
+            WriteOutcome::Written {
+                hash: ContentHash::of(b"y"),
+                displaced: None
+            }
+        );
+        assert_eq!(v.fs().read(Path::new("/sub/n.md")).unwrap(), b"y");
+        // Creating over an existing file is refused and keeps it.
+        let r = v.write_path(&vp("sub/n.md"), None, b"z").unwrap();
+        assert_eq!(
+            r,
+            WriteOutcome::Stale {
+                current: Some(ContentHash::of(b"y")),
+                displaced: None
+            }
+        );
+        assert_eq!(v.fs().read(Path::new("/sub/n.md")).unwrap(), b"y");
+        assert_eq!(v.fs().files().len(), 1);
+    }
+
+    #[test]
+    fn write_path_create_loses_race_against_new_file() {
+        let fs = MemFs::new();
+        let v = Vault::new(PathBuf::from("/"), fs).without_symlink_check();
+        v.fs().set_hook(once(Hook::BeforeRename, |fs| {
+            fs.write(Path::new("/n.md"), b"theirs")
+        }));
+        let r = v.write_path(&vp("n.md"), None, b"mine").unwrap();
+        assert_eq!(
+            r,
+            WriteOutcome::Stale {
+                current: Some(ContentHash::of(b"theirs")),
+                displaced: None
+            }
+        );
+        assert_eq!(v.fs().read(Path::new("/n.md")).unwrap(), b"theirs");
+        assert_eq!(v.fs().files().len(), 1);
+    }
+
+    #[test]
+    fn write_path_without_exchange_checks_and_replaces() {
+        let (v, o) = mem_vault(b"old\n");
+        v.fs().set_exchange_supported(false);
+        let r = v.write_path(&vp("a.md"), Some(o.hash), b"new\n").unwrap();
+        assert!(matches!(r, WriteOutcome::Written { .. }));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"new\n");
+        let r = v.write_path(&vp("a.md"), Some(o.hash), b"newer\n").unwrap();
+        assert!(matches!(r, WriteOutcome::Stale { .. }));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"new\n");
+    }
+
+    #[test]
+    fn write_path_equal_bytes_is_written_with_same_hash() {
+        let (v, o) = mem_vault(b"same\n");
+        let r = v.write_path(&vp("a.md"), Some(o.hash), b"same\n").unwrap();
+        let WriteOutcome::Written { hash, .. } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(hash, o.hash);
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"same\n");
+    }
+
+    #[test]
+    fn write_path_does_not_touch_open_doc_state() {
+        let (mut v, o) = mem_vault(b"old\n");
+        let before = v.doc(o.id).unwrap();
+        v.write_path(&vp("a.md"), Some(o.hash), b"agent\n").unwrap();
+        // The doc still believes in the old disk content: the watcher must report
+        // the agent write as external.
+        assert_eq!(v.doc(o.id).unwrap(), before);
+        // An app save based on the old hash gets a conflict; both texts survive.
+        let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
+        let SaveOutcome::Conflict {
+            disk, disk_text, ..
+        } = r
+        else {
+            panic!("{r:?}")
+        };
+        assert_eq!(disk, ContentHash::of(b"agent\n"));
+        assert_eq!(disk_text.as_deref(), Some("agent\n"));
+        assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"agent\n");
+        // Only the agent's displaced file is left next to the note.
+        assert_eq!(v.fs().files().len(), 2);
+    }
+
+    #[test]
+    fn write_path_resolves_symlink_target_inside_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("real.md"), "old\n").unwrap();
+        std::os::unix::fs::symlink("real.md", root.join("link.md")).unwrap();
+        let v = Vault::new(root.clone(), crate::fs::RealFs);
+        let h = ContentHash::of(b"old\n");
+        let r = v.write_path(&vp("link.md"), Some(h), b"new\n").unwrap();
+        assert!(matches!(r, WriteOutcome::Written { .. }));
+        assert!(
+            root.join("link.md")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(root.join("real.md")).unwrap(), b"new\n");
+        let r = v.write_path(&vp("link.md"), Some(h), b"again\n").unwrap();
+        assert!(matches!(r, WriteOutcome::Stale { .. }));
+        // A link leaving the vault is refused.
+        let out = tempfile::tempdir().unwrap();
+        std::fs::write(out.path().join("o.md"), "o\n").unwrap();
+        std::os::unix::fs::symlink(out.path().join("o.md"), root.join("bad.md")).unwrap();
+        let e = v
+            .write_path(&vp("bad.md"), Some(ContentHash::of(b"o\n")), b"x")
+            .unwrap_err();
+        assert!(matches!(e, VaultError::Path(PathError::Escapes)), "{e:?}");
+        assert_eq!(std::fs::read(out.path().join("o.md")).unwrap(), b"o\n");
     }
 
     #[test]
