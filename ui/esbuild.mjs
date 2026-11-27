@@ -7,12 +7,16 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(root, "dist");
 const options = {
   entryPoints: [path.join(root, "src/main.ts")],
-  outfile: path.join(dist, "main.js"),
+  outdir: dist,
+  entryNames: "main",
+  chunkNames: "chunks/[name]-[hash]",
+  assetNames: "assets/[name]-[hash]",
+  splitting: true,
   format: "esm",
   bundle: true,
   sourcemap: true,
   minify: true,
-  loader: { ".css": "css" },
+  loader: { ".css": "css", ".woff2": "file", ".woff": "file", ".ttf": "file" },
   target: "es2022",
 };
 
