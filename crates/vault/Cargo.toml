@@ -18,3 +18,10 @@ tempfile = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+[[bin]]
+name = "yantt-save-loop"
+path = "src/bin/save_loop.rs"
+required-features = ["fault-inject"]
+test = false
+doc = false
