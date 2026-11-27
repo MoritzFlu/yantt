@@ -1,10 +1,12 @@
 //! Document metadata needed to write a file back unchanged.
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// Line-ending style of a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(export)]
 pub enum Eol {
     /// `\n`.
     Lf,
@@ -29,8 +31,9 @@ impl Eol {
 }
 
 /// Facts about a file needed to write it back unchanged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct DocMeta {
     /// Line-ending style.
     pub eol: Eol,
@@ -41,7 +44,8 @@ pub struct DocMeta {
 }
 
 /// Identifier of an open document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export, type = "number")]
 pub struct DocId(pub u32);
 
 /// Detects metadata from raw file bytes.

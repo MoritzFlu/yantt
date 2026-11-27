@@ -6,11 +6,11 @@ describe("ipc", () => {
     const calls: unknown[] = [];
     setInvoke(async (cmd, args) => {
       calls.push([cmd, args]);
-      return 42;
+      return { type: "ok" };
     });
-    const r = await dispatch<number>({ kind: "x" });
-    expect(r).toBe(42);
-    expect(calls).toEqual([["dispatch", { cmd: { kind: "x" } }]]);
+    const r = await dispatch({ type: "getStartup" });
+    expect(r).toEqual({ type: "ok" });
+    expect(calls).toEqual([["dispatch", { cmd: { type: "getStartup" } }]]);
   });
 
   it("delivers events and supports unsubscribe", () => {

@@ -3,7 +3,9 @@
 pub mod doc;
 pub mod hash;
 pub mod path;
+pub mod protocol;
 
 pub use doc::{DocId, DocMeta, Eol, detect};
 pub use hash::ContentHash;
 pub use path::{PathError, VaultPath};
+pub use protocol::{Cmd, CoreEvent, DirEntry, Reply, ThemePayload, UiError, UiErrorKind};

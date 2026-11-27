@@ -4,7 +4,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 /// blake3 hash of file content. Serialised as lowercase hex (64 chars).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ts_rs::TS)]
+#[ts(export, type = "string")]
 pub struct ContentHash([u8; 32]);
 
 impl ContentHash {

@@ -1,3 +1,5 @@
+import type { Cmd, Reply } from "./gen";
+
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 let invokeImpl: Invoke = async () => {
@@ -8,8 +10,8 @@ export function setInvoke(f: Invoke): void {
   invokeImpl = f;
 }
 
-export function dispatch<R = unknown>(command: unknown): Promise<R> {
-  return invokeImpl("dispatch", { cmd: command }) as Promise<R>;
+export function dispatch(cmd: Cmd): Promise<Reply> {
+  return invokeImpl("dispatch", { cmd }) as Promise<Reply>;
 }
 
 export type EventHandler = (payload: unknown) => void;

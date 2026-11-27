@@ -4,7 +4,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::{Path, PathBuf};
 
 /// A path relative to the notes folder root, stored with `/` separators.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, ts_rs::TS)]
+#[ts(export, type = "string")]
 pub struct VaultPath(String);
 
 /// Reasons a path is rejected.
