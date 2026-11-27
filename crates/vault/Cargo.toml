@@ -7,3 +7,14 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+fault-inject = []
+
+[dependencies]
+yantt-core-types = { path = "../core-types" }
+thiserror = { workspace = true }
+tempfile = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

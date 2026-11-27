@@ -584,6 +584,12 @@ dependencies = [
 [[package]]
 name = "yantt-vault"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "tempfile",
+ "thiserror",
+ "yantt-core-types",
+]
 
 [[package]]
 name = "zmij"

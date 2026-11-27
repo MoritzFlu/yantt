@@ -1,7 +1,6 @@
 //! Notes folder access: open, save, first-run setup.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn builds() {}
-}
+pub mod error;
+pub mod fs;
+
+pub use error::VaultError;
