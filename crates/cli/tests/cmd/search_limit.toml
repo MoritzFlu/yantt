@@ -1,0 +1,13 @@
+bin.name = "yantt"
+args = "--limit 2 search gadget"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+gadget1.md\t1\tGadget 1\t\t\t# Gadget 1
+gadget2.md\t1\tGadget 2\t\t\t# Gadget 2
++3 more
+"""
+stderr = ""

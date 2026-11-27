@@ -1,0 +1,14 @@
+bin.name = "yantt"
+args = "append-section alpha.md --expect 9ad178cb99ce9770a2821d8a0e757698b4caa0e85567a5eb0b0516c18b2091ae --heading Details"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdin = """
+Added.
+"""
+stdout = """
+ok\t577fa0689713abe77fa0ed4e0e179069a04478bfe8e69d1455eedc595fc1836a
+"""
+stderr = ""

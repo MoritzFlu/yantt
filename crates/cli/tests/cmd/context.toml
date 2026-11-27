@@ -1,0 +1,11 @@
+bin.name = "yantt"
+args = "context"
+status.code = 4
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = ""
+stderr = """
+context needs the running app
+"""

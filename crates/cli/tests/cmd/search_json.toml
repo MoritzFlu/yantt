@@ -1,0 +1,11 @@
+bin.name = "yantt"
+args = "--json --limit 1 search widgets"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+{"hits":[{"line":7,"path":"projects/beta.md","snippet":"Widgets again, and widgets, and more widgets.","title":"Beta","topics":["rust"],"type":"project"}],"op":"search","partial":false,"total":2}
+"""
+stderr = ""

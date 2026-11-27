@@ -1,0 +1,15 @@
+bin.name = "yantt"
+args = "get alpha.md#details"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+hash\t9ad178cb99ce9770a2821d8a0e757698b4caa0e85567a5eb0b0516c18b2091ae\tlines\t10-13
+## Details
+
+Widgets are small.
+
+"""
+stderr = ""

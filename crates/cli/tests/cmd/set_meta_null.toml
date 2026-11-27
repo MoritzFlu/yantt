@@ -1,0 +1,11 @@
+bin.name = "yantt"
+args = "set-meta alpha.md --expect 9ad178cb99ce9770a2821d8a0e757698b4caa0e85567a5eb0b0516c18b2091ae --null type"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+ok\t9e8c90b73e473a4750b89621d036cd9cfd7aaf63f8039ccde9aa2076d5a70bf9
+"""
+stderr = ""

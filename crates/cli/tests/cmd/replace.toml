@@ -1,0 +1,14 @@
+bin.name = "yantt"
+args = "replace gadget1.md --expect 91c7ce9eb837513769fda853c75d7509589ef2df79d07ef5d4432fd905b05436 --lines 3-3"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdin = """
+Changed line.
+"""
+stdout = """
+ok\t656726cc3c4e80acc7fee024c07061f086100df59e4f6d037669895405ea7511
+"""
+stderr = ""

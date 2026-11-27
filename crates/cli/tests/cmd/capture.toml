@@ -1,0 +1,14 @@
+bin.name = "yantt"
+args = "capture Hello --type idea --topic rust --topic x"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdin = """
+Body text.
+"""
+stdout = """
+ok\t[..]\tinbox/[..]-hello.md
+"""
+stderr = ""

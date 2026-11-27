@@ -1,0 +1,29 @@
+[package]
+name = "yantt-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "yantt"
+path = "src/main.rs"
+
+[dependencies]
+yantt-core-types = { path = "../core-types" }
+yantt-vault = { path = "../vault" }
+yantt-index = { path = "../index" }
+yantt-ops = { path = "../ops" }
+clap = { workspace = true }
+serde_json = { workspace = true }
+rustix = { workspace = true }
+
+[dev-dependencies]
+trycmd = { workspace = true }
+tempfile = { workspace = true }
+yantt-ops = { path = "../ops" }
+rustix = { workspace = true }
+serde_json = { workspace = true }

@@ -13,6 +13,7 @@ yantt-core-types = { path = "../core-types" }
 yantt-vault = { path = "../vault" }
 yantt-index = { path = "../index" }
 serde = { workspace = true }
+blake3 = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

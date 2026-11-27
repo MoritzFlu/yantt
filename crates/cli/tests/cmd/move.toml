@@ -1,0 +1,12 @@
+bin.name = "yantt"
+args = "move alpha.md renamed.md"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+ok\trenamed.md
+updated\tprojects/beta.md
+"""
+stderr = ""

@@ -1,0 +1,372 @@
+//! `yantt`: agent operations on a notes folder, via the running app or directly.
+
+mod render;
+mod transport;
+
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use transport::{Transport, TransportError};
+use yantt_core_types::{ContentHash, VaultPath};
+use yantt_index::Index;
+use yantt_ops::{MetaValue, OpsCtx, OpsError, Request, Response, handle};
+use yantt_vault::Vault;
+use yantt_vault::fs::RealFs;
+
+const EXIT_NO_MATCH: u8 = 1;
+const EXIT_STALE: u8 = 3;
+const EXIT_UNAVAILABLE: u8 = 4;
+const EXIT_IO: u8 = 5;
+const EXIT_INVALID: u8 = 6;
+
+#[derive(Parser)]
+#[command(
+    name = "yantt",
+    version,
+    about = "Agent operations on a yantt notes folder"
+)]
+struct Cli {
+    /// Notes folder (default: $YANTT_VAULT, else the folder the app opened last).
+    #[arg(long, global = true, value_name = "DIR")]
+    vault: Option<PathBuf>,
+    /// Print the response as JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Maximum search hits.
+    #[arg(long, global = true, default_value_t = 20, value_name = "N")]
+    limit: usize,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Search notes.
+    Search {
+        /// Query words (see the query syntax).
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// List the headings of a note.
+    Outline {
+        #[arg(value_parser = parse_path)]
+        path: VaultPath,
+    },
+    /// Read a note: `path`, `path#heading` or `path:a-b`.
+    Get { target: String },
+    /// Replace a line range or the whole note with stdin.
+    Replace {
+        #[arg(value_parser = parse_path)]
+        path: VaultPath,
+        /// Hash the edit is based on.
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+        /// Lines `a-b` (1-based, inclusive) or `a`.
+        #[arg(long, value_parser = parse_lines)]
+        lines: Option<(u32, u32)>,
+    },
+    /// Append stdin to the end of a section.
+    AppendSection {
+        #[arg(value_parser = parse_path)]
+        path: VaultPath,
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+        /// Heading text or slug (`## Text` creates it at that level).
+        #[arg(long)]
+        heading: String,
+    },
+    /// Set or delete a frontmatter key.
+    SetMeta {
+        #[arg(value_parser = parse_path)]
+        path: VaultPath,
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+        key: String,
+        /// One value is a string, several make a list.
+        #[arg(conflicts_with = "null")]
+        value: Vec<String>,
+        /// Delete the key.
+        #[arg(long)]
+        null: bool,
+    },
+    /// Rename a note and fix the links to it.
+    Move {
+        #[arg(value_parser = parse_path)]
+        from: VaultPath,
+        #[arg(value_parser = parse_path)]
+        to: VaultPath,
+        #[arg(long, value_parser = parse_hash)]
+        expect: Option<ContentHash>,
+    },
+    /// Notes linking to a note.
+    Backlinks {
+        #[arg(value_parser = parse_path)]
+        path: VaultPath,
+    },
+    /// Create an inbox note (body from stdin).
+    Capture {
+        title: String,
+        #[arg(long = "type")]
+        type_: Option<String>,
+        /// Topic; repeatable.
+        #[arg(long = "topic")]
+        topics: Vec<String>,
+    },
+    /// Render a template.
+    Template {
+        name: String,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Active note and selection of the app (needs the running app).
+    Context,
+}
+
+fn parse_path(s: &str) -> Result<VaultPath, String> {
+    VaultPath::from_rel(s).map_err(|e| e.to_string())
+}
+
+fn parse_hash(s: &str) -> Result<ContentHash, String> {
+    ContentHash::from_hex(s).ok_or_else(|| "expected a 64-digit hex hash".to_owned())
+}
+
+fn parse_lines(s: &str) -> Result<(u32, u32), String> {
+    let bad = || "expected a-b or a (1-based line numbers)".to_owned();
+    let (a, b) = s.split_once('-').unwrap_or((s, s));
+    let a: u32 = a.parse().map_err(|_| bad())?;
+    let b: u32 = b.parse().map_err(|_| bad())?;
+    if a == 0 || b < a {
+        return Err(bad());
+    }
+    Ok((a, b))
+}
+
+/// A failed run: message for stderr and exit code.
+struct Fail(String, u8);
+
+impl From<TransportError> for Fail {
+    fn from(e: TransportError) -> Self {
+        match e {
+            TransportError::Unavailable(m) => Fail(m, EXIT_UNAVAILABLE),
+            TransportError::Io(m) => Fail(m, EXIT_IO),
+        }
+    }
+}
+
+impl From<OpsError> for Fail {
+    fn from(e: OpsError) -> Self {
+        let code = match e {
+            OpsError::Stale { .. } => EXIT_STALE,
+            OpsError::Io { .. } => EXIT_IO,
+            _ => EXIT_INVALID,
+        };
+        let msg = match &e {
+            OpsError::Stale { current } => match current {
+                Some(h) => format!("stale: current={h}"),
+                None => "stale: current=none".to_owned(),
+            },
+            other => other.to_string(),
+        };
+        Fail(msg, code)
+    }
+}
+
+fn state_file() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/state")))?;
+    Some(base.join("yantt/state.json"))
+}
+
+/// The vault of the app's state file (only the `vault` field is read).
+fn persisted_vault() -> Option<PathBuf> {
+    let v: Value = serde_json::from_slice(&std::fs::read(state_file()?).ok()?).ok()?;
+    v.get("vault")?.as_str().map(PathBuf::from)
+}
+
+fn vault_dir(cli: &Cli) -> Result<PathBuf, Fail> {
+    cli.vault
+        .clone()
+        .or_else(|| {
+            std::env::var_os("YANTT_VAULT")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(persisted_vault)
+        .ok_or_else(|| {
+            Fail(
+                "no vault: use --vault, set YANTT_VAULT or open one in the app".into(),
+                2,
+            )
+        })
+}
+
+fn read_stdin() -> Result<String, Fail> {
+    let mut s = String::new();
+    std::io::stdin()
+        .read_to_string(&mut s)
+        .map_err(|e| Fail(format!("stdin: {e}"), EXIT_IO))?;
+    Ok(s)
+}
+
+fn build_request(cli: &Cli) -> Result<Option<Request>, Fail> {
+    Ok(Some(match &cli.cmd {
+        Cmd::Search { query } => Request::Search {
+            query: query.join(" "),
+            limit: Some(cli.limit),
+        },
+        Cmd::Outline { path } => Request::Outline { path: path.clone() },
+        Cmd::Get { target } => Request::Get {
+            target: target.clone(),
+        },
+        Cmd::Replace {
+            path,
+            expect,
+            lines,
+        } => Request::Replace {
+            path: path.clone(),
+            expect: *expect,
+            from_line: lines.map(|l| l.0),
+            to_line: lines.map(|l| l.1),
+            text: read_stdin()?,
+        },
+        Cmd::AppendSection {
+            path,
+            expect,
+            heading,
+        } => Request::AppendSection {
+            path: path.clone(),
+            expect: *expect,
+            heading: heading.clone(),
+            text: read_stdin()?,
+        },
+        Cmd::SetMeta {
+            path,
+            expect,
+            key,
+            value,
+            null,
+        } => {
+            let value = match (value.as_slice(), null) {
+                (_, true) => None,
+                ([], false) => {
+                    return Err(Fail("set-meta needs a value or --null".into(), 2));
+                }
+                ([one], false) => Some(MetaValue::Str(one.clone())),
+                (many, false) => Some(MetaValue::List(many.to_vec())),
+            };
+            Request::SetMeta {
+                path: path.clone(),
+                expect: *expect,
+                key: key.clone(),
+                value,
+            }
+        }
+        Cmd::Move { from, to, expect } => Request::Move {
+            from: from.clone(),
+            to: to.clone(),
+            expect: *expect,
+        },
+        Cmd::Backlinks { path } => Request::Backlinks { path: path.clone() },
+        Cmd::Capture {
+            title,
+            type_,
+            topics,
+        } => {
+            let body = if std::io::stdin().is_terminal() {
+                None
+            } else {
+                Some(read_stdin()?).filter(|b| !b.trim().is_empty())
+            };
+            Request::Capture {
+                title: title.clone(),
+                type_: type_.clone(),
+                topics: (!topics.is_empty()).then(|| topics.clone()),
+                body,
+            }
+        }
+        Cmd::Template { name, title } => Request::Template {
+            name: name.clone(),
+            title: title.clone(),
+        },
+        Cmd::Context => return Ok(None),
+    }))
+}
+
+fn run(cli: &Cli) -> Result<ExitCode, Fail> {
+    let root = vault_dir(cli)?
+        .canonicalize()
+        .map_err(|e| Fail(format!("vault: {e}"), EXIT_IO))?;
+    let req = build_request(cli)?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let mut transport = transport::connect(&root, runtime.as_deref())?;
+
+    let (resp, raw): (Option<Response>, Value) = match (&mut transport, req) {
+        (Transport::Direct(_), None) => {
+            return Err(Fail(
+                "context needs the running app".into(),
+                EXIT_UNAVAILABLE,
+            ));
+        }
+        (Transport::Direct(_), Some(req)) => {
+            let vault = Vault::new(root.clone(), RealFs);
+            let index = Index::build(root, Arc::new(RealFs));
+            let r = handle(&OpsCtx::new(&vault, &index), req)?;
+            let raw = serde_json::to_value(&r).expect("response serialises");
+            (Some(r), raw)
+        }
+        (Transport::Socket(c), req) => {
+            let wire = match &req {
+                Some(r) => serde_json::to_value(r).expect("request serialises"),
+                None => json!({ "op": "context" }),
+            };
+            let raw = c.call(&wire)??;
+            let resp = req.and_then(|_| serde_json::from_value::<Response>(raw.clone()).ok());
+            (resp, raw)
+        }
+    };
+
+    let mut out = std::io::stdout().lock();
+    let mut code = 0;
+    if cli.json {
+        let _ = writeln!(out, "{raw}");
+        if let Some(Response::Search { hits, .. }) = &resp {
+            if hits.is_empty() {
+                code = EXIT_NO_MATCH;
+            }
+        } else if let Some(Response::Backlinks { backlinks }) = &resp
+            && backlinks.is_empty()
+        {
+            code = EXIT_NO_MATCH;
+        }
+    } else if let Some(r) = &resp {
+        let (text, empty) = render::render(r);
+        let _ = out.write_all(text.as_bytes());
+        if empty {
+            code = EXIT_NO_MATCH;
+        }
+    } else {
+        let _ = writeln!(out, "{raw}");
+    }
+    if let Some(Response::Search { partial: true, .. }) = resp {
+        eprintln!("partial: search hit its time cap, results are incomplete");
+    }
+    Ok(ExitCode::from(code))
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(&cli) {
+        Ok(c) => c,
+        Err(Fail(msg, code)) => {
+            eprintln!("{msg}");
+            ExitCode::from(code)
+        }
+    }
+}

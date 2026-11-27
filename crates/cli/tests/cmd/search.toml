@@ -1,0 +1,12 @@
+bin.name = "yantt"
+args = "search widgets"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+projects/beta.md\t7\tBeta\tproject\trust\tWidgets again, and widgets, and more widgets.
+alpha.md\t8\tAlpha Note\tidea\trust,notes\tIntro about widgets.
+"""
+stderr = ""

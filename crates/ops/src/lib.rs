@@ -14,6 +14,7 @@ mod error;
 mod meta;
 mod mv;
 mod read;
+pub mod wire;
 
 pub use clock::{Civil, now_utc};
 pub use error::OpsError;
