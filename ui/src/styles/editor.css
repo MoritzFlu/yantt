@@ -82,3 +82,54 @@
     animation: none;
   }
 }
+
+/* Focus mode: lines outside the cursor's paragraph are dimmed, no active-line highlight. */
+.cm-editor.y-focus .cm-activeLine {
+  background-color: transparent;
+}
+.cm-editor .cm-line.y-dim {
+  opacity: var(--y-focus-dim, 0.35);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cm-editor.y-focus .cm-line {
+    transition: opacity 120ms ease-out;
+  }
+}
+
+/* Outline view (Context bar). */
+.y-outline {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+  overflow: auto;
+  height: 100%;
+  box-sizing: border-box;
+  color: var(--y-ui-fg);
+}
+.y-outline-item {
+  display: block;
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 12px 2px calc(12px + var(--y-outline-level, 0) * 12px);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--y-ui-fg-muted);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.y-outline-item:hover {
+  background: var(--y-ui-selection);
+}
+.y-outline-item.y-current {
+  color: var(--y-ui-fg);
+  font-weight: 600;
+}
+.y-outline-item:focus-visible {
+  outline: 1px solid var(--y-accent);
+  outline-offset: -1px;
+}

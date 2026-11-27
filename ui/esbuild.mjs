@@ -18,6 +18,8 @@ const options = {
   minify: true,
   loader: { ".css": "css", ".woff2": "file", ".woff": "file", ".ttf": "file" },
   target: "es2022",
+  // Debug handle (src/devhandle.ts) only with YANTT_DEV=1; release builds strip it.
+  define: { __YANTT_DEV__: process.env.YANTT_DEV === "1" ? "true" : "false" },
 };
 
 async function copyHtml() {

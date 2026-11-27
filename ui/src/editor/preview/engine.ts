@@ -1,3 +1,4 @@
+import { notePath } from "./note-path";
 import { type EditorState, type Range } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -62,7 +63,7 @@ class PreviewPlugin {
   }
 
   update(u: ViewUpdate): void {
-    const changed = u.docChanged || u.viewportChanged || u.selectionSet || this.stale;
+    const changed = u.docChanged || u.viewportChanged || u.selectionSet || this.stale || u.startState.facet(notePath) !== u.state.facet(notePath);
     if (!changed) return;
     if (u.view.composing) {
       // Keep the DOM under the IME stable: only map, rebuild after compositionend.

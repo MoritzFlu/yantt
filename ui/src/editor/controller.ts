@@ -6,7 +6,7 @@ import type { Recovery } from "../gen/Recovery";
 import { AutoSaver, type ConflictInfo, type SaveStatus, type SaveTransport } from "./autosave";
 import { Banner, type BannerSpec } from "./banner";
 import { changedRegion, unifiedDiff } from "./diff";
-import { createEditor } from "./editor-view";
+import { createEditor, setNotePath } from "./editor-view";
 import { markSeenChanges, recoveryBanner, replaceAll } from "./recovery";
 import { addMarksEffects, clearExternalMarks, externalChange, type MarkRange } from "./marks";
 
@@ -176,6 +176,7 @@ export class EditorController {
 
   onDocMoved(path: string): void {
     this.path = path;
+    setNotePath(this.view, path);
     this.o.onMoved?.(this);
   }
 

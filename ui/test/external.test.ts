@@ -6,6 +6,7 @@ import { EditorController } from "../src/editor/controller";
 import { allTracked, controllerFor, registerController, unregisterController } from "../src/editor/controllers";
 import { addExternalMarks, externalMarkCount } from "../src/editor/marks";
 import { emitCoreEvent, setInvoke } from "../src/ipc";
+import { notePath } from "../src/editor/preview/note-path";
 import { commands, runCommand, views } from "../src/registry";
 import { setDockApi } from "../src/shell/api";
 import { registerEditorView } from "../src/views/editor";
@@ -251,6 +252,7 @@ describe("moved", () => {
     expect(c.path).toBe("old.md");
     emitCoreEvent({ type: "docMoved", data: { id: 7, path: "sub/new.md" } });
     expect(c.path).toBe("sub/new.md");
+    expect(c.view.state.facet(notePath)).toBe("sub/new.md");
     expect(setTitle).toHaveBeenCalledWith("new");
     expect(updateParameters).toHaveBeenCalledWith({ path: "sub/new.md" });
     expect(c.banner.shown).toBe(false);

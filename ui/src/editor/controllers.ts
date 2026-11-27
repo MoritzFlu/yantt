@@ -25,7 +25,10 @@ export function registerController(c: EditorController): void {
 export function unregisterController(c: EditorController): void {
   if (byId.get(c.docId) === c) byId.delete(c.docId);
   tracked.delete(c);
-  if (activeController === c) activeController = null;
+  if (activeController === c) {
+    activeController = null;
+    notifyActive();
+  }
   if (lastFocused === c) lastFocused = null;
 }
 
@@ -50,9 +53,23 @@ export function allTracked(): Tracked[] {
   return [...tracked];
 }
 
+const activeListeners = new Set<(c: EditorController | null) => void>();
+
+function notifyActive(): void {
+  for (const f of [...activeListeners]) f(activeController);
+}
+
+/** Calls `f` whenever the active editor changes (focus, open, close); returns an unsubscribe. */
+export function onActiveEditorChange(f: (c: EditorController | null) => void): () => void {
+  activeListeners.add(f);
+  return () => void activeListeners.delete(f);
+}
+
 export function setActiveController(c: EditorController | null): void {
+  const changed = activeController !== c;
   activeController = c;
   if (c) lastFocused = c;
+  if (changed) notifyActive();
 }
 
 export function activeEditor(): EditorController | null {

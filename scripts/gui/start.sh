@@ -24,7 +24,7 @@ printf '{"version":1,"vault":"%s","theme":null}\n' "$NOTES" >"$GUI_DIR/state/yan
 
 if (( BUILD )); then
   [[ -d "$REPO/ui/node_modules" ]] || npm --prefix "$REPO/ui" install
-  npm --prefix "$REPO/ui" run build >"$GUI_DIR/build.log" 2>&1
+  YANTT_DEV=1 npm --prefix "$REPO/ui" run build >"$GUI_DIR/build.log" 2>&1
   (cd "$REPO" && cargo build -p yantt-app --features devhook >>"$GUI_DIR/build.log" 2>&1) \
     || { echo "build failed, see $GUI_DIR/build.log"; exit 1; }
 fi

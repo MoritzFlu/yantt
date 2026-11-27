@@ -74,8 +74,8 @@ export function defaultLayout(api: DockviewApi): void {
   });
   api.addPanel({
     id: "context",
-    component: "placeholder",
-    title: "Note",
+    component: "outline",
+    title: "Outline",
     initialWidth: 300,
     position: { direction: "right" },
   });

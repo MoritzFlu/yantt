@@ -1,4 +1,4 @@
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, highlightSpecialChars, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import type { DocMeta, Eol } from "../gen";
@@ -11,6 +11,14 @@ import { livePreview } from "./preview";
 import { previewHighlight } from "./preview/theme";
 import { notePath } from "./preview/note-path";
 import { externalChange, externalMarks } from "./marks";
+
+const notePathSlot = new WeakMap<EditorView, Compartment>();
+
+/** Updates the note path of an editor (after the note was renamed or moved). */
+export function setNotePath(view: EditorView, path: string): void {
+  const c = notePathSlot.get(view);
+  if (c) view.dispatch({ effects: c.reconfigure(notePath.of(path)) });
+}
 
 export function separatorFor(eol: Eol): string {
   switch (eol) {
@@ -47,6 +55,7 @@ const theme = EditorView.theme({
 });
 
 export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, onChange: () => void, path = ""): EditorView {
+  const pathSlot = new Compartment();
   const state = EditorState.create({
     doc: text,
     extensions: [
@@ -63,11 +72,13 @@ export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, o
       }),
       markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [MarkExtension, MathExtension] }),
       syntaxHighlighting(previewHighlight),
-      notePath.of(path),
+      pathSlot.of(notePath.of(path)),
       livePreview(),
       externalMarks(),
       theme,
     ],
   });
-  return new EditorView({ state, parent });
+  const view = new EditorView({ state, parent });
+  notePathSlot.set(view, pathSlot);
+  return view;
 }

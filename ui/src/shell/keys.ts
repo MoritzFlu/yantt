@@ -7,6 +7,13 @@ export function normalise(e: KeyboardEvent): string {
 
 /** Canonical spelling of a key combination written by a user ("ctrl+alt+t" -> "Ctrl+Alt+T"). */
 export function normaliseCombo(combo: string): string {
+  const t = combo.trim();
+  // A chord is several strokes separated by spaces ("ctrl+k z" -> "Ctrl+K Z").
+  if (/\s/.test(t) && !t.endsWith("+")) return t.split(/\s+/).map(normaliseStroke).join(" ");
+  return normaliseStroke(t);
+}
+
+function normaliseStroke(combo: string): string {
   const parts = combo.split("+").map((p) => p.trim());
   let key = parts.pop() ?? "";
   if (key === "" && parts.length > 0 && combo.trimEnd().endsWith("++")) key = "+";
@@ -52,9 +59,50 @@ export function bindingFor(id: string): string | undefined {
   return undefined;
 }
 
-/** Runs the command bound to the pressed key; returns true if handled. */
+/** How long the first stroke of a chord (Ctrl+K) waits for the second. */
+export const CHORD_TIMEOUT_MS = 1500;
+const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph"]);
+let armed: { first: string; timer: ReturnType<typeof setTimeout> } | null = null;
+
+/** The pending first stroke of a chord, if one is armed. */
+export function pendingChord(): string | null {
+  return armed?.first ?? null;
+}
+
+/** Disarms a pending chord. */
+export function disarmChord(): void {
+  if (armed) clearTimeout(armed.timer);
+  armed = null;
+}
+
+/**
+ * Runs the command bound to the pressed key; returns true if handled.
+ * Chords: a first stroke that starts a bound chord ("Ctrl+K" of "Ctrl+K Z") arms
+ * for CHORD_TIMEOUT_MS; the next stroke is matched as "<first> <stroke>".
+ * Escape, a timeout, or any non-matching stroke disarms; modifier-only
+ * keydowns are ignored while armed.
+ */
 export function handleKey(e: KeyboardEvent): boolean {
-  const id = keyTable().get(normalise(e));
+  if (MODIFIER_KEYS.has(e.key)) return false;
+  const stroke = normalise(e);
+  const table = keyTable();
+  if (armed) {
+    const first = armed.first;
+    disarmChord();
+    e.preventDefault();
+    if (stroke === "Escape") return true;
+    const id = table.get(`${first} ${stroke}`);
+    if (id !== undefined && commands.has(id)) void runCommand(id);
+    return true;
+  }
+  for (const combo of table.keys()) {
+    if (combo.startsWith(stroke + " ")) {
+      e.preventDefault();
+      armed = { first: stroke, timer: setTimeout(disarmChord, CHORD_TIMEOUT_MS) };
+      return true;
+    }
+  }
+  const id = table.get(stroke);
   if (id === undefined || !commands.has(id)) return false;
   e.preventDefault();
   void runCommand(id);

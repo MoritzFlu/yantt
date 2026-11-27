@@ -23,6 +23,10 @@ import { registerFormatCommands } from "./commands/format";
 import { loadConfig, applyConfig, registerPreferenceCommands } from "./config";
 import { handleCommandFinished, registerCommandOutputView } from "./commands/user-commands";
 import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
+import { registerOutlineView } from "./views/outline";
+import { registerFocusCommands } from "./editor/focus";
+import { registerReflowCommand } from "./commands/reflow";
+import "./devhandle";
 import type { CoreEvent, Reply, ThemePayload } from "./gen";
 
 window.addEventListener("DOMContentLoaded", async () => {
@@ -32,6 +36,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerViews();
   registerExplorerView();
   registerEditorView();
+  registerOutlineView();
+  registerFocusCommands();
+  registerReflowCommand();
   registerCommandOutputView();
   buildActivityBar(shell.activity);
   const dock = createDock(shell.dock, (side, visible) => {
