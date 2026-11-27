@@ -27,7 +27,7 @@ function muted(text: string, centered: boolean): View {
 }
 
 export function registerViews(): void {
-  views.register("welcome", () => muted("Open a note from the Explorer (Ctrl+P)", true));
+  views.register("welcome", () => muted("Open a note from the Explorer", true));
   views.register("placeholder", (p) => muted(String((p as { title?: string } | undefined)?.title ?? ""), false));
 }
 
