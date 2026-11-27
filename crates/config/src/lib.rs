@@ -1,0 +1,774 @@
+//! User configuration: `config.toml`, `keymap.toml`, `themes/*.toml` and `user.css`
+//! in the config directory.
+//!
+//! [`load_with`] never fails. A file that does not parse keeps its last good
+//! content (when the previous snapshot is passed) and adds a warning with
+//! `file:line:col`. Unknown keys are reported as warnings and otherwise ignored.
+
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use yantt_core_types::{
+    ConfigFileKind, ConfigPayload, EditorSettings, KeyBind, OutputMode, ThemeSummary,
+    UserCommandInfo,
+};
+use yantt_theme::{Appearance, Theme};
+
+/// Name of the main settings file.
+pub const CONFIG_FILE: &str = "config.toml";
+/// Name of the keymap file.
+pub const KEYMAP_FILE: &str = "keymap.toml";
+/// Name of the user stylesheet.
+pub const USER_CSS_FILE: &str = "user.css";
+/// Directory of user themes.
+pub const THEMES_DIR: &str = "themes";
+
+const DEFAULT_FONT_SIZE: u16 = 16;
+const DEFAULT_LINE_WIDTH: u16 = 72;
+const DEFAULT_TIMEOUT_S: u64 = 30;
+
+/// Picks the config directory: `YANTT_CONFIG_DIR`, else `$XDG_CONFIG_HOME/yantt`,
+/// else `~/.config/yantt`. Empty values count as unset.
+#[must_use]
+pub fn resolve_dir(
+    override_dir: Option<OsString>,
+    xdg: Option<OsString>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    let set = |v: Option<OsString>| v.filter(|s| !s.is_empty()).map(PathBuf::from);
+    if let Some(d) = set(override_dir) {
+        return d;
+    }
+    if let Some(d) = set(xdg) {
+        return d.join("yantt");
+    }
+    home.unwrap_or_else(|| PathBuf::from("."))
+        .join(".config/yantt")
+}
+
+/// The config directory of this process (see [`resolve_dir`]).
+#[must_use]
+pub fn config_dir() -> PathBuf {
+    resolve_dir(
+        std::env::var_os("YANTT_CONFIG_DIR"),
+        std::env::var_os("XDG_CONFIG_HOME"),
+        dirs::home_dir(),
+    )
+}
+
+/// Editor section of `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct EditorConfig {
+    /// Font size in px.
+    pub font_size: u16,
+    /// Text column width in characters.
+    pub line_width_ch: u16,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            font_size: DEFAULT_FONT_SIZE,
+            line_width_ch: DEFAULT_LINE_WIDTH,
+        }
+    }
+}
+
+/// A user command from `[[commands]]`. `run` is split into arguments by the app
+/// (shell-words syntax) and never passed to a shell.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UserCommand {
+    /// Name shown as `Run: <name>`.
+    pub name: String,
+    /// Program and arguments; may use `{file}`, `{selection}` and `{vault}`.
+    pub run: String,
+    /// Optional key binding, e.g. `Ctrl+Alt+T`.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Where the output goes.
+    #[serde(default)]
+    pub output: OutputMode,
+    /// Seconds before the process is killed.
+    #[serde(default = "default_timeout")]
+    pub timeout_s: u64,
+}
+
+fn default_timeout() -> u64 {
+    DEFAULT_TIMEOUT_S
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+/// Parsed `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Config {
+    /// Format version (1).
+    #[serde(default = "default_version")]
+    pub version: u32,
+    /// Editor settings.
+    #[serde(default)]
+    pub editor: EditorConfig,
+    /// Preferred theme id.
+    #[serde(default)]
+    pub theme: Option<String>,
+    /// User commands.
+    #[serde(default)]
+    pub commands: Vec<UserCommand>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            editor: EditorConfig::default(),
+            theme: None,
+            commands: Vec::new(),
+        }
+    }
+}
+
+/// Parsed `keymap.toml`: overrides in file order (a later bind of the same key wins).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Keymap {
+    /// `[[bind]]` entries; an empty `command` unbinds the key.
+    #[serde(default)]
+    pub bind: Vec<KeyBind>,
+}
+
+/// Everything read from the config directory.
+#[derive(Debug, Clone, Default)]
+pub struct ConfigSnapshot {
+    /// Settings and user commands.
+    pub config: Config,
+    /// Key overrides.
+    pub keymap: Keymap,
+    /// Contents of `user.css`.
+    pub user_css: Option<String>,
+    /// Builtin and user themes (a user theme replaces a builtin with the same id).
+    pub themes: Vec<ThemeSummary>,
+    /// Problems found while loading.
+    pub warnings: Vec<String>,
+    user_themes: BTreeMap<String, Theme>,
+}
+
+impl ConfigSnapshot {
+    /// A user theme by id (builtins are in `yantt_theme`).
+    #[must_use]
+    pub fn user_theme(&self, id: &str) -> Option<&Theme> {
+        self.user_themes.get(id)
+    }
+
+    /// The user command called `name`.
+    #[must_use]
+    pub fn command(&self, name: &str) -> Option<&UserCommand> {
+        self.config.commands.iter().find(|c| c.name == name)
+    }
+
+    /// The subset the UI needs.
+    #[must_use]
+    pub fn to_payload(&self) -> ConfigPayload {
+        ConfigPayload {
+            editor: EditorSettings {
+                font_size: self.config.editor.font_size,
+                line_width_ch: self.config.editor.line_width_ch,
+            },
+            keymap: self.keymap.bind.clone(),
+            user_css: self.user_css.clone(),
+            themes: self.themes.clone(),
+            commands: self
+                .config
+                .commands
+                .iter()
+                .map(|c| UserCommandInfo {
+                    name: c.name.clone(),
+                    key: c.key.clone(),
+                    output: c.output,
+                })
+                .collect(),
+            warnings: self.warnings.clone(),
+        }
+    }
+}
+
+/// Path of a configuration file inside `dir`.
+#[must_use]
+pub fn file_path(dir: &Path, which: ConfigFileKind) -> PathBuf {
+    dir.join(match which {
+        ConfigFileKind::Config => CONFIG_FILE,
+        ConfigFileKind::Keymap => KEYMAP_FILE,
+        ConfigFileKind::UserCss => USER_CSS_FILE,
+    })
+}
+
+/// Commented default content of a configuration file: every option documented,
+/// all of them commented out.
+#[must_use]
+pub fn default_file_text(which: ConfigFileKind) -> &'static str {
+    match which {
+        ConfigFileKind::Config => DEFAULT_CONFIG,
+        ConfigFileKind::Keymap => DEFAULT_KEYMAP,
+        ConfigFileKind::UserCss => DEFAULT_USER_CSS,
+    }
+}
+
+/// Creates the file with its commented default if it does not exist; returns its path.
+///
+/// # Errors
+/// Fails if the directory or the file cannot be created.
+pub fn ensure_file(dir: &Path, which: ConfigFileKind) -> io::Result<PathBuf> {
+    let path = file_path(dir, which);
+    std::fs::create_dir_all(dir)?;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut f) => {
+            io::Write::write_all(&mut f, default_file_text(which).as_bytes())?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    Ok(path)
+}
+
+const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with its default; remove the leading
+# "#" to change one. The file is reloaded when you save it.
+
+# Format version of this file.
+# version = 1
+
+# Id of the theme to use when none was picked from the command palette.
+# Builtin ids: "default", "catppuccin-latte", "catppuccin-mocha".
+# Your own themes go to themes/<id>.toml next to this file.
+# theme = "default"
+
+# [editor]
+# Font size of the editor text in px.
+# font_size = 16
+# Width of the text column in characters.
+# line_width_ch = 72
+
+# User commands appear in the command palette as "Run: <name>".
+# `run` is split into arguments like a shell would split it (quotes work), but
+# it is never run by a shell: no pipes, redirects, variables or globbing.
+# Inside an argument, {file} is the absolute path of the active note,
+# {selection} the selected text (one single argument, whatever it contains) and
+# {vault} the notes folder. The command runs in the notes folder.
+#
+# [[commands]]
+# name = "Word count"
+# run = "wc -w {file}"
+# key = "Ctrl+Alt+W"      # optional key binding
+# output = "notify"       # "notify" (toast) or "buffer" ("Command output" panel)
+# timeout_s = 30          # the process is killed after this many seconds
+"##;
+
+const DEFAULT_KEYMAP: &str = r#"# YANTT key bindings. Each [[bind]] gives a command (see the command palette;
+# ids such as "view.toggle.sidebar") a key, replacing its default key.
+# An empty command removes whatever is bound to the key.
+# The file is reloaded when you save it.
+#
+# [[bind]]
+# key = "Ctrl+Alt+T"
+# command = "view.toggle.panel"
+#
+# [[bind]]
+# key = "Ctrl+B"
+# command = ""
+"#;
+
+const DEFAULT_USER_CSS: &str = "/* YANTT user stylesheet: applied after the theme and reloaded when saved.\n   Colours are CSS variables such as --y-editor-bg and --y-ui-fg; override them\n   or style any element. Example:\n\n   :root { --y-editor-bg: #fdf6e3; }\n*/\n";
+
+/// Loads the config directory without a previous snapshot.
+#[must_use]
+pub fn load(dir: &Path) -> ConfigSnapshot {
+    load_with(dir, None)
+}
+
+/// Loads the config directory. Files that fail to parse keep their content from
+/// `prev` and add a warning.
+#[must_use]
+pub fn load_with(dir: &Path, prev: Option<&ConfigSnapshot>) -> ConfigSnapshot {
+    let mut warnings = Vec::new();
+    let mut config = load_toml::<Config>(
+        &dir.join(CONFIG_FILE),
+        CONFIG_FILE,
+        prev.map(|p| &p.config),
+        &mut warnings,
+        check_config,
+    );
+    let keymap = load_toml::<Keymap>(
+        &dir.join(KEYMAP_FILE),
+        KEYMAP_FILE,
+        prev.map(|p| &p.keymap),
+        &mut warnings,
+        check_keymap,
+    );
+    let user_css = match read_text(&dir.join(USER_CSS_FILE)) {
+        Ok(t) => t,
+        Err(e) => {
+            warnings.push(format!("{USER_CSS_FILE}: {e}"));
+            prev.and_then(|p| p.user_css.clone())
+        }
+    };
+    let (themes, user_themes) = load_themes(&dir.join(THEMES_DIR), prev, &mut warnings);
+    dedupe_commands(&mut config, &mut warnings);
+    ConfigSnapshot {
+        config,
+        keymap,
+        user_css,
+        themes,
+        warnings,
+        user_themes,
+    }
+}
+
+fn read_text(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read(path) {
+        Ok(b) => String::from_utf8(b)
+            .map(Some)
+            .map_err(|_| "not UTF-8 text".to_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn line_col(src: &str, offset: usize) -> (usize, usize) {
+    let end = offset.min(src.len());
+    let before = src.get(..end).unwrap_or("");
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    (line, col)
+}
+
+fn toml_error(name: &str, src: &str, e: &toml::de::Error) -> String {
+    match e.span() {
+        Some(span) => {
+            let (l, c) = line_col(src, span.start);
+            format!("{name}:{l}:{c}: {}", e.message())
+        }
+        None => format!("{name}: {}", e.message()),
+    }
+}
+
+/// Parses one TOML file into `T`; on any problem returns `prev` (or the default).
+fn load_toml<T: for<'de> Deserialize<'de> + Default + Clone>(
+    path: &Path,
+    name: &str,
+    prev: Option<&T>,
+    warnings: &mut Vec<String>,
+    check: fn(&toml::Table, &mut Vec<String>, &str),
+) -> T {
+    let fallback = || prev.cloned().unwrap_or_default();
+    let src = match read_text(path) {
+        Ok(Some(s)) => s,
+        Ok(None) => return T::default(),
+        Err(e) => {
+            warnings.push(format!("{name}: {e}"));
+            return fallback();
+        }
+    };
+    match toml::from_str::<T>(&src) {
+        Ok(v) => {
+            if let Ok(table) = toml::from_str::<toml::Table>(&src) {
+                check(&table, warnings, name);
+            }
+            v
+        }
+        Err(e) => {
+            warnings.push(toml_error(name, &src, &e));
+            fallback()
+        }
+    }
+}
+
+fn unknown_keys(
+    table: &toml::Table,
+    known: &[&str],
+    path: &str,
+    name: &str,
+    out: &mut Vec<String>,
+) {
+    for k in table.keys() {
+        if !known.contains(&k.as_str()) {
+            out.push(format!("{name}: unknown key {path}{k} (ignored)"));
+        }
+    }
+}
+
+fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
+    unknown_keys(
+        t,
+        &["version", "editor", "theme", "commands"],
+        "",
+        name,
+        out,
+    );
+    if let Some(toml::Value::Table(e)) = t.get("editor") {
+        unknown_keys(e, &["font_size", "line_width_ch"], "editor.", name, out);
+    }
+    if let Some(toml::Value::Array(cmds)) = t.get("commands") {
+        for c in cmds.iter().filter_map(toml::Value::as_table) {
+            unknown_keys(
+                c,
+                &["name", "run", "key", "output", "timeout_s"],
+                "commands.",
+                name,
+                out,
+            );
+        }
+    }
+    if let Some(v) = t.get("version").and_then(toml::Value::as_integer)
+        && v != 1
+    {
+        out.push(format!(
+            "{name}: unsupported version {v}; reading it as version 1"
+        ));
+    }
+}
+
+fn check_keymap(t: &toml::Table, out: &mut Vec<String>, name: &str) {
+    unknown_keys(t, &["version", "bind"], "", name, out);
+    if let Some(toml::Value::Array(binds)) = t.get("bind") {
+        for b in binds.iter().filter_map(toml::Value::as_table) {
+            unknown_keys(b, &["key", "command"], "bind.", name, out);
+        }
+    }
+}
+
+fn dedupe_commands(config: &mut Config, warnings: &mut Vec<String>) {
+    let mut seen = std::collections::BTreeSet::new();
+    config.commands.retain(|c| {
+        if c.name.trim().is_empty() || c.run.trim().is_empty() {
+            warnings.push(format!(
+                "{CONFIG_FILE}: command {:?} needs a name and a run line (ignored)",
+                c.name
+            ));
+            return false;
+        }
+        if !seen.insert(c.name.clone()) {
+            warnings.push(format!(
+                "{CONFIG_FILE}: duplicate command {:?} (ignored)",
+                c.name
+            ));
+            return false;
+        }
+        true
+    });
+}
+
+fn summary(id: &str, t: &Theme, builtin: bool) -> ThemeSummary {
+    ThemeSummary {
+        id: id.to_owned(),
+        title: t.name.clone(),
+        appearance: match t.appearance {
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        }
+        .to_owned(),
+        builtin,
+    }
+}
+
+type Themes = (Vec<ThemeSummary>, BTreeMap<String, Theme>);
+
+fn load_themes(dir: &Path, prev: Option<&ConfigSnapshot>, warnings: &mut Vec<String>) -> Themes {
+    let mut user: BTreeMap<String, Theme> = BTreeMap::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    match std::fs::read_dir(dir) {
+        Ok(rd) => {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.extension().is_some_and(|e| e == "toml")
+                    && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                {
+                    files.push((stem.to_owned(), p));
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => warnings.push(format!("{THEMES_DIR}: {e}")),
+    }
+    files.sort();
+    for (id, path) in files {
+        let name = format!("{THEMES_DIR}/{id}.toml");
+        let parsed = read_text(&path)
+            .and_then(|t| t.ok_or_else(|| "file vanished".to_owned()))
+            .and_then(|t| yantt_theme::parse(&id, &t, None).map_err(|e| e.to_string()));
+        match parsed {
+            Ok(t) => {
+                user.insert(id, t);
+            }
+            Err(e) => {
+                warnings.push(format!("{name}: {e}"));
+                if let Some(old) = prev.and_then(|p| p.user_themes.get(&id)) {
+                    user.insert(id, old.clone());
+                }
+            }
+        }
+    }
+    let mut list = Vec::new();
+    for id in yantt_theme::BUILTIN_IDS {
+        if let Some(u) = user.get(*id) {
+            warnings.push(format!(
+                "{THEMES_DIR}/{id}.toml: replaces the builtin theme {id:?}"
+            ));
+            list.push(summary(id, u, false));
+        } else if let Some(t) = yantt_theme::builtin(id) {
+            list.push(summary(id, &t, true));
+        }
+    }
+    for (id, t) in &user {
+        if !yantt_theme::BUILTIN_IDS.contains(&id.as_str()) {
+            list.push(summary(id, t, false));
+        }
+    }
+    (list, user)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, rel: &str, text: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    const THEME: &str = r##"
+version = 1
+name = "Mine"
+appearance = "light"
+[roles]
+"editor.bg" = "#ffffff"
+"##;
+
+    #[test]
+    fn defaults_when_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let s = load(&d.path().join("nope"));
+        assert_eq!(s.config, Config::default());
+        assert_eq!(s.config.editor.font_size, 16);
+        assert_eq!(s.config.editor.line_width_ch, 72);
+        assert!(s.keymap.bind.is_empty());
+        assert!(s.user_css.is_none());
+        assert!(s.warnings.is_empty());
+        let ids: Vec<_> = s.themes.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["default", "catppuccin-latte", "catppuccin-mocha"]);
+        assert!(s.themes.iter().all(|t| t.builtin));
+    }
+
+    #[test]
+    fn parses_full_example() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            CONFIG_FILE,
+            r#"
+version = 1
+theme = "mine"
+[editor]
+font_size = 18
+line_width_ch = 80
+[[commands]]
+name = "Count"
+run = "wc -w {file}"
+key = "Ctrl+Alt+W"
+output = "buffer"
+timeout_s = 5
+[[commands]]
+name = "Plain"
+run = "true"
+"#,
+        );
+        write(
+            d.path(),
+            KEYMAP_FILE,
+            "[[bind]]\nkey = \"Ctrl+Alt+T\"\ncommand = \"x.y\"\n[[bind]]\nkey = \"Ctrl+B\"\ncommand = \"\"\n",
+        );
+        write(d.path(), USER_CSS_FILE, "body{}");
+        let s = load(d.path());
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        assert_eq!(s.config.editor.font_size, 18);
+        assert_eq!(s.config.editor.line_width_ch, 80);
+        assert_eq!(s.config.theme.as_deref(), Some("mine"));
+        assert_eq!(s.config.commands.len(), 2);
+        assert_eq!(s.config.commands[0].output, OutputMode::Buffer);
+        assert_eq!(s.config.commands[0].timeout_s, 5);
+        assert_eq!(s.config.commands[1].output, OutputMode::Notify);
+        assert_eq!(s.config.commands[1].timeout_s, 30);
+        assert_eq!(s.keymap.bind.len(), 2);
+        assert_eq!(s.keymap.bind[1].command, "");
+        assert_eq!(s.user_css.as_deref(), Some("body{}"));
+        let p = s.to_payload();
+        assert_eq!(p.commands[0].key.as_deref(), Some("Ctrl+Alt+W"));
+        assert_eq!(p.editor.font_size, 18);
+    }
+
+    #[test]
+    fn error_keeps_last_good_and_warns_with_position() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), CONFIG_FILE, "[editor]\nfont_size = 20\n");
+        write(d.path(), USER_CSS_FILE, "a{}");
+        let good = load(d.path());
+        assert_eq!(good.config.editor.font_size, 20);
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "[editor]\nfont_size = 20\nline_width_ch = \"wide\"\n",
+        );
+        let s = load_with(d.path(), Some(&good));
+        assert_eq!(s.config.editor.font_size, 20);
+        assert_eq!(s.warnings.len(), 1);
+        assert!(
+            s.warnings[0].starts_with("config.toml:3:"),
+            "{:?}",
+            s.warnings
+        );
+        // Syntax error too; and without a previous snapshot the defaults apply.
+        write(d.path(), CONFIG_FILE, "[editor\n");
+        let s = load_with(d.path(), Some(&good));
+        assert_eq!(s.config.editor.font_size, 20);
+        assert!(
+            s.warnings[0].starts_with("config.toml:1:"),
+            "{:?}",
+            s.warnings
+        );
+        assert_eq!(load(d.path()).config, Config::default());
+        // user.css was untouched.
+        assert_eq!(s.user_css.as_deref(), Some("a{}"));
+    }
+
+    #[test]
+    fn broken_theme_keeps_last_good() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "themes/mine.toml", THEME);
+        let good = load(d.path());
+        write(d.path(), "themes/mine.toml", "version = 9\n");
+        let s = load_with(d.path(), Some(&good));
+        assert!(s.user_theme("mine").is_some());
+        assert!(s.warnings.iter().any(|w| w.starts_with("themes/mine.toml")));
+        std::fs::remove_file(d.path().join("themes/mine.toml")).unwrap();
+        assert!(
+            load_with(d.path(), Some(&good))
+                .user_theme("mine")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn user_theme_listed_and_overrides_builtin() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "themes/mine.toml", THEME);
+        write(d.path(), "themes/default.toml", THEME);
+        let s = load(d.path());
+        let mine = s.themes.iter().find(|t| t.id == "mine").unwrap();
+        assert!(!mine.builtin);
+        assert_eq!(mine.title, "Mine");
+        assert_eq!(mine.appearance, "light");
+        let def = s.themes.iter().find(|t| t.id == "default").unwrap();
+        assert!(!def.builtin);
+        assert_eq!(def.title, "Mine");
+        assert_eq!(s.themes.len(), 4);
+        assert_eq!(s.warnings.len(), 1);
+        assert!(s.warnings[0].contains("replaces the builtin"));
+        assert_eq!(
+            s.user_theme("mine")
+                .unwrap()
+                .colour("editor.bg")
+                .unwrap()
+                .to_css(),
+            "#ffffff"
+        );
+    }
+
+    #[test]
+    fn unknown_keys_warn() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "colour = 1\n[editor]\nfont = 3\n[[commands]]\nname=\"a\"\nrun=\"b\"\nshell=true\n",
+        );
+        write(
+            d.path(),
+            KEYMAP_FILE,
+            "[[bind]]\nkey=\"A\"\ncommand=\"c\"\nwhen=\"x\"\n",
+        );
+        let s = load(d.path());
+        let w = s.warnings.join("\n");
+        assert!(w.contains("unknown key colour"), "{w}");
+        assert!(w.contains("unknown key editor.font"), "{w}");
+        assert!(w.contains("unknown key commands.shell"), "{w}");
+        assert!(w.contains("keymap.toml: unknown key bind.when"), "{w}");
+        assert_eq!(s.warnings.len(), 4);
+        assert_eq!(s.config.commands.len(), 1);
+    }
+
+    #[test]
+    fn invalid_commands_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "[[commands]]\nname=\"a\"\nrun=\"x\"\n[[commands]]\nname=\"a\"\nrun=\"y\"\n[[commands]]\nname=\"\"\nrun=\"y\"\n",
+        );
+        let s = load(d.path());
+        assert_eq!(s.config.commands.len(), 1);
+        assert_eq!(s.config.commands[0].run, "x");
+        assert_eq!(s.warnings.len(), 2);
+    }
+
+    #[test]
+    fn dir_resolution_order() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(
+            resolve_dir(os("/o"), os("/x"), Some("/h".into())),
+            PathBuf::from("/o")
+        );
+        assert_eq!(
+            resolve_dir(os(""), os("/x"), Some("/h".into())),
+            PathBuf::from("/x/yantt")
+        );
+        assert_eq!(
+            resolve_dir(None, None, Some("/h".into())),
+            PathBuf::from("/h/.config/yantt")
+        );
+    }
+
+    #[test]
+    fn ensure_file_writes_commented_default_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("cfg");
+        let p = ensure_file(&dir, ConfigFileKind::Config).unwrap();
+        assert_eq!(p, dir.join("config.toml"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), DEFAULT_CONFIG);
+        std::fs::write(&p, "[editor]\nfont_size = 9\n").unwrap();
+        ensure_file(&dir, ConfigFileKind::Config).unwrap();
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("font_size = 9")
+        );
+        // The shipped defaults parse and change nothing.
+        std::fs::remove_file(&p).unwrap();
+        for k in [
+            ConfigFileKind::Config,
+            ConfigFileKind::Keymap,
+            ConfigFileKind::UserCss,
+        ] {
+            ensure_file(&dir, k).unwrap();
+        }
+        let s = load(&dir);
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        assert_eq!(s.config, Config::default());
+        assert!(s.keymap.bind.is_empty());
+    }
+}

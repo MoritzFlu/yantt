@@ -3469,6 +3469,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "shell-words"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5300,13 +5306,27 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "shell-words",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "yantt-config",
  "yantt-core-types",
  "yantt-theme",
  "yantt-vault",
+]
+
+[[package]]
+name = "yantt-config"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "serde",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+ "yantt-core-types",
+ "yantt-theme",
 ]
 
 [[package]]

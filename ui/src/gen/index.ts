@@ -1,13 +1,20 @@
 // Hand-written barrel for the ts-rs generated bindings in this directory.
 export type { Cmd } from "./Cmd";
+export type { ConfigFileKind } from "./ConfigFileKind";
+export type { ConfigPayload } from "./ConfigPayload";
 export type { ContentHash } from "./ContentHash";
 export type { CoreEvent } from "./CoreEvent";
 export type { DirEntry } from "./DirEntry";
 export type { DocId } from "./DocId";
 export type { DocMeta } from "./DocMeta";
+export type { EditorSettings } from "./EditorSettings";
 export type { Eol } from "./Eol";
+export type { KeyBind } from "./KeyBind";
+export type { OutputMode } from "./OutputMode";
 export type { Reply } from "./Reply";
 export type { ThemePayload } from "./ThemePayload";
+export type { ThemeSummary } from "./ThemeSummary";
 export type { UiError } from "./UiError";
 export type { UiErrorKind } from "./UiErrorKind";
+export type { UserCommandInfo } from "./UserCommandInfo";
 export type { VaultPath } from "./VaultPath";

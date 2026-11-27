@@ -8,4 +8,7 @@ pub mod protocol;
 pub use doc::{DocId, DocMeta, Eol, detect};
 pub use hash::ContentHash;
 pub use path::{PathError, VaultPath};
-pub use protocol::{Cmd, CoreEvent, DirEntry, Recovery, Reply, ThemePayload, UiError, UiErrorKind};
+pub use protocol::{
+    Cmd, ConfigFileKind, ConfigPayload, CoreEvent, DirEntry, EditorSettings, KeyBind, OutputMode,
+    Recovery, Reply, ThemePayload, ThemeSummary, UiError, UiErrorKind, UserCommandInfo,
+};

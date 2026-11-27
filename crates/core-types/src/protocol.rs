@@ -54,6 +54,99 @@ pub enum Cmd {
     ReportMetric { name: String, value_ms: f64 },
     /// Return recorded metrics.
     GetMetrics,
+    /// The current user configuration (also pushed as `configChanged`).
+    GetConfig,
+    /// Builtin and user themes.
+    ListThemes,
+    /// Make sure a configuration file exists (writing a commented default) and
+    /// return its absolute path.
+    OpenConfigFile { which: ConfigFileKind },
+    /// Run the user command `name` without a shell. `file` is the active note,
+    /// `selection` the selected text; both fill `{file}` and `{selection}`.
+    /// Replies `Ok` at once; the result arrives as `commandFinished`.
+    RunUserCommand {
+        name: String,
+        file: Option<VaultPath>,
+        selection: Option<String>,
+    },
+}
+
+/// A user configuration file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ConfigFileKind {
+    /// `config.toml`.
+    Config,
+    /// `keymap.toml`.
+    Keymap,
+    /// `user.css`.
+    UserCss,
+}
+
+/// Where the output of a user command goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum OutputMode {
+    /// Short output as a toast.
+    #[default]
+    Notify,
+    /// A "Command output" panel.
+    Buffer,
+}
+
+/// Editor settings from `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct EditorSettings {
+    pub font_size: u16,
+    pub line_width_ch: u16,
+}
+
+/// One keymap override; an empty `command` unbinds `key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct KeyBind {
+    pub key: String,
+    pub command: String,
+}
+
+/// A theme in the theme list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThemeSummary {
+    pub id: String,
+    pub title: String,
+    /// `"light"` or `"dark"`.
+    pub appearance: String,
+    pub builtin: bool,
+}
+
+/// A user command as the UI needs it (the program line stays in the core).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UserCommandInfo {
+    pub name: String,
+    pub key: Option<String>,
+    pub output: OutputMode,
+}
+
+/// The user configuration as sent to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConfigPayload {
+    pub editor: EditorSettings,
+    pub keymap: Vec<KeyBind>,
+    pub user_css: Option<String>,
+    pub themes: Vec<ThemeSummary>,
+    pub commands: Vec<UserCommandInfo>,
+    pub warnings: Vec<String>,
 }
 
 /// One directory entry.
@@ -154,12 +247,27 @@ pub enum Reply {
     Metrics {
         entries: Vec<(String, f64)>,
     },
+    Config {
+        config: ConfigPayload,
+    },
+    Themes {
+        themes: Vec<ThemeSummary>,
+    },
+    /// Absolute path of a configuration file.
+    Path {
+        path: String,
+    },
     Ok,
 }
 
 /// Events pushed from the core to the UI.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 #[ts(export)]
 pub enum CoreEvent {
     ThemeChanged {
@@ -182,6 +290,18 @@ pub enum CoreEvent {
     DocMoved {
         id: DocId,
         path: VaultPath,
+    },
+    /// The user configuration was reloaded.
+    ConfigChanged {
+        snapshot: ConfigPayload,
+    },
+    /// A user command ended. `status` is `None` if it was killed (timeout) or
+    /// did not exit normally.
+    CommandFinished {
+        name: String,
+        status: Option<i32>,
+        output: String,
+        output_mode: OutputMode,
     },
 }
 
@@ -207,6 +327,8 @@ pub enum UiErrorKind {
     StaleVersion,
     NoVault,
     Clipboard,
+    /// A user command could not be parsed or started.
+    Command,
     Internal,
 }
 
@@ -292,6 +414,40 @@ mod tests {
         assert!(matches!(
             serde_json::from_value::<CoreEvent>(v).unwrap(),
             CoreEvent::DocMoved { .. }
+        ));
+    }
+
+    #[test]
+    fn command_finished_shape() {
+        let e = CoreEvent::CommandFinished {
+            name: "n".into(),
+            status: Some(0),
+            output: "o".into(),
+            output_mode: OutputMode::Buffer,
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            json!({"type":"commandFinished","data":{"name":"n","status":0,"output":"o","outputMode":"buffer"}})
+        );
+        let c: Cmd = serde_json::from_value(
+            json!({"type":"runUserCommand","data":{"name":"n","file":null,"selection":"s"}}),
+        )
+        .unwrap();
+        assert!(matches!(
+            c,
+            Cmd::RunUserCommand {
+                selection: Some(_),
+                ..
+            }
+        ));
+        let c: Cmd =
+            serde_json::from_value(json!({"type":"openConfigFile","data":{"which":"userCss"}}))
+                .unwrap();
+        assert!(matches!(
+            c,
+            Cmd::OpenConfigFile {
+                which: ConfigFileKind::UserCss
+            }
         ));
     }
 
