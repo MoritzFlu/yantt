@@ -37,14 +37,17 @@ backlinks, citations, tasks) and bottom panel (Ctrl+J: terminal, problems).
 - Git: per-repo sections (backup vs shared) in Git view, dots in Explorer, repo badges, status-bar summary per repo.
 - `@` citation popup → pill; hover card: Open PDF / Create literature note.
 - Image: click → corner handle (snap 25/50/75/100 %, Alt free) + align buttons; writes `<img src width align>`.
-- Focus mode Ctrl+K Z: centred column, other paragraphs dimmed, optional typewriter scroll.
+- Focus mode Ctrl+K Z (a chord: Ctrl+K arms for 1.5 s; Escape or a timeout disarms; a second stroke that matches no chord is passed on to the editor): other paragraphs dimmed, the cursor paragraph normal; typewriter scrolling is a separate toggle, off by default.
+- Outline: "View: Show Outline" opens the heading tree of the active note in the right Context bar; click or Enter jumps to the heading.
+- Edit commands: "Edit: Reflow to Sentence per Line" (explicit, never on save; only whitespace and blockquote/list continuation prefixes change; code, math, tables, HTML, headings and list markers are untouched). "Format: Text Colour…" wraps the selection in `<span style="color:NAME">` (red, orange, yellow, green, blue, purple, gray); "Format: Highlight" wraps in `==…==`.
+- Live preview: markup of the lines touched by the selection is shown raw, elsewhere hidden. `- [ ]` / `- [x]` render as a checkbox that toggles on click (one-character edit). Images (`![]()` or `<img src width align alt>`) render in place; `width` (px or %) and `align` (left/center/right) come from the `<img>` tag; remote images show a placeholder.
 - Status bar items open their panels on click.
 
 ## Visual language
 - Fonts: UI Inter 13 px; editor iA Writer Quattro (fallback IBM Plex Sans) 16–17 px, line-height 1.6; code/terminal JetBrains Mono 13 px.
 - 4 px grid, rows 24–28 px, tabs 35 px; regions separated by background shade (Catppuccin crust/mantle/base), no borders.
 - Icons: Lucide 16 px.
-- One accent (focus, active tab, cursor); other colours only via roles `mark.external`, `diag.*`, git dots; neutral chips (no per-topic hues). No colour literals in `ui/`.
+- One accent (focus, active tab, cursor); other colours only via roles `mark.external`, `diag.*`, `syn.*` (editor syntax and code highlighting), `text.*` (the seven text colours `text.red` … `text.gray`, used by colour spans), git dots; neutral chips (no per-topic hues). No colour literals in `ui/`.
 - Motion ≤ 120 ms; mark fade 600 ms; none while typing; respects reduced-motion.
 
 ## Cost notes

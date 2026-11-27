@@ -78,7 +78,7 @@ GPUI front end could replace the UI later without touching the core.
 | `agentctx` | answer `yantt context` (current file/cursor/selection over the single-instance socket); later MCP | – | core-types |
 | `app` | Tauri wiring, protocol, single-instance socket, `yantt` CLI | `AppState` | all |
 
-`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault).
+`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault), `assets` (runtime scope of the asset protocol, below).
 | `ui/` | rendering and editing only | live editor text (CM6) | protocol |
 
 Rule for where code goes (extensibility boundary): **anything that touches
@@ -150,9 +150,16 @@ Note format conventions (portable):
 
 UI seams (named lists, one registration line each): `views`
 (`View {mount, dispose, state()}`), `commands` (palette + keymap, palette
-shows bindings), `syntaxes` (CM6 decorations), `completions` (`@` cite, `[[`
-links, `topics:`), `hovers` (citekey card), `statusItems`. Views talk only via
-commands and core events; no separate event bus until a consumer needs one.
+shows bindings), `syntaxes` (inline decorations per syntax-tree node name),
+`blocks` (`{id, node, build}`: block widgets replacing a node's lines),
+`hovers` (tooltip per node name; link URL now, citekey card in M5),
+`statusItems`; `completions` (`@` cite, `[[` links, `topics:`) is added in M3,
+when it has a consumer. A preview feature module exports a `PreviewFeature
+{syntaxes?, hovers?, blocks?, extensions?}`; `editor/preview/index.ts` holds
+the list and registers it once per page load (module-level guard, duplicate ids
+throw). Parser extensions (`==mark==`, `$` math) live in `preview/parser/`,
+decorators in `preview/syntax/`. Views talk only via commands and core events;
+no separate event bus until a consumer needs one.
 Core seams: `Extractor` (index facts), vault command `patch_line(path, line,
 expected, new)` for editing unopened notes (task toggles).
 
@@ -161,6 +168,47 @@ with `[[commands]] name/key/run = "script {file} {selection}"` (output to
 terminal, buffer or notify), `keymap.toml`, `user.css` loaded after the theme,
 `templates/*.md`. Commands "Open config"/"Open keymap" write a commented default.
 `yantt doctor` checks Zotero, inotify limit, WebKit flags.
+
+## Live preview (M2)
+Rendering never changes the document text (decorations only; save stays
+byte-exact; a task checkbox toggle is an ordinary one-character user edit).
+Markdown is parsed by `@codemirror/lang-markdown` (GFM) plus two lezer
+extensions (`==mark==`, `$…$`/`$$…$$` with the Pandoc rule); fenced code
+languages load lazily (esbuild splitting).
+
+Two CM6 mechanisms, because CM6 forbids block-level decorations from a plugin:
+- **ViewPlugin (`engine.ts`)** walks the syntax tree over `view.visibleRanges`
+  and applies the `syntaxes` registry per node name: marks, replace-with-widget
+  (bullets, checkboxes, inline math and images) and hidden markup. A node that
+  spans several visible ranges (folded region) is decorated once. While the IME
+  composes, decorations are only mapped; the rebuild runs after `compositionend`
+  (skipped if the view was destroyed meanwhile).
+- **StateField (`block.ts`)** covers the whole document (not the viewport) and
+  builds block widgets (display math, standalone images, `<img>` blocks) from
+  the `blocks` registry; updated incrementally around edits, parse progress and
+  selection moves, with `estimatedHeight` to limit scroll jumps.
+
+**Reveal rule (D9):** markup of a node is shown raw when any selection range
+touches one of the node's lines; otherwise it is hidden or replaced. Hidden
+markup (replace decorations without widget) is exposed as `atomicRanges`, so
+the cursor skips it; widgets handle their own clicks or let the editor place the
+caret at the source.
+
+**Asset protocol scope:** note images load through Tauri's asset protocol,
+enabled with an empty static scope. Each notes folder opened in the session is
+allowed at runtime (`assets::switch_root`); nothing is ever forbidden, because
+Tauri cannot un-allow and a forbidden path stays forbidden (D14'): folders
+opened earlier stay allowed until restart. Tauri resolves symlinks before
+matching, so a link inside the vault pointing outside is denied (test in
+`assets.rs`); the UI needs no canonical-path check. Remote (http) images are
+never loaded (CSP); a placeholder is shown.
+
+Other M2 pieces: outline view (headings from the syntax tree), focus mode and
+typewriter scrolling (compartments), sentence-per-line reflow (pure function,
+explicit command, whitespace and blockquote/list continuation prefixes only,
+D15). Status: M2 implemented on branch `m2-live-preview`; the 16 ms keystroke
+gate (invariant 10) could not be judged in the headless harness and must be
+measured on the real desktop.
 
 ## Main flows
 1. **Typing + autosave:** CM6 edits locally (live preview decorations, cursor
@@ -312,7 +360,7 @@ Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`.
   recovery, layout persistence (+ named layouts, focus/move-panel commands),
   command palette + TOML keymap, user commands + `user.css`.
 - **M2 (M):** live preview (headings, emphasis, lists, code, links,
-  highlight, colour), outline panel.
+  highlight, colour, math, images), outline panel, focus mode, reflow command.
 - **M3 (M):** index + search panel (frontmatter facets), templates, inbox +
   `yantt capture` CLI + single-instance socket.
 - **M4 (M):** terminal (portable-pty + xterm.js), context.json, `yantt` CLI
