@@ -71,7 +71,7 @@ export class EditorController {
     this.view = createEditor(this.host, o.text, o.meta, () => {
       this.saver.edited();
       this.scheduleJournal();
-    });
+    }, o.path);
     this.banner.setEscapeHandler(() => this.view.focus());
     this.view.dom.addEventListener("focusin", () => o.onFocus?.(this));
     this.view.dom.addEventListener("focusout", () => void this.saver.flush());
