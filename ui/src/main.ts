@@ -5,9 +5,14 @@ import { buildActivityBar, setActiveItem } from "./shell/activitybar";
 import { createDock, registerShellCommands, registerViews } from "./shell/dock";
 import { refreshStatusBar, renderStatusBar } from "./shell/statusbar";
 import { installKeybindings } from "./shell/keys";
-import { statusItems } from "./registry";
+import { commands, statusItems } from "./registry";
+import { connectTauri } from "./bridge";
+import { dispatch, onCoreEvent } from "./ipc";
+import { applyTheme, prefersDark, setXtermTheme, type XtermTheme } from "./theme";
+import { appState } from "./app-state";
+import type { Reply, ThemePayload } from "./gen";
 
-window.addEventListener("DOMContentLoaded", () => {
+window.addEventListener("DOMContentLoaded", async () => {
   const root = document.getElementById("app");
   if (!root) return;
   const shell = buildShell(root);
@@ -28,5 +33,40 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   renderStatusBar(shell.status);
   refreshStatusBar();
+  for (const [slug, id, title] of [
+    ["latte", "catppuccin-latte", "Catppuccin Latte"],
+    ["mocha", "catppuccin-mocha", "Catppuccin Mocha"],
+    ["default", "default", "Default"],
+  ]) {
+    commands.register(`theme.${slug}`, {
+      id: `theme.${slug}`,
+      title: `Theme: ${title}`,
+      run: () => setTheme(id),
+    });
+  }
   installKeybindings();
+  await startBackend();
 });
+
+function useTheme(t: ThemePayload): void {
+  applyTheme(t.cssVars);
+  setXtermTheme(t.xterm as unknown as XtermTheme);
+}
+
+async function setTheme(id: string): Promise<void> {
+  const r: Reply = await dispatch({ type: "setTheme", data: { id } });
+  if (r.type === "theme") useTheme(r.data.theme);
+}
+
+async function startBackend(): Promise<void> {
+  if (!(await connectTauri())) return;
+  const r = await dispatch({ type: "getStartup" });
+  if (r.type !== "startup") return;
+  appState.vault = r.data.vault;
+  useTheme(r.data.theme);
+  onCoreEvent((ev) => {
+    const e = ev as { type?: string; data?: { theme?: ThemePayload } };
+    if (e.type === "themeChanged" && e.data?.theme) useTheme(e.data.theme);
+  });
+  if (!prefersDark() && r.data.theme.id === "catppuccin-mocha") await setTheme("catppuccin-latte");
+}

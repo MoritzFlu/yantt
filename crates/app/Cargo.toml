@@ -1,0 +1,30 @@
+[package]
+name = "yantt-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "yantt"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = "2.7.6"
+
+[dependencies]
+tauri = "2.12.7"
+tauri-plugin-dialog = "2.8.4"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+dirs = "7.0.0"
+yantt-core-types = { path = "../core-types" }
+yantt-vault = { path = "../vault" }
+yantt-theme = { path = "../theme" }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,0 +1,60 @@
+//! YANTT desktop application.
+//!
+//! Run: `cd crates/app && npx --prefix ../../ui tauri dev` (builds the UI first;
+//! there is no dev server). Build without bundling:
+//! `cd crates/app && npx --prefix ../../ui tauri build --no-bundle`.
+//! Set `YANTT_STATE_FILE` to use another state file.
+
+mod dispatch;
+mod state;
+
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+use yantt_core_types::{Cmd, CoreEvent, Reply, UiError, UiErrorKind};
+
+/// Emits a core event to the UI.
+fn emit_core(app: &AppHandle, ev: &CoreEvent) {
+    if let Err(e) = app.emit("core", ev) {
+        eprintln!("yantt: cannot emit event: {e}");
+    }
+}
+
+mod commands {
+    use super::*;
+
+    /// The single IPC command; the UI calls it as `dispatch`.
+    #[tauri::command]
+    pub async fn dispatch(
+        app: AppHandle,
+        state: tauri::State<'_, Arc<state::AppState>>,
+        cmd: Cmd,
+    ) -> Result<Reply, UiError> {
+        let st = Arc::clone(state.inner());
+        let reply = tauri::async_runtime::spawn_blocking(move || dispatch::dispatch(&st, cmd))
+            .await
+            .map_err(|e| UiError {
+                kind: UiErrorKind::Internal,
+                message: e.to_string(),
+            })??;
+        if let Reply::Theme { theme } = &reply {
+            emit_core(
+                &app,
+                &CoreEvent::ThemeChanged {
+                    theme: theme.clone(),
+                },
+            );
+        }
+        Ok(reply)
+    }
+}
+
+fn main() {
+    let file = std::env::var_os("YANTT_STATE_FILE")
+        .map_or_else(state::default_state_file, std::path::PathBuf::from);
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Arc::new(state::AppState::new(file)))
+        .invoke_handler(tauri::generate_handler![commands::dispatch])
+        .run(tauri::generate_context!())
+        .expect("error while running YANTT");
+}

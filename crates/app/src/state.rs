@@ -1,0 +1,108 @@
+//! Persisted application state and the shared in-memory state.
+
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
+use yantt_vault::Vault;
+use yantt_vault::fs::{Fs, RealFs};
+
+const VERSION: u32 = 1;
+
+/// State kept across runs in `state.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct Persisted {
+    /// Format version (currently 1).
+    pub version: u32,
+    /// Last opened notes folder.
+    pub vault: Option<PathBuf>,
+    /// Selected theme id.
+    pub theme: Option<String>,
+}
+
+/// Default location of the state file.
+pub fn default_state_file() -> PathBuf {
+    dirs::state_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("yantt/state.json")
+}
+
+/// Loads the state; a missing, corrupt or foreign-version file yields defaults.
+pub fn load(path: &Path) -> Persisted {
+    let fresh = Persisted {
+        version: VERSION,
+        ..Persisted::default()
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return fresh,
+        Err(e) => {
+            eprintln!("yantt: cannot read {}: {e}", path.display());
+            return fresh;
+        }
+    };
+    match serde_json::from_slice::<Persisted>(&bytes) {
+        Ok(p) if p.version == VERSION => p,
+        Ok(p) => {
+            eprintln!("yantt: ignoring state file with version {}", p.version);
+            fresh
+        }
+        Err(e) => {
+            eprintln!("yantt: ignoring corrupt {}: {e}", path.display());
+            fresh
+        }
+    }
+}
+
+/// Writes the state atomically, creating parent directories.
+pub fn store(path: &Path, p: &Persisted) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        RealFs.create_dir_all(parent)?;
+    }
+    let data = serde_json::to_vec_pretty(&Persisted {
+        version: VERSION,
+        ..p.clone()
+    })
+    .map_err(io::Error::other)?;
+    RealFs.write_atomic(path, &data)
+}
+
+/// Mutable state behind the lock.
+pub struct Inner {
+    /// Persisted settings.
+    pub persisted: Persisted,
+    /// The open vault, if any.
+    pub vault: Option<Vault<RealFs>>,
+}
+
+/// Shared application state.
+///
+/// M0 uses one mutex for the vault; per-document locks come in M1.
+pub struct AppState {
+    /// Location of `state.json`.
+    pub state_file: PathBuf,
+    /// Vault and settings.
+    pub inner: Mutex<Inner>,
+    /// Metrics reported by the UI.
+    pub metrics: Mutex<Vec<(String, f64)>>,
+    /// Process start.
+    pub started: Instant,
+}
+
+impl AppState {
+    /// Creates the state, loading `state_file`.
+    pub fn new(state_file: PathBuf) -> Self {
+        let persisted = load(&state_file);
+        Self {
+            state_file,
+            inner: Mutex::new(Inner {
+                persisted,
+                vault: None,
+            }),
+            metrics: Mutex::new(Vec::new()),
+            started: Instant::now(),
+        }
+    }
+}

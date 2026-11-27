@@ -1,0 +1,10 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { emitCoreEvent, setInvoke } from "./ipc";
+
+export async function connectTauri(): Promise<boolean> {
+  if (!("__TAURI_INTERNALS__" in window)) return false;
+  setInvoke((c, a) => invoke(c, a));
+  await listen("core", (e) => emitCoreEvent(e.payload));
+  return true;
+}
