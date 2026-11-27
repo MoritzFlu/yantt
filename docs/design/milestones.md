@@ -15,7 +15,7 @@ vcs (git CLI subprocess, repo map), ops (shared operations for CLI/socket/MCP), 
 
 ## Milestones (user decisions 2026-11-27: live preview moved to M2; git conflicts resolved in editor after aborting rebase; plots use configured Python/venv, no sandbox, confirm first run of new/changed script; Overleaf projects are premium → keep in git milestone)
 - M0 (M) editor + safe saving: Tauri, dockview, CM6 soft wrap, explorer, atomic save, theme pipeline, protocol skeleton, spikes (clipboard image, RSS, startup, latency), first run. Exit: byte-exact round-trip corpus; kill-during-save; Catppuccin on CM6/dockview/xterm stub; metrics recorded.
-- M1 (L) external edits: watcher, DiskState incl. Markers, Moved, settle check, swap, seen marks, palette, keymap, user commands, user.css, tabs/split, named layouts. Exit: state-machine property tests; agent edit highlighted < 1 s; race tests no loss.
+- M1 (L) external edits: watcher, DiskState incl. Markers, Moved, settle check, journal, seen marks, palette, keymap, user commands, user.css, tabs/split, named layouts. Exit: state-machine property tests; agent edit highlighted < 1 s; race tests no loss.
 - M2 (M) live preview, outline, KaTeX/code highlighting, focus mode, reflow command. Exit: < 16 ms keystroke on 5k lines; reflow corpus.
 - M3 (L) index + agent ops: Extractors (links, tasks, citekeys), faceted + date search, ops + CLI, socket, capture/inbox, templates (#1), quick-open, wiki-links + [[ autocomplete + backlinks + rename fix-ups. Exit: 10k search < 100 ms; CLI golden tests; stale-hash refusal.
 - M4 (L) git + Overleaf. Exit: nested-repo integration tests; conflicting pull → Markers, nothing lost; shared never auto-pushed; Overleaf round-trip.

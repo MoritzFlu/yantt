@@ -69,13 +69,16 @@ GPUI front end could replace the UI later without touching the core.
 | Component | Responsibility | Owns state | Depends on |
 |---|---|---|---|
 | `core-types` | `VaultPath`, `DocId`, `Version`, error kinds, protocol enums | – | – |
-| `vault` | read, atomic save, pasted images (`assets/`, read natively from clipboard via arboard/wl-clipboard-rs), swap journal, watcher, conflict state machine, rename + link fix-ups, trash, templates, capture | per-document disk state (`DiskState`) | core-types |
+| `vault` | read, atomic save, pasted images (`assets/`, read natively from clipboard via arboard/wl-clipboard-rs), exchange-based save with settle check, conflict state machine, rename + link fix-ups, trash, templates, capture | per-document disk state (`DiskState`) | core-types |
 | `index` | frontmatter + headings + full text, facets (`type`, `topics`, folder, `created`), queries; **`Extractor` registry** (each feature registers `fn extract(&Note) -> Vec<Fact>`: tasks, links, citekeys) | in-memory index snapshot (`Arc`, swapped) | core-types |
 | `zotero` | BBT JSON-RPC client, CSL-JSON auto-export fallback, disk cache, fuzzy match (nucleo) | citation cache | core-types |
 | `term` | PTY sessions (portable-pty), reader threads, resize | sessions | core-types |
-| `config` | TOML config, keymap, theme, hot reload | config snapshot | core-types |
+| `config` | parse and merge `config.toml` (editor settings, `[[commands]]`), `keymap.toml`, user themes, `user.css`; commented defaults; a bad file keeps its last good content plus a warning (no I/O threads, no watching) | – (the app holds the snapshot) | core-types, theme |
+| `theme` | builtin and user themes → CSS variables and xterm colours | – | – |
 | `agentctx` | answer `yantt context` (current file/cursor/selection over the single-instance socket); later MCP | – | core-types |
 | `app` | Tauri wiring, protocol, single-instance socket, `yantt` CLI | `AppState` | all |
+
+`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault).
 | `ui/` | rendering and editing only | live editor text (CM6) | protocol |
 
 Rule for where code goes (extensibility boundary): **anything that touches
@@ -86,7 +89,7 @@ both adds one protocol command/event.
 ## Interfaces and data model
 **Text ownership (resolved in cross-examination):** CodeMirror owns the live
 text of an open document. Rust does *not* keep a replica. The UI sends
-versioned **snapshots** to Rust on save/swap ticks; Rust owns the disk side.
+versioned **snapshots** to Rust on save/journal ticks; Rust owns the disk side.
 This removes UTF-16↔UTF-8 offset sync bugs.
 
 ```rust
@@ -102,7 +105,6 @@ pub enum DiskState {                     // per open document
 impl Vault {
     pub fn open(&mut self, p: &VaultPath) -> Result<(DocId, String), VaultError>;
     pub fn save(&mut self, d: DocId, v: Version, text: &str) -> Result<SaveOutcome, VaultError>; // Saved | Conflict
-    pub fn swap(&mut self, d: DocId, v: Version, text: &str) -> Result<(), VaultError>;
     pub fn resolve(&mut self, d: DocId, r: Resolution) -> Result<(), VaultError>; // KeepMine | TakeDisk
     pub fn capture(&mut self, template: Option<&str>, body: &str) -> Result<VaultPath, VaultError>;
 }
@@ -115,6 +117,29 @@ Protocol: `enum Cmd` (invoke) and `enum CoreEvent` (emit) in `core-types`,
 serde-tagged; TS types generated with ts-rs. UI ships with the core, so no
 protocol version; versioning applies only to the CLI/socket, config and layout
 files (`version` field, migrate or fall back to defaults).
+
+M1 protocol (besides open/save/close/list/theme/metrics/paste/vault):
+- `Cmd::Journal`, `Cmd::DiscardRecovery`: crash-recovery journal (above).
+- `Cmd::GetConfig` → `Reply::Config`; `CoreEvent::ConfigChanged{config}` after
+  `config.toml`, `keymap.toml`, `user.css` or `themes/` change (plus one toast
+  with the parse warnings); `Cmd::ListThemes`; `Cmd::OpenConfigFile` writes the
+  commented default if missing and returns its path.
+- `Cmd::RunUserCommand{name, file, selection}` → `Reply::Ok` at once;
+  `CoreEvent::CommandFinished{name, status, output, output_mode}` later.
+- `Cmd::GetLayouts`, `SaveLayout`, `LoadLayout`, `DeleteLayout`: window layouts
+  per vault in `$STATE/yantt/layouts.json` (1 MiB cap per layout, serialised by
+  one mutex, answered after the state lock is released).
+- Events for open documents: `DocChanged{id, hash, text}` (`text` is `None` if not
+  UTF-8), `DocMissing{id}`, `DocMoved{id, path}`.
+
+User commands (`[[commands]]` in `config.toml`) never use a shell. The `run` line
+is split into argv (shell-words syntax); `{file}`, `{selection}`, `{vault}` are
+substituted inside each argument in one pass (substituted text is not re-split
+or re-scanned; the program, argv[0], is never substituted). The process starts
+via `std::process::Command` in the vault directory, no stdin, output piped (1 MiB
+per stream), in its own process group; on timeout (`timeout_s`, default 30) the
+whole group is killed. A selection starting with `-` is refused unless an
+earlier argument is exactly `--` (it would be read as an option).
 
 Note format conventions (portable):
 - frontmatter: `type: meeting|doc|related-work|idea|…`, `topics: [tsn, ebpf]`,
@@ -139,14 +164,25 @@ terminal, buffer or notify), `keymap.toml`, `user.css` loaded after the theme,
 
 ## Main flows
 1. **Typing + autosave:** CM6 edits locally (live preview decorations, cursor
-   reveal). 1 s idle or blur → `Cmd::Save{doc, version, text}` → Rust re-hashes
-   disk; equals `base_hash` → atomic write (temp, fsync, rename, fsync dir) →
-   `Saved`; else → `Conflict`.
+   reveal). 1 s idle or blur → `Cmd::Save{id, version, base, force, text}`.
+   Save algorithm: the new bytes go to a temp file next to the note (fsync);
+   the temp file and the note are swapped atomically (`RENAME_EXCHANGE`, dir
+   fsync); the displaced bytes (what was on disk at that instant) are hashed
+   against `base`. Equal (or `force`) → `Saved`. Different → the exchange is
+   undone and `Conflict{disk, disk_text}` is returned; a newer external write
+   during the undo is kept, never overwritten. If the displaced bytes cannot
+   be removed they stay as a `.yantt-displaced-*` sibling; the `displaced`
+   module settles it and deletes it if it equals the expected content, else
+   copies it to `$STATE/yantt/conflicts/` (toast; leftovers of a crash are
+   handled by a scan at vault open). Fallback window: on a filesystem without
+   `RENAME_EXCHANGE` the save is read-compare-rename, and an external write
+   between read and rename is overwritten undetected (documented, rare).
+   `version` must grow per document (`StaleVersion` otherwise).
 2. **External edit (Claude Code/git):** watcher (notify-debouncer-full, 100 ms,
    file-ID cache via `add_root`; settle check: re-read until two equal hashes
    so half-written files are not loaded) → hash equals our last write → ignore.
    Delete+create with equal hash, or rename events → `Moved{from,to}` → tab,
-   swap file and DiskState re-targeted (Claude Code reorganising the inbox). Clean → `FileChanged{text}` → UI
+   journal file, seen snapshot and DiskState re-targeted (Claude Code reorganising the inbox). Clean → `FileChanged{text}` → UI
    applies minimal diff as one undoable transaction (cursor kept). Dirty →
    `Conflict` → keyboard-driven banner (diff shown by default): keep mine /
    take disk / merge in split. Optional (feature #12): clean reloads keep the
@@ -164,19 +200,35 @@ terminal, buffer or notify), `keymap.toml`, `user.css` loaded after the theme,
    on `created`.
 
 ## State, consistency, and failure handling
-- Live text: CM6 (UI). Disk truth: files. Rust: `DiskState`, swap files,
+- Live text: CM6 (UI). Disk truth: files. Rust: `DiskState`, journal files, seen snapshots,
   index snapshot, citation cache, PTYs.
 - Save race (verifier V1): after the hash check, write temp, then rename;
   afterwards compare the watcher's next event / re-hash against the bytes
   read before rename; mismatch → restore the agent's version as `disk` in
   `Conflict` (kept in memory + `.notes-conflict` copy), never silently lost.
 - CRLF (V2): set CM6 `EditorState.lineSeparator` to the file's detected EOL.
-- Webview liveness (V5): UI heartbeat; missing for 5 s → Rust keeps last swap,
-  shows reload offer. Swap continues during Conflict, is re-keyed on Moved;
-  recovery shows a 3-way diff when both swap and disk changed.
-- Swap: while dirty, every 2 s `Cmd::Swap` → `$XDG_STATE_HOME/yantt/swap/<hash>.md`.
-  Startup offers recovery. A panic hook flushes nothing UI-side, so swap
+- Webview liveness (V5): UI heartbeat; missing for 5 s → Rust keeps last journal,
+  shows reload offer. The journal continues during Conflict, is re-keyed on Moved.
+- Journal: while dirty (and no recovery pending), every 2 s `Cmd::Journal{id,
+  base, text, version}` → `$XDG_STATE_HOME/yantt/journal/<key>.json`, key =
+  blake3(vault root, note path); fields: format version, vault, path, `base`
+  (hash of the disk text it derives from), text, `ts`, and a stamp (app
+  session, doc id, editor version). All journal and seen I/O runs under one
+  mutex (`journal_io`), after the state lock is released. A write whose stamp
+  is an older version of the same document than the stored one is ignored; a
+  save of version v deletes the journal only if its text equals the saved text
+  and the stored version is ≤ v, so a late journal tick can neither undo a
+  newer entry nor lose text. Opening a note reads the journal: equal to the disk
+  text → deleted; else `Reply::Opened.recovery` carries text, base and
+  `base_matches_disk`; the UI shows Restore / Show changes / Discard (Restore with
+  a mismatching base continues in the conflict banner; Discard sends
+  `DiscardRecovery`). A panic hook flushes nothing UI-side, so the journal
   cadence bounds loss to ~2 s (webview crash) and 0 for Rust crashes after save.
+- Seen snapshots: `$STATE/yantt/seen/<key>.json` holds the text the user last had
+  in sync with the disk, written on save and on close (only if the file still
+  has the hash the core knows, and is UTF-8), re-keyed on Moved, pruned after 30
+  days. Opening a note whose disk text differs returns `seen_text`; the UI marks
+  the changed lines (an agent edited the note while it was closed).
 - Zotero slow/closed: timeouts (1 s), cache used, never blocks typing.
 - Invalid frontmatter: note indexed with `type: None` + warning, never dropped.
 - Layout file corrupt/unknown view: default layout, warning.
@@ -190,7 +242,7 @@ terminal, buffer or notify), `keymap.toml`, `user.css` loaded after the theme,
 ## Quality attributes
 | QA | How | Verified by |
 |---|---|---|
-| Data safety | DiskState machine, hash check before write, atomic write, swap | property tests on vault state machine with a fake FS; kill-during-save test |
+| Data safety | DiskState machine, hash check before write, exchange-based atomic write, journal | property tests on vault state machine with a fake FS; kill-during-save test |
 | Fidelity | no AST re-serialisation; EOL/BOM preserved | round-trip test over a corpus of real notes (byte-equal) |
 | Responsiveness | CM6 incremental Lezer parse; in-memory index | bench: 10k synthetic notes search; startup timer in CI |
 | Modifiability | registries + one-line registration; core/UI rule | review checklist; "add a syntax" exercise in M2 |
@@ -256,7 +308,7 @@ Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`.
   open/atomic save; spikes: native clipboard image, RSS, startup, keystroke
   latency (D2 gate); first-run: pick vault, write default templates + vault
   `CLAUDE.md`, default layout.
-- **M1 (M):** watcher + DiskState conflicts + Moved + settle check + swap
+- **M1 (M):** watcher + DiskState conflicts + Moved + settle check + journal
   recovery, layout persistence (+ named layouts, focus/move-panel commands),
   command palette + TOML keymap, user commands + `user.css`.
 - **M2 (M):** live preview (headings, emphasis, lists, code, links,
