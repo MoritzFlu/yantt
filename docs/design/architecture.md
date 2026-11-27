@@ -70,15 +70,17 @@ GPUI front end could replace the UI later without touching the core.
 |---|---|---|---|
 | `core-types` | `VaultPath`, `DocId`, `Version`, error kinds, protocol enums | – | – |
 | `vault` | read, atomic save, pasted images (`assets/`, read natively from clipboard via arboard/wl-clipboard-rs), exchange-based save with settle check, conflict state machine, rename + link fix-ups, trash, templates, capture | per-document disk state (`DiskState`) | core-types |
-| `index` | frontmatter + headings + full text, facets (`type`, `topics`, folder, `created`), queries; **`Extractor` registry** (each feature registers `fn extract(&Note) -> Vec<Fact>`: tasks, links, citekeys) | in-memory index snapshot (`Arc`, swapped) | core-types |
+| `index` | frontmatter + headings + full text, facets (`type`, `topics`, folder, `created`), queries; **`Extractor` registry** (each feature registers `fn extract(&Note) -> Vec<Fact>`: tasks, links, wiki-links, citekeys) | in-memory index snapshot (`Arc`, swapped) | core-types |
+| `ops` | agent operations as pure `Request` → `Response` over a vault and an index (search, outline, get, replace, append-section, set-meta, move, backlinks, capture, template); the socket wire types (`wire`) | – | core-types, vault, index |
+| `cli` | binary `yantt`: socket first, direct mode otherwise; TSV or `--json` output; exit codes | – | core-types, vault, index, ops |
 | `zotero` | BBT JSON-RPC client, CSL-JSON auto-export fallback, disk cache, fuzzy match (nucleo) | citation cache | core-types |
 | `term` | PTY sessions (portable-pty), reader threads, resize | sessions | core-types |
 | `config` | parse and merge `config.toml` (editor settings, `[[commands]]`), `keymap.toml`, user themes, `user.css`; commented defaults; a bad file keeps its last good content plus a warning (no I/O threads, no watching) | – (the app holds the snapshot) | core-types, theme |
 | `theme` | builtin and user themes → CSS variables and xterm colours | – | – |
-| `agentctx` | answer `yantt context` (current file/cursor/selection over the single-instance socket); later MCP | – | core-types |
-| `app` | Tauri wiring, protocol, single-instance socket, `yantt` CLI | `AppState` | all |
+| `agentctx` | answer `yantt context` (current file/cursor/selection); implemented as `app::context`; later MCP | – | core-types |
+| `app` | Tauri wiring, protocol, index host, agent socket server (own listener, D22) | `AppState` | all |
 
-`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault), `assets` (runtime scope of the asset protocol, below).
+`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault), `assets` (runtime scope of the asset protocol, below), and from M3 `indexer` (`IndexHost`: background build at vault open, applies the watcher's batches, emits `IndexChanged`), `socket` (agent server, below), `context` (UI round trip for `yantt context`), `index_cmds` (UI commands backed by the index: search, note list, facets, backlinks, capture, templates, completion).
 | `ui/` | rendering and editing only | live editor text (CM6) | protocol |
 
 Rule for where code goes (extensibility boundary): **anything that touches
@@ -210,6 +212,79 @@ D15). Status: M2 implemented on branch `m2-live-preview`; the 16 ms keystroke
 gate (invariant 10) could not be judged in the headless harness and must be
 measured on the real desktop.
 
+## Index, ops and agent socket (M3)
+**Index model.** `.md` files stay the source of truth; the index is a disposable
+cache (invariant 12), not persisted (D17). `Index::build` scans the vault with rayon
+into an immutable snapshot (`Arc`, swapped via arc-swap); readers never block. Each
+entry (`NoteMeta`: path, title, type, topics, created, mtime, hash, headings, links,
+wiki-links, tasks, citekeys, frontmatter error) records the hash it was built from,
+so an update with an unchanged hash is skipped; a generation counter stops an old
+scan from overwriting newer updates. Words are lowercase NFC postings, facets are
+postings per `type`/`topic`/folder, text is kept in memory (lowercased copy, D24).
+Query syntax: words, `"phrase"`, `type:` `topic:` `folder:` `has:tasks` `links:`,
+`created:>=DATE`/`before:`/`after:`, `re:/regex/`, `-clause`; regex is Rust `regex`,
+case-insensitive (D21), capped at 2 s with a `partial` flag and excluded from the
+100 ms gate. Frontmatter must start at byte 0 (BOM/CRLF ok), is parsed with a YAML
+1.2 core-schema crate under size and depth budgets; invalid → `type` none, warning,
+note kept; `topics` is a scalar or a list.
+**Incremental derive.** An event updates the changed note's postings, facets and
+link resolution only (edit ~2 ms, rewrite ~6 ms); adding, removing or renaming a
+note re-derives everything (~90 ms, D25). Cold build of 10k notes ~0.7 s in the
+background with "indexing…" in the UI (D17'). Invariant: an index built by
+incremental updates equals a full rebuild (proptest over random event orders, incl.
+directory renames, rescans, unchanged-content events).
+**Link resolution (D19, D27).** A wiki-link target `[[name#heading|alias]]` matches
+a note by filename stem or `title:` frontmatter, case-insensitive, with space,
+hyphen and underscore equal (`[[Ebpf Notes]]` → `ebpf-notes.md`); ambiguity picks
+the shortest path and is flagged. Resolution and backlinks are computed per
+snapshot, not stored per entry; Markdown links resolve by relative path.
+
+**Ops write path.** Every write is a compare-and-swap on the hash of the whole file
+(`Vault::write_path(path, expect, text)`, the exchange save of M1 on a path, with
+symlink resolution, not tied to an open document). A stale hash is refused with the
+current hash and nothing is written (invariant 13). Because the editor's document
+is not involved, the watcher sees the write as external: clean → `DocChanged` and
+marks, dirty → conflict banner (invariant 14, D16). The watcher drops
+`RENAME_EXCHANGE`, so (D26) `app` calls its watcher handler with `Changed(path)` for
+every path an in-app op wrote and applies the resulting index events before the
+reply; the displaced-removal hint stays as fallback. External exchange writers are
+caught by `Cmd::CheckOpenDocs`, which the UI sends on window focus (hash check of
+open documents). `set-meta` edits only the affected YAML lines. `move` renames and
+rewrites links in closed and open notes via CAS (D20): per-file failures are
+reported (`skipped`), no rollback, the index is updated before the reply; check and
+rename are not atomic. Capture writes `inbox/YYYY-MM-DD-<slug>.md` from a template
+with `{{date}} {{time}} {{title}} {{weekday}}` (D23, local time).
+
+**Socket protocol** (`ops::wire`, `app::socket`, `cli::transport`). Path
+`$XDG_RUNTIME_DIR/yantt/<hash of canonical vault root>.sock`, directory 0700 and
+owned by us (else refused), socket 0600, `SO_PEERCRED` uid must equal ours
+(invariant 16); `XDG_RUNTIME_DIR` unset → no socket, no lock. Newline-delimited JSON:
+the client sends `Hello{proto_min, proto_max, app_version}`, the server answers with
+its own; no overlap → client stops (exit 4). Then each line is a request envelope
+`{v, id, ...Request}` answered by one reply envelope with the same `id`; `{"op":
+"context"}` asks the UI. The server holds an exclusive `flock` on `<hash>.lock` while
+it runs and unlinks a stale socket under it; the index build starts after the lock.
+Mode choice in the CLI: connect; ENOENT/ECONNREFUSED → try the lock, and if the app
+holds it exit 4 (never direct while the app runs), else run directly holding the lock
+for the whole run; connected but hello/version fails → exit 4. Limits: request line
+4 MiB, hello 4 KiB, 32 connections, hello within 5 s, 60 s idle, write timeout 5 s,
+first index build waited for up to 60 s, `context` times out after 2 s (error if no
+window). Connection threads are detached; stopping sets a flag.
+CLI output: TSV (search `path line title type topics snippet`, limit 20 then
+`+N more`), `--json` raw response. Exit codes: 0 ok, 1 no match, 2 usage, 3 stale
+(`stale: current=<hash>`), 4 socket/version/app lock, 5 io, 6 not found/invalid. See
+`docs/agents.md`.
+
+M3 protocol additions: `Cmd::Search`, `ListNotes`, `Facets`, `Backlinks`, `Capture`,
+`SetMeta`, `Move`, `CreateNote`, `RenderTemplate`, `Complete{kind: wiki-link|…}`,
+`ContextReply`, `CheckOpenDocs`; replies `SearchResults`, `Notes`, `Facets`,
+`Backlinks`, `Template`, `Written`, `Moved`, `Created`, `Candidates`; events
+`IndexChanged` (debounced 200 ms) and `ContextRequest{id}`. While the first build
+runs, read commands answer empty with `indexing: true`; capture and templates fail
+with `Busy`.
+Status: M3 implemented on branch `m3-index-ops`. Open: add/remove/rename updates
+~90 ms (D25), cold build 0.7 s (D17').
+
 ## Main flows
 1. **Typing + autosave:** CM6 edits locally (live preview decorations, cursor
    reveal). 1 s idle or blur → `Cmd::Save{id, version, base, force, text}`.
@@ -327,13 +402,13 @@ Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`.
 - **D4 Portable syntax:** HTML `<img width align>` and `<span style>` over
   Pandoc attributes (render on GitHub/Typora/Obsidian).
 - **D5 Agent context:** one channel: `yantt` CLI (`context`, `search`, `new`,
-  `append`, `move`) over the single-instance socket (tauri-plugin-single-instance
-  for focusing); PTYs get `NOTES_VAULT`. Vault `CLAUDE.md` documents the
+  `append`, `move`) over its own Unix socket (D22; the plugin cannot check peer credentials); PTYs get `NOTES_VAULT`. Vault `CLAUDE.md` documents the
   frontmatter schema. MCP server later, only if needed.
 - **D6 Extensions:** v1 = compiled-in modules behind registries **and** user
   commands in config running external scripts + `user.css` (M1);
   scripting (user JS modules loaded into the same registries) only on demand.
-- **D7 Wiki-links (user decision):** later, via the `Extractor` + `completions` seams.
+- **D7 Wiki-links (user decision):** implemented in M3 via the `Extractor` + `completions` seams (D19, D27).
+- **D16–D27 (M3):** D16 agent ops write to disk by CAS and reach open notes as external changes; D17/D17' no index cache, background cold build; D18 no tantivy/trigrams; D19/D27 wiki-link resolution; D20 move fix-ups per file, no rollback; D21 regex dialect; D22 own socket; D23 capture template; D24 text kept in the index; D25 full derive on add/remove/rename; D26 in-app ops notify the watcher handler, focus check for external exchange writers.
 - **Open O2:** feature ideas the user selects (feature-ideas.md).
 
 
@@ -361,8 +436,9 @@ Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`.
   command palette + TOML keymap, user commands + `user.css`.
 - **M2 (M):** live preview (headings, emphasis, lists, code, links,
   highlight, colour, math, images), outline panel, focus mode, reflow command.
-- **M3 (M):** index + search panel (frontmatter facets), templates, inbox +
-  `yantt capture` CLI + single-instance socket.
+- **M3 (M) done:** index + search (frontmatter facets, dates), `ops` + `yantt`
+  CLI + agent socket, templates, capture/inbox, quick-open, lenses, wiki-links,
+  backlinks, rename fix-ups (move).
 - **M4 (M):** terminal (portable-pty + xterm.js), context.json, `yantt` CLI
   for agents.
 - **M5 (M):** Zotero `@` autocomplete + cache + hover card.

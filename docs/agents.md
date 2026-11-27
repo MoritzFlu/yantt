@@ -1,0 +1,82 @@
+# Using `yantt` from an agent
+
+`yantt` reads and edits a notes folder through the index of the running app, or directly on the files when the app is closed.
+Prefer it to raw file access: searches are fast, and every write is checked against the file hash, so an edit never overwrites a change you did not see.
+
+The folder comes from `--vault DIR`, else `$YANTT_VAULT`, else the folder the app opened last.
+Add `--json` to any command for the raw JSON response.
+
+## Commands
+
+```sh
+yantt search type:meeting topic:tsn gPTP      # query: words, "phrase", type: topic: folder: created:>=2026-01-01 before: after: has:tasks links:path re:/regex/ -negation
+yantt outline projects/tsn.md                 # headings: line, level, text
+yantt get projects/tsn.md#Decisions           # also path or path:10-20; first line is the hash header
+yantt replace projects/tsn.md --expect <hash> --lines 10-12 < new.txt   # without --lines: whole note
+yantt append-section projects/tsn.md --expect <hash> --heading "## Next steps" < text.txt
+yantt set-meta projects/tsn.md --expect <hash> topics tsn ebpf   # several values make a list; --null deletes the key
+yantt move inbox/idea.md ideas/idea.md        # renames and fixes links; --expect <hash> optional
+yantt backlinks projects/tsn.md               # notes linking here: path, line, wiki|link
+yantt capture "Call with Max" --type meeting --topic tsn < body.txt   # new inbox note
+yantt template meeting --title "Sync"         # render a template to stdout
+yantt context                                 # active note, selection, cursor line (JSON, app must run)
+```
+
+Paths are relative to the notes folder.
+Text for `replace`, `append-section` and `capture` comes from stdin.
+
+## Output
+
+Plain TSV, one record per line, tabs and newlines inside fields replaced by spaces.
+`search`: `path line title type topics snippet`, at most 20 hits (`--limit N`), then `+N more`.
+`get`: first line `hash<TAB><hash><TAB>lines<TAB>a-b`, then the text.
+Writes print `ok<TAB><new hash>`; `move` prints `ok<TAB><new path>` plus `updated` and `skipped` lines for the notes whose links were fixed or could not be.
+`context` prints JSON `{path, selection, cursor_line}`.
+A partial regex search (2 s cap) prints a `partial:` note on stderr.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | no match (search, backlinks) |
+| 2 | usage error |
+| 3 | stale hash: stderr `stale: current=<hash>`, nothing written |
+| 4 | app unreachable, protocol mismatch, or app running without a socket |
+| 5 | I/O error |
+| 6 | not found or invalid request |
+
+## Workflow: get, edit with `--expect`
+
+1. `yantt get note.md#Section` (or `note.md`) and note the hash from the header line.
+2. Edit with `replace`, `append-section` or `set-meta`, passing `--expect <hash>`.
+3. The hash is that of the whole file, even if you read only a section.
+   Use the new hash printed by the write for the next edit.
+
+If the note changed in between (you or the user typed, git pulled), the write exits with 3 and prints the current hash.
+Do not retry with that hash blindly: run `get` again, re-apply your edit to the new text, then write.
+A write to a note open in the app shows up there as an external change: marks if the user has no unsaved edits, the conflict banner otherwise.
+Nothing is lost on either side.
+
+`move` fixes links in other notes per file; check the `skipped` lines and fix those by hand.
+
+## Context
+
+`yantt context` returns what the user sees: the active note, the selected text and the cursor line.
+Use it for "this note" or "the selection".
+It needs the running app and answers within 2 s; with no window open it fails (exit 4 or 6).
+
+## Snippet for your vault `CLAUDE.md`
+
+```markdown
+## yantt CLI
+
+Use `yantt` instead of raw file access for searching and editing notes (see docs/agents.md of yantt).
+
+- Find: `yantt search type:meeting topic:tsn words`, `yantt outline <note>`, `yantt backlinks <note>`.
+- Read: `yantt get <note>[#heading]`; the first line holds the file hash.
+- Edit: `yantt replace|append-section|set-meta <note> --expect <hash> ...` (text on stdin).
+  Exit code 3 means the note changed: run `get` again, redo the edit, never reuse the old hash.
+- Sort the inbox: `set-meta` for type and topics, then `yantt move` (links are fixed).
+- "This note" or "the selection": `yantt context`.
+```

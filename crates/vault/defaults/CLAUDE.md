@@ -47,5 +47,14 @@ When sorting a note:
 
 ## Tools
 
-A `yantt` command line tool with search, outline, get and replace operations is planned.
-It does not exist yet; use ordinary file access for now.
+The `yantt` command line tool searches and edits notes safely; prefer it to raw file access.
+
+- `yantt search type:meeting topic:tsn words`, `yantt outline <note>`, `yantt backlinks <note>`.
+- `yantt get <note>[#heading]` prints a hash on its first line.
+- `yantt replace|append-section|set-meta <note> --expect <hash> ...` writes (text on stdin) only if the file still has that hash.
+  Exit code 3 means the note changed: run `get` again, redo the edit, never reuse the old hash.
+- `yantt move <from> <to>` renames a note and fixes links to it.
+- `yantt capture "title" --type meeting --topic tsn` creates an inbox note.
+- `yantt context` gives the note and selection the user has open in the app.
+
+Add `--json` for JSON output.

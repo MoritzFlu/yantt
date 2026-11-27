@@ -25,13 +25,18 @@ backlinks, citations, tasks) and bottom panel (Ctrl+J: terminal, problems).
 ## Layout
 - Activity bar (40 px): Explorer, Search, Git; settings at bottom. Tasks/Citations live in the Context bar or palette.
 - Explorer has lens switcher: Folders (default) / Topics / Types / Inbox / Recent (Alt+1..5). Topics/Types built from frontmatter values in use; "untagged" bucket.
-- Inbox lens keyboard triage: T set type, # add topic, M move to folder.
+- Lenses read the index: Topics and Types group notes by frontmatter value (with counts and an "untagged" bucket), Inbox lists `inbox/` newest first (badge = count), Recent the 50 latest by modification time. Notes appear lazily under each group.
+- Inbox lens keyboard triage on the selected note: T set type, # add topic, M move to folder (also as buttons above the list). T and # write frontmatter, M renames with link fix-ups; all by CAS on the file hash, so a changed file is reported, not overwritten.
+- Notes commands: "Notes: Capture…" (Ctrl+Alt+N), "New Daily Note" (`daily/YYYY-MM-DD.md`), "New from Template…" (asks for a path).
 - Right Context bar and bottom panel hidden by default; every panel is a dockview panel, draggable or "View: Move panel to…"; floating groups; layout saved per vault; "Reset layout".
 - Presets: **Write** (all chrome hidden, focus mode available) and **Research** (Explorer + Context + terminal).
 - No hover-reveal drawers.
 
 ## Interactions
-- One quick-input box: Ctrl+P quick-open (paths, titles, facets `type:meeting topic:tsn`, `#heading`), Ctrl+Shift+P / `>` commands, Ctrl+Alt+N capture card (title, type dropdown, topic chips; Enter save to inbox, Ctrl+Enter save+open, Esc cancel). Same syntax in Search view.
+- One quick-input box: Ctrl+P quick-open (paths, titles, facets `type:meeting topic:tsn`, `#heading`: `name#intro` opens the note at that heading), Ctrl+Shift+P / `>` commands, Ctrl+Alt+N capture card (title, type dropdown, topic chips; Enter save to inbox, Ctrl+Enter save+open, Esc cancel). Same syntax in Search view. Ctrl+P lists notes by title and path from the index; a query with a facet or date token (`type:`, `topic:`, `folder:`, `created:>=`, `before:`, …) goes to the full-text search with line snippets. The capture card has title, a type dropdown (built-in types plus those in use) and topic chips with suggestions from the index.
+- Frontmatter is its own block: hidden behind dim chips (`type`, `topics`, `created`, `+N` for other keys) while the caret is outside it, raw YAML when the caret enters it (click a chip). Chips are neutral; unsupported YAML shows a single "frontmatter" chip.
+- Wiki-links `[[name#heading|alias]]` render as a pill (alias or target, brackets revealed with the selection); unresolved ones are marked; hover shows the target path (and "ambiguous"); Ctrl+click opens the note at the heading. `[[` opens an autocomplete of notes (space, hyphen and underscore match alike).
+- Backlinks view (right Context bar): notes linking to the active note, path and line; click opens at that line. Shows "indexing…" until the first index build is done.
 - Chips under the title (dim); clicking filters the Explorer lens; editable in Context bar.
 - External change: thin in-editor banner (Show changes / Reload / Keep mine), keyboard-driven, autosave paused; agent-changed text gets a fading mark until seen. Git conflict banner: Next, Take mine/theirs, Mark resolved.
 - Git: per-repo sections (backup vs shared) in Git view, dots in Explorer, repo badges, status-bar summary per repo.
