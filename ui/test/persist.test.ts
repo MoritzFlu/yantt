@@ -87,6 +87,24 @@ describe("loadCurrent", () => {
   });
 });
 
+describe("loadCurrent with a failed-save fallback", () => {
+  const local = (ts: number) => JSON.stringify({ ts, layout: { ...stored, dockview: "local", savedAt: ts } });
+  it("uses a newer local layout, pushes it to the core and deletes it", async () => {
+    const { be, saves } = fakeBackend({ ...stored, dockview: "core", savedAt: 100 });
+    const st = fakeStore({ [STORAGE_KEY]: local(200) });
+    const r = await loadCurrent(be, st);
+    expect(r.stored?.dockview).toBe("local");
+    expect(saves.length).toBe(1);
+    expect(st.m.has(STORAGE_KEY)).toBe(false);
+  });
+  it("ignores an older local layout", async () => {
+    const { be, saves } = fakeBackend({ ...stored, dockview: "core", savedAt: 300 });
+    const st = fakeStore({ [STORAGE_KEY]: local(200) });
+    expect((await loadCurrent(be, st)).stored?.dockview).toBe("core");
+    expect(saves).toEqual([]);
+  });
+});
+
 describe("layout saver", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -99,13 +117,14 @@ describe("layout saver", () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(saves).toEqual([]);
     await vi.advanceTimersByTimeAsync(300);
-    expect(saves).toEqual([[null, { ...stored, dockview: 2 }]]);
+    expect(saves).toEqual([[null, { ...stored, dockview: 2, savedAt: expect.any(Number) }]]);
   });
   it("falls back to localStorage when the core fails", async () => {
     const { be } = fakeBackend(null, true);
     const st = fakeStore();
     createLayoutSaver(be, st, 10).schedule(() => stored);
     await vi.advanceTimersByTimeAsync(20);
-    expect(JSON.parse(st.m.get(STORAGE_KEY)!)).toEqual(stored);
+    const kept = JSON.parse(st.m.get(STORAGE_KEY)!);
+    expect(kept).toEqual({ ts: expect.any(Number), layout: { ...stored, savedAt: kept.ts } });
   });
 });

@@ -82,7 +82,7 @@ fn layouts_reply(
 ) -> Result<Reply, UiError> {
     earlier?;
     let _io = lock(&app.layouts_io);
-    crate::layouts::run(&app.layouts_file(), root, op)
+    crate::layouts::run(&app.layouts_file(), root, op, &app.emitter())
 }
 
 fn err(kind: UiErrorKind, message: impl Into<String>) -> UiError {
@@ -111,11 +111,17 @@ fn after_unlock(app: &AppState, work: Vec<FileWork>, reply: &mut Result<Reply, U
     let seen = journal::seen_dir(&app.state_file);
     let _io = lock(&app.journal_io);
     for work in work {
-        run_work(&dir, &seen, work, reply);
+        run_work(app, &dir, &seen, work, reply);
     }
 }
 
-fn run_work(dir: &Path, seen: &Path, work: FileWork, reply: &mut Result<Reply, UiError>) {
+fn run_work(
+    app: &AppState,
+    dir: &Path,
+    seen: &Path,
+    work: FileWork,
+    reply: &mut Result<Reply, UiError>,
+) {
     match work {
         FileWork::Journal {
             root,
@@ -124,11 +130,24 @@ fn run_work(dir: &Path, seen: &Path, work: FileWork, reply: &mut Result<Reply, U
             text,
             stamp,
         } => {
-            if let Err(e) = journal::write(dir, &root, &path, base, &text, stamp) {
-                *reply = Err(err(
-                    UiErrorKind::Io,
-                    format!("cannot write journal file: {e}"),
-                ));
+            let key = journal::key(&root, &path);
+            if lock(&app.tombstones)
+                .get(&key)
+                .is_some_and(|t| t.drops(&text, stamp))
+            {
+                return;
+            }
+            match journal::write(dir, &root, &path, base, &text, stamp) {
+                Ok(true) => {
+                    lock(&app.tombstones).remove(&key);
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    *reply = Err(err(
+                        UiErrorKind::Io,
+                        format!("cannot write journal file: {e}"),
+                    ));
+                }
             }
         }
         FileWork::Discard { root, path } => journal::discard(dir, &root, &path),
@@ -140,6 +159,13 @@ fn run_work(dir: &Path, seen: &Path, work: FileWork, reply: &mut Result<Reply, U
             stamp,
         } => {
             journal::discard_if_saved(dir, &root, &path, &text, stamp);
+            lock(&app.tombstones).insert(
+                journal::key(&root, &path),
+                journal::Tombstone {
+                    stamp,
+                    hash: ContentHash::of(text.as_bytes()),
+                },
+            );
             snapshot_seen(seen, &root, &path, disk);
         }
         FileWork::Closed { root, path, disk } => snapshot_seen(seen, &root, &path, disk),

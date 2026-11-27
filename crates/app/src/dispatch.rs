@@ -911,9 +911,43 @@ mod tests {
         t.journal(id, h, "newer");
         t.save(id, 1, h, "older\n");
         assert!(t.entry("a.md").is_some());
-        t.journal(id, h, "final\n");
+        t.journal_v(id, h, "final\n", 2);
         t.save(id, 2, ContentHash::of(b"older\n"), "final\n");
         assert!(t.entry("a.md").is_none());
+    }
+
+    #[test]
+    fn late_older_journal_after_save_is_dropped() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (id, h, _) = opened(t.open("a.md"));
+        t.journal_v(id, h, "B\n", 2);
+        t.save(id, 2, h, "B\n");
+        assert!(t.entry("a.md").is_none());
+        // A late journal write of an older (or the same) version must not revive it.
+        t.journal_v(id, h, "A\n", 1);
+        t.journal_v(id, h, "B\n", 2);
+        assert!(t.entry("a.md").is_none());
+        // A newer write is accepted and clears the tombstone.
+        t.journal_v(id, h, "C\n", 3);
+        assert_eq!(t.entry("a.md").unwrap().text, "C\n");
+        t.journal_v(id, h, "late\n", 2);
+        assert_eq!(t.entry("a.md").unwrap().text, "C\n");
+    }
+
+    #[test]
+    fn late_journal_of_another_doc_with_saved_text_is_dropped() {
+        let t = j();
+        std::fs::write(t.root.join("a.md"), "one\n").unwrap();
+        let (a, h, _) = opened(t.open("a.md"));
+        let (b, _, _) = opened(t.open("a.md"));
+        assert_ne!(a, b);
+        t.save(a, 3, h, "final\n");
+        t.journal_v(b, h, "final\n", 1);
+        assert!(t.entry("a.md").is_none());
+        // Different text from another document is real unsaved work.
+        t.journal_v(b, h, "other\n", 2);
+        assert_eq!(t.entry("a.md").unwrap().text, "other\n");
     }
 
     #[test]
@@ -1162,6 +1196,36 @@ mod layout_tests {
         )
         .unwrap_err();
         assert_eq!(e.kind, UiErrorKind::NotFound);
+    }
+
+    #[test]
+    fn corrupt_layouts_file_is_kept_aside() {
+        let (d, a) = setup();
+        let toasts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let t2 = toasts.clone();
+        a.set_emit(std::sync::Arc::new(move |e| {
+            if let yantt_core_types::CoreEvent::Toast { message } = e {
+                t2.lock().unwrap().push(message);
+            }
+        }));
+        open(&a, d.path(), "a");
+        let f = a.layouts_file();
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b"{ not json").unwrap();
+        save(&a, None, json!("A")).unwrap();
+        let bad: Vec<_> = std::fs::read_dir(f.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("layouts.json.bad-")
+            })
+            .collect();
+        assert_eq!(bad.len(), 1);
+        assert_eq!(std::fs::read(bad[0].path()).unwrap(), b"{ not json");
+        assert_eq!(get(&a).0, Some(json!("A")));
+        assert_eq!(toasts.lock().unwrap().len(), 1);
     }
 
     #[test]

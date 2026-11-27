@@ -80,6 +80,26 @@ impl Stamp {
     }
 }
 
+/// What the last save of a note left behind: its stamp and the saved text hash.
+#[derive(Debug, Clone, Copy)]
+pub struct Tombstone {
+    pub stamp: Stamp,
+    pub hash: ContentHash,
+}
+
+impl Tombstone {
+    /// True if a journal write of `text` at `stamp` is a late write of the saved
+    /// state: the same document at a version not newer than the save, or another
+    /// (closed) document holding exactly the saved text.
+    pub fn drops(&self, text: &str, stamp: Stamp) -> bool {
+        if self.stamp.same_doc(stamp) {
+            stamp.version <= self.stamp.version
+        } else {
+            ContentHash::of(text.as_bytes()) == self.hash
+        }
+    }
+}
+
 /// Content of a journal file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {

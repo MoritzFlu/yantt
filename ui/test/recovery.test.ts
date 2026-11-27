@@ -105,6 +105,20 @@ describe("journal", () => {
   });
 });
 
+describe("echo while a banner is shown", () => {
+  it("a change with the base hash keeps a recovery banner", () => {
+    const c = make(fake().transport, { recovery: rec() });
+    c.onDocChanged("h1", "a\nb\nc\n");
+    expect(c.bannerKind).toBe("recovery");
+  });
+  it("a change with the base hash keeps a missing banner", () => {
+    const c = make(fake().transport);
+    c.onDocMissing();
+    c.onDocChanged("h1", "a\nb\nc\n");
+    expect(c.bannerKind).toBe("missing");
+  });
+});
+
 describe("recovery on open", () => {
   it("shows a banner, pauses autosave, and Restore makes the doc dirty", async () => {
     const f = fake();

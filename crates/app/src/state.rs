@@ -129,6 +129,10 @@ pub struct AppState {
     /// Serialises all journal and seen-snapshot file I/O (compare-and-write,
     /// compare-and-delete, rekey).
     pub(crate) journal_io: Mutex<()>,
+    /// Last saved state per journal key, so that late journal writes of a
+    /// saved document do not revive its entry. Guarded by `journal_io`'s order
+    /// of use (always taken while it is held).
+    pub(crate) tombstones: Mutex<std::collections::HashMap<String, crate::journal::Tombstone>>,
     /// Identifies this run of the app in journal entries.
     pub(crate) session: u64,
     /// Weak self reference for background threads.
@@ -163,6 +167,7 @@ impl AppState {
             config_watcher: Mutex::new(None),
             layouts_io: Mutex::new(()),
             journal_io: Mutex::new(()),
+            tombstones: Mutex::new(std::collections::HashMap::new()),
             session: crate::journal::now_nanos(),
             self_ref: me.clone(),
         })

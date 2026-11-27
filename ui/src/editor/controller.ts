@@ -149,7 +149,8 @@ export class EditorController {
   // --- core events -------------------------------------------------------
 
   onDocChanged(hash: ContentHash, text: string | null): void {
-    if (hash === this.base && text !== null && this.bannerState === "none") return; // echo of our own save
+    // Echo of our own save (also while a recovery or missing banner is shown: it must stay).
+    if (hash === this.base && text !== null && ["none", "recovery", "missing"].includes(this.bannerState)) return;
     if (text === null) {
       this.diskText = null;
       this.diskHash = hash;

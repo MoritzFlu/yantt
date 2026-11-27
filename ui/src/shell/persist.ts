@@ -8,6 +8,8 @@ export interface StoredLayout {
   version: 1;
   dockview: unknown;
   hidden: { left: boolean; right: boolean; bottom: boolean };
+  /** Time (ms since the epoch) the layout was saved; set by the saver. */
+  savedAt?: number;
 }
 
 export function serialise(dockviewJson: unknown, hidden: StoredLayout["hidden"]): string {
@@ -35,7 +37,28 @@ export function parseValue(v: unknown): StoredLayout | null {
   if (typeof h.left !== "boolean" || typeof h.right !== "boolean" || typeof h.bottom !== "boolean") {
     return null;
   }
-  return { version: 1, dockview: o.dockview, hidden: { left: h.left, right: h.right, bottom: h.bottom } };
+  const out: StoredLayout = { version: 1, dockview: o.dockview, hidden: { left: h.left, right: h.right, bottom: h.bottom } };
+  if (typeof o.savedAt === "number" && Number.isFinite(o.savedAt)) out.savedAt = o.savedAt;
+  return out;
+}
+
+/** The localStorage fallback: `{ts, layout}`; a bare layout (older format) counts as ts 0. */
+function parseLocal(raw: string | null): { ts: number; layout: StoredLayout } | null {
+  if (raw === null) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof v === "object" && v !== null && "layout" in v) {
+    const o = v as { ts?: unknown; layout: unknown };
+    const layout = parseValue(o.layout);
+    if (!layout) return null;
+    return { ts: typeof o.ts === "number" ? o.ts : 0, layout };
+  }
+  const layout = parseValue(v);
+  return layout ? { ts: layout.savedAt ?? 0, layout } : null;
 }
 
 /** The layout commands of the core. */
@@ -101,9 +124,23 @@ export async function loadCurrent(
   } catch {
     coreOk = false;
   }
-  if (core !== null) return { stored: parseValue(core), hadData: true };
   const raw = store ? tryStore(() => store.getItem(STORAGE_KEY)) : null;
-  const stored = parse(raw);
+  const local = parseLocal(raw);
+  if (core !== null) {
+    const coreLayout = parseValue(core);
+    // A failed core save left a newer layout in localStorage: it wins and goes back to the core.
+    if (coreOk && local && local.ts > (coreLayout?.savedAt ?? 0)) {
+      try {
+        await be.save(null, local.layout);
+        tryStore(() => store?.removeItem(STORAGE_KEY));
+      } catch {
+        /* keep the key; try again next start */
+      }
+      return { stored: local.layout, hadData: true };
+    }
+    return { stored: coreLayout, hadData: true };
+  }
+  const stored = local?.layout ?? null;
   if (coreOk && raw !== null) {
     if (stored) {
       try {
@@ -131,12 +168,12 @@ export function createLayoutSaver(be: LayoutBackend, store: KeyValueStore | null
       timer = setTimeout(() => {
         let value: StoredLayout;
         try {
-          value = snapshot();
+          value = { ...snapshot(), savedAt: Date.now() };
         } catch {
           return;
         }
         be.save(null, value).catch(() => {
-          tryStore(() => store?.setItem(STORAGE_KEY, JSON.stringify(value)));
+          tryStore(() => store?.setItem(STORAGE_KEY, JSON.stringify({ ts: value.savedAt, layout: value })));
         });
       }, delayMs);
     },

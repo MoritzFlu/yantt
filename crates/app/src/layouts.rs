@@ -1,10 +1,11 @@
 //! Window layouts, saved per vault in `<state dir>/layouts.json`.
 
+use crate::state::EmitFn;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use yantt_core_types::{Cmd, Reply, UiError, UiErrorKind};
+use yantt_core_types::{Cmd, CoreEvent, Reply, UiError, UiErrorKind};
 use yantt_vault::fs::{Fs, RealFs};
 
 const VERSION: u32 = 1;
@@ -86,25 +87,38 @@ impl Op {
     }
 }
 
-fn read(path: &Path) -> File {
+/// Reads the layouts file. A file that cannot be parsed or has another version
+/// is moved aside (once) to `layouts.json.bad-<unix ts>` and announced with a
+/// toast, so a later save never overwrites it.
+fn read(path: &Path, emit: &EmitFn) -> Result<File, UiError> {
     let fresh = File {
         version: VERSION,
         vaults: BTreeMap::new(),
     };
-    match std::fs::read(path) {
-        Ok(b) => match serde_json::from_slice::<File>(&b) {
-            Ok(f) if f.version == VERSION => f,
-            Ok(f) => {
-                eprintln!("yantt: ignoring layouts file with version {}", f.version);
-                fresh
-            }
-            Err(e) => {
-                eprintln!("yantt: ignoring corrupt {}: {e}", path.display());
-                fresh
-            }
-        },
-        Err(_) => fresh,
-    }
+    let Ok(b) = std::fs::read(path) else {
+        return Ok(fresh);
+    };
+    let why = match serde_json::from_slice::<File>(&b) {
+        Ok(f) if f.version == VERSION => return Ok(f),
+        Ok(f) => format!("unknown version {}", f.version),
+        Err(e) => format!("unreadable ({e})"),
+    };
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".bad-{}", crate::journal::now_secs()));
+    let bad = PathBuf::from(name);
+    std::fs::rename(path, &bad).map_err(|e| {
+        err(
+            UiErrorKind::Io,
+            format!("layouts file is {why} and cannot be moved aside: {e}"),
+        )
+    })?;
+    emit(CoreEvent::Toast {
+        message: format!(
+            "Layouts file was {why}; kept as {} and started fresh",
+            bad.display()
+        ),
+    });
+    Ok(fresh)
 }
 
 fn write(path: &Path, f: &File) -> Result<(), UiError> {
@@ -120,9 +134,9 @@ fn write(path: &Path, f: &File) -> Result<(), UiError> {
 
 /// Runs `op` for the vault `root` against the layouts file. The caller
 /// serialises calls (the file is read, changed and replaced).
-pub fn run(path: &Path, root: &Path, op: Op) -> Result<Reply, UiError> {
+pub fn run(path: &Path, root: &Path, op: Op, emit: &EmitFn) -> Result<Reply, UiError> {
     let key = root.display().to_string();
-    let mut file = read(path);
+    let mut file = read(path, emit)?;
     let missing = |n: &str| err(UiErrorKind::NotFound, format!("no layout named {n}"));
     match op {
         Op::Get => {
