@@ -16,7 +16,7 @@ export function separatorFor(eol: Eol): string {
 
 // CM6's default special-char set (@codemirror/view, `Specials`) without \u000d,
 // so that stray "\r" in `mixed` documents stay invisible but are preserved.
-const SPECIALS = new RegExp("[\\u0000-\\u0008\\u000a-\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u200b\\u200e\\u200f\\u2028\\u2029\\u202d\\u202e\\u2066\\u2067\\u2069\\ufeff\\ufff9-\\ufffc]");
+const SPECIALS = new RegExp("[\\u0000-\\u0008\\u000a-\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u200b\\u200e\\u200f\\u2028\\u2029\\u202d\\u202e\\u2066\\u2067\\u2069\\ufeff\\ufff9-\\ufffc]", "gu");
 
 const theme = EditorView.theme({
   "&": { backgroundColor: "var(--y-editor-bg)", color: "var(--y-editor-fg)", height: "100%" },
