@@ -38,6 +38,12 @@ export function controllerFor(id: number): EditorController | undefined {
   return byId.get(id);
 }
 
+/** The editor controller currently showing `path` (follows docMoved renames). */
+export function controllerForPath(path: string): EditorController | undefined {
+  for (const c of byId.values()) if (c.path === path) return c;
+  return undefined;
+}
+
 export function allTracked(): Tracked[] {
   return [...tracked];
 }

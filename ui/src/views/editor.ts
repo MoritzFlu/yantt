@@ -6,6 +6,7 @@ import { EditorController } from "../editor/controller";
 import {
   activeEditor,
   allTracked,
+  controllerForPath,
   installCoreEvents,
   lastFocusedPath,
   registerController,
@@ -279,12 +280,18 @@ function titleOf(path: string): string {
   return (path.split("/").pop() ?? path).replace(/\.md$/, "");
 }
 
+/** Opens a note, activating an existing panel for it (even one whose dock id predates a rename). */
+export function openNote(path: string): void {
+  const id = controllerForPath(path)?.panelId ?? "editor:" + path;
+  openInCenter(id, "editor", titleOf(path), { path });
+}
+
 export function registerEditorView(transport: SaveTransport = defaultTransport): void {
   views.register("editor", (params) => new EditorPanel(String((params as { path?: string } | undefined)?.path ?? ""), transport));
 
   openRequests.addEventListener("open", (ev) => {
     const path = String((ev as CustomEvent).detail);
-    openInCenter("editor:" + path, "editor", titleOf(path), { path });
+    openNote(path);
   });
 
   installCoreEvents();
