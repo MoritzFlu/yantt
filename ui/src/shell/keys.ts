@@ -17,6 +17,6 @@ export function handleKey(e: KeyboardEvent): boolean {
 
 export function installKeybindings(target: Window | HTMLElement = window): () => void {
   const h = (e: Event) => handleKey(e as KeyboardEvent);
-  target.addEventListener("keydown", h);
-  return () => target.removeEventListener("keydown", h);
+  target.addEventListener("keydown", h, true); // capture: before CodeMirror
+  return () => target.removeEventListener("keydown", h, true);
 }

@@ -1,0 +1,201 @@
+import "../styles/quickinput.css";
+import { rank, type Ranked } from "./fuzzy";
+
+export interface Item {
+  id: string;
+  label: string;
+  detail?: string;
+}
+
+export interface QuickInputMode {
+  placeholder: string;
+  items: () => Promise<Item[]> | Item[];
+  onPick: (item: Item) => void;
+}
+
+export interface QuickInputOptions extends QuickInputMode {
+  /** First typed character -> alternative mode (e.g. ">" for commands). The prefix stays in the input. */
+  prefixModes?: Record<string, QuickInputMode>;
+  /** Leading text for the input, e.g. ">". */
+  initial?: string;
+}
+
+const MAX_VISIBLE = 12;
+let closeCurrent: (() => void) | null = null;
+
+/** Opens the quick-input box (replacing any open one); returns a function that closes it. */
+export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = document.body): () => void {
+  closeCurrent?.();
+  const backdrop = document.createElement("div");
+  backdrop.className = "y-modal-backdrop y-qi-backdrop";
+  const box = document.createElement("div");
+  box.className = "y-qi";
+  const input = document.createElement("input");
+  input.className = "y-qi-input";
+  input.type = "text";
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-autocomplete", "list");
+  const listId = `y-qi-list-${Math.random().toString(36).slice(2, 8)}`;
+  input.setAttribute("aria-controls", listId);
+  const list = document.createElement("div");
+  list.className = "y-qi-list";
+  list.id = listId;
+  list.setAttribute("role", "listbox");
+  box.append(input, list);
+  backdrop.append(box);
+
+  let mode: QuickInputMode = opts;
+  let items: Item[] = [];
+  let shown: Ranked<Item>[] = [];
+  let active = 0;
+  let closed = false;
+  let loadSeq = 0;
+
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    if (closeCurrent === close) closeCurrent = null;
+    backdrop.remove();
+  };
+  closeCurrent = close;
+
+  const query = (): string => (mode === opts ? input.value : input.value.slice(1));
+
+  function setActive(i: number): void {
+    active = i;
+    const rows = list.children;
+    for (let k = 0; k < rows.length; k++) {
+      const r = rows[k] as HTMLElement;
+      if (k === i) r.setAttribute("aria-selected", "true");
+      else r.removeAttribute("aria-selected");
+    }
+    const r = rows[i] as HTMLElement | undefined;
+    if (r) {
+      input.setAttribute("aria-activedescendant", r.id);
+      r.scrollIntoView?.({ block: "nearest" });
+    } else input.removeAttribute("aria-activedescendant");
+  }
+
+  function highlight(el: HTMLElement, text: string, matches: number[]): void {
+    const set = new Set(matches);
+    let buf = "";
+    let inMark = false;
+    const flush = (): void => {
+      if (!buf) return;
+      if (inMark) {
+        const m = document.createElement("mark");
+        m.className = "y-qi-match";
+        m.textContent = buf;
+        el.append(m);
+      } else el.append(document.createTextNode(buf));
+      buf = "";
+    };
+    for (let i = 0; i < text.length; i++) {
+      const hit = set.has(i);
+      if (hit !== inMark) {
+        flush();
+        inMark = hit;
+      }
+      buf += text[i];
+    }
+    flush();
+  }
+
+  function render(): void {
+    shown = rank(query(), items, (t) => t.label, 50);
+    list.replaceChildren();
+    shown.forEach((r, i) => {
+      const row = document.createElement("div");
+      row.className = "y-qi-row";
+      row.id = `${listId}-${i}`;
+      row.setAttribute("role", "option");
+      const label = document.createElement("span");
+      label.className = "y-qi-label";
+      highlight(label, r.item.label, r.matches);
+      row.append(label);
+      if (r.item.detail) {
+        const d = document.createElement("span");
+        d.className = "y-qi-detail";
+        d.textContent = r.item.detail;
+        row.append(d);
+      }
+      row.addEventListener("mouseenter", () => setActive(i));
+      row.addEventListener("click", () => pick(i));
+      list.append(row);
+    });
+    list.hidden = shown.length === 0;
+    setActive(0);
+  }
+
+  function pick(i: number): void {
+    const r = shown[i];
+    if (!r) return;
+    const m = mode;
+    close();
+    m.onPick(r.item);
+  }
+
+  async function load(): Promise<void> {
+    const seq = ++loadSeq;
+    input.placeholder = mode.placeholder;
+    let got: Item[];
+    try {
+      got = await mode.items();
+    } catch {
+      got = [];
+    }
+    if (closed || seq !== loadSeq) return;
+    items = got;
+    render();
+  }
+
+  function modeFor(value: string): QuickInputMode {
+    const p = value[0];
+    return (p !== undefined && opts.prefixModes?.[p]) || opts;
+  }
+
+  input.addEventListener("input", () => {
+    const next = modeFor(input.value);
+    if (next !== mode) {
+      mode = next;
+      items = [];
+      void load();
+    } else render();
+  });
+  input.addEventListener("keydown", (e) => {
+    const n = shown.length;
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        if (n) setActive((active + 1) % n);
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        if (n) setActive((active - 1 + n) % n);
+        break;
+      case "Enter":
+        e.preventDefault();
+        pick(active);
+        break;
+      case "Escape":
+        e.preventDefault();
+        close();
+        break;
+    }
+  });
+  input.addEventListener("blur", close);
+  list.addEventListener("mousedown", (e) => e.preventDefault()); // keep focus in the input
+  backdrop.addEventListener("mousedown", (e) => {
+    if (e.target === backdrop) close();
+  });
+
+  root.append(backdrop);
+  input.value = opts.initial ?? "";
+  mode = modeFor(input.value);
+  input.focus();
+  void load();
+  return close;
+}

@@ -5,6 +5,7 @@ import { buildActivityBar, setActiveItem } from "./shell/activitybar";
 import { createDock, registerShellCommands, registerViews } from "./shell/dock";
 import { refreshStatusBar, renderStatusBar } from "./shell/statusbar";
 import { installKeybindings } from "./shell/keys";
+import { registerQuickInputCommands } from "./commands/quickopen";
 import { commands, statusItems } from "./registry";
 import { connectTauri } from "./bridge";
 import { disableInvoke, dispatch, onCoreEvent } from "./ipc";
@@ -52,6 +53,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       run: () => setTheme(id),
     });
   }
+  registerQuickInputCommands();
   installKeybindings();
   await startBackend();
 });
