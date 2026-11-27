@@ -58,6 +58,7 @@ fn main() {
             .map_or_else(state::default_state_file, std::path::PathBuf::from),
     );
     let for_setup = Arc::clone(&app_state);
+    let for_exit = Arc::clone(&app_state);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
@@ -88,7 +89,13 @@ fn main() {
         ]);
     #[cfg(not(all(feature = "devhook", debug_assertions)))]
     let builder = builder.invoke_handler(tauri::generate_handler![commands::dispatch]);
-    builder
-        .run(tauri::generate_context!())
-        .expect("error while running YANTT");
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building YANTT");
+    app.run(move |_, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            // Unlink the socket and release the lock.
+            yantt_app::indexer::shutdown(&for_exit);
+        }
+    });
 }

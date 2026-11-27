@@ -104,6 +104,11 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             entries.extend(lock(&app.metrics).iter().cloned());
             return Ok(Reply::Metrics { entries });
         }
+        Cmd::ContextReply { .. } => return crate::index_cmds::handle(app, cmd),
+        _ if crate::index_cmds::is_index_cmd(&cmd) => {
+            ensure_open(app);
+            return crate::index_cmds::handle(app, cmd);
+        }
         _ => {}
     }
     // Read the clipboard before taking the lock: it can be slow and must not
@@ -128,6 +133,18 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     let reply = execute(app, &mut guard, cmd, clipboard, &mut effects);
     drop(guard);
     finish(app, effects, reply)
+}
+
+/// Opens the persisted vault if none is open yet (the UI may ask before `GetStartup`).
+fn ensure_open(app: &AppState) {
+    if app.index_host().is_some() {
+        return;
+    }
+    let mut guard = lock(&app.inner);
+    let mut fx = Effects::default();
+    ensure_vault(app, &mut guard, &mut fx);
+    drop(guard);
+    let _ = finish(app, fx, Ok(Reply::Ok));
 }
 
 type Clipboard = Option<(PathBuf, Result<Vec<u8>, UiError>)>;
@@ -371,7 +388,7 @@ fn execute(
                 ));
             }
             let png = png?;
-            let name = pasted_image_name(&note, crate::clock::now_utc());
+            let name = pasted_image_name(&note, crate::clock::now_local());
             let path = store_image(vault.fs(), vault.root(), &name, &png).map_err(map_vault)?;
             Ok(Reply::ImageSaved { path })
         }
@@ -380,7 +397,15 @@ fn execute(
         | Cmd::GetConfig
         | Cmd::ListThemes
         | Cmd::OpenConfigFile { .. }
-        | Cmd::RunUserCommand { .. } => unreachable!("handled above"),
+        | Cmd::RunUserCommand { .. }
+        | Cmd::Search { .. }
+        | Cmd::ListNotes
+        | Cmd::Facets
+        | Cmd::Backlinks { .. }
+        | Cmd::Capture { .. }
+        | Cmd::RenderTemplate { .. }
+        | Cmd::Complete { .. }
+        | Cmd::ContextReply { .. } => unreachable!("handled above"),
     }
 }
 

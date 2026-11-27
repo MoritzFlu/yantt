@@ -76,6 +76,33 @@ fn convert(ev: &notify_debouncer_full::notify::Event) -> Vec<WatchEvent> {
     }
 }
 
+/// `Changed` hints for the notes behind displaced files in `events`.
+///
+/// A compare-and-swap write (`Vault::write_path`, `Vault::save`) swaps a temp file
+/// with the note by `RENAME_EXCHANGE` and later removes the displaced old content.
+/// The debouncer collapses the temp file's short life and the exchange into nothing
+/// (observed: only the removal of `.yantt-displaced-<note>-<hash>` is reported), so
+/// that removal is the only sign of the write. It points at the note that changed.
+fn displaced_hints(events: &[WatchEvent]) -> Vec<WatchEvent> {
+    let mut out = Vec::new();
+    let mut add = |p: &Path| {
+        if let (Some(name), Some(dir)) = (crate::displaced::original_name(p), p.parent()) {
+            out.push(WatchEvent::Changed(dir.join(name)));
+        }
+    };
+    for ev in events {
+        match ev {
+            WatchEvent::Changed(p) | WatchEvent::Removed(p) => add(p),
+            WatchEvent::Renamed { from, to } => {
+                add(from);
+                add(to);
+            }
+            WatchEvent::Rescan => {}
+        }
+    }
+    out
+}
+
 /// Starts watching `root` recursively. Events are handled on the debouncer thread.
 ///
 /// The handler only holds a weak reference to `app`, so the watcher stored in the
@@ -91,8 +118,10 @@ pub fn start(
         let Some(app) = weak.upgrade() else { return };
         match res {
             Ok(events) => {
-                let batch: Vec<WatchEvent> =
+                let mut batch: Vec<WatchEvent> =
                     events.iter().flat_map(|e| convert(&e.event)).collect();
+                let hints = displaced_hints(&batch);
+                batch.extend(hints);
                 handle(&app, &sleeper, &batch);
             }
             Err(errors) => {
@@ -139,7 +168,7 @@ fn ignored(rel: &VaultPath) -> bool {
 }
 
 /// Vault-relative path of `abs`, unless it is outside `root` or internal.
-fn rel(root: &Path, abs: &Path) -> Option<VaultPath> {
+pub(crate) fn rel(root: &Path, abs: &Path) -> Option<VaultPath> {
     VaultPath::from_abs(root, abs).ok().filter(|p| !ignored(p))
 }
 
@@ -186,6 +215,8 @@ pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent])
     else {
         return;
     };
+    // The index sees the raw batch before any per-document filtering.
+    crate::indexer::tee(app, &root, events);
     let mut check: BTreeSet<VaultPath> = BTreeSet::new();
     let mut created: Vec<VaultPath> = Vec::new();
     let mut renames: Vec<(VaultPath, VaultPath)> = Vec::new();
@@ -670,6 +701,16 @@ mod tests {
     }
 
     #[test]
+    fn removal_of_a_displaced_file_hints_at_its_note() {
+        let root = Path::new("/v");
+        let h = displaced_hints(&[
+            WatchEvent::Removed(root.join("d/.yantt-displaced-a.md-0123456789ab")),
+            WatchEvent::Changed(root.join("b.md")),
+        ]);
+        assert_eq!(h, vec![WatchEvent::Changed(root.join("d/a.md"))]);
+    }
+
+    #[test]
     fn internal_files_and_foreign_paths_are_ignored() {
         let f = fx();
         f.open("a.md", "one\n");
@@ -786,7 +827,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(busy.1.rechecks.load(SeqCst), 1);
         // The gate stays closed: opening it would let the re-check chain run forever.
-        assert!(f.events().is_empty(), "unsettled content is never reported");
+        assert!(
+            f.events()
+                .iter()
+                .all(|e| matches!(e, CoreEvent::IndexChanged { .. })),
+            "unsettled content is never reported"
+        );
     }
 
     #[test]

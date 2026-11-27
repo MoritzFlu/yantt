@@ -115,6 +115,14 @@ pub struct AppState {
     /// only while `inner` is not held: the watcher thread locks `inner`, and
     /// dropping a watcher waits for that thread.
     pub watcher: Mutex<Option<crate::watch::Watcher>>,
+    /// Index of the open vault (built in the background, fed by the watcher).
+    pub(crate) index: Mutex<Option<Arc<crate::indexer::IndexHost>>>,
+    /// Socket server of the open vault, if one could be started.
+    pub(crate) socket: Mutex<Option<crate::socket::SocketServer>>,
+    /// Directory for sockets (`$XDG_RUNTIME_DIR`); `None` disables the socket.
+    runtime_dir: Mutex<Option<PathBuf>>,
+    /// Round trips to the UI for `yantt context`.
+    pub(crate) context: crate::context::ContextBridge,
     /// Asset protocol scope bookkeeping.
     pub asset_scope: Mutex<crate::assets::AssetScope>,
     /// Paths with a re-check thread pending (at most one per path, so a file that
@@ -163,6 +171,14 @@ impl AppState {
             clipboard: Mutex::new(crate::clipboard::read_clipboard_png),
             emit: Mutex::new(Arc::new(|_| {})),
             watcher: Mutex::new(None),
+            index: Mutex::new(None),
+            socket: Mutex::new(None),
+            runtime_dir: Mutex::new(
+                std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute()),
+            ),
+            context: crate::context::ContextBridge::default(),
             asset_scope: Mutex::new(crate::assets::AssetScope::default()),
             rechecks: Mutex::new(std::collections::BTreeSet::new()),
             config_dir,
@@ -184,6 +200,26 @@ impl AppState {
         let payload = next.to_payload();
         *lock(&self.config) = next;
         payload
+    }
+
+    /// Sets the directory for sockets (default `$XDG_RUNTIME_DIR`); `None` disables
+    /// the socket. Takes effect when the next vault is opened.
+    pub fn set_runtime_dir(&self, dir: Option<PathBuf>) {
+        *lock(&self.runtime_dir) = dir;
+    }
+
+    pub(crate) fn runtime_dir(&self) -> Option<PathBuf> {
+        lock(&self.runtime_dir).clone()
+    }
+
+    /// The index host of the open vault.
+    pub fn index_host(&self) -> Option<Arc<crate::indexer::IndexHost>> {
+        lock(&self.index).clone()
+    }
+
+    /// The index of the open vault once its first build has finished.
+    pub fn index(&self) -> Option<Arc<yantt_index::Index>> {
+        self.index_host()?.index()
     }
 
     /// Installs the event sink.

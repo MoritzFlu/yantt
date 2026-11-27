@@ -1,0 +1,423 @@
+//! Index fed by the watcher, and the socket server end to end with the real CLI.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use yantt_app::dispatch::dispatch;
+use yantt_app::state::AppState;
+use yantt_core_types::{Cmd, CoreEvent, Reply, VaultPath};
+use yantt_ops::wire::socket_path;
+
+struct Fx {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    rt: PathBuf,
+    app: Arc<AppState>,
+    log: Arc<Mutex<Vec<CoreEvent>>>,
+}
+
+/// `answer`: whether the fake UI answers `contextRequest` events.
+fn fx(files: &[(&str, &str)], answer: bool) -> Fx {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    for (n, t) in files {
+        if let Some(p) = Path::new(n).parent() {
+            std::fs::create_dir_all(vault.join(p)).unwrap();
+        }
+        std::fs::write(vault.join(n), t).unwrap();
+    }
+    let rt = dir.path().join("rt");
+    std::fs::create_dir(&rt).unwrap();
+    let app = AppState::new(dir.path().join("state/state.json"));
+    app.set_runtime_dir(Some(rt.clone()));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (l, weak) = (Arc::clone(&log), Arc::downgrade(&app));
+    app.set_emit(Arc::new(move |e| {
+        if answer
+            && let CoreEvent::ContextRequest { id } = &e
+            && let Some(app) = weak.upgrade()
+        {
+            let id = *id;
+            drop(std::thread::spawn(move || {
+                dispatch(
+                    &app,
+                    Cmd::ContextReply {
+                        id,
+                        path: VaultPath::from_rel("a.md").ok(),
+                        selection: Some("picked words".into()),
+                        cursor_line: Some(3),
+                    },
+                )
+                .unwrap();
+            }));
+        }
+        l.lock().unwrap().push(e);
+    }));
+    dispatch(
+        &app,
+        Cmd::OpenVault {
+            path: vault.display().to_string(),
+        },
+    )
+    .unwrap();
+    let root = vault.canonicalize().unwrap();
+    Fx {
+        _dir: dir,
+        root,
+        rt,
+        app,
+        log,
+    }
+}
+
+fn wait(what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < end, "timeout waiting for {what}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn paths(app: &AppState, q: &str) -> Vec<String> {
+    match dispatch(
+        app,
+        Cmd::Search {
+            query: q.into(),
+            limit: 50,
+        },
+    )
+    .unwrap()
+    {
+        Reply::SearchResults { hits, .. } => {
+            hits.iter().map(|h| h.path.as_str().to_owned()).collect()
+        }
+        r => panic!("{r:?}"),
+    }
+}
+
+impl Fx {
+    fn ready(&self) {
+        self.app
+            .index_host()
+            .unwrap()
+            .wait_index(Duration::from_secs(20))
+            .expect("index built");
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        let p = self.root.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn sock(&self) -> PathBuf {
+        socket_path(&self.rt, &self.root)
+    }
+}
+
+#[test]
+fn watcher_tee_feeds_the_index_for_closed_notes() {
+    let f = fx(&[("old.md", "# Old\n\nalpha\n")], false);
+    f.ready();
+    assert_eq!(paths(&f.app, "alpha"), ["old.md"]);
+    // Create.
+    f.put("new.md", "# New\n\nbeta\n");
+    wait("create", || paths(&f.app, "beta") == ["new.md"]);
+    // Modify.
+    f.put("new.md", "# New\n\ngamma\n");
+    wait("modify", || {
+        paths(&f.app, "gamma") == ["new.md"] && paths(&f.app, "beta").is_empty()
+    });
+    // Rename.
+    std::fs::rename(f.root.join("new.md"), f.root.join("moved.md")).unwrap();
+    wait("rename", || paths(&f.app, "gamma") == ["moved.md"]);
+    // Directory rename.
+    f.put("d/in.md", "# In\n\ndelta\n");
+    wait("nested create", || paths(&f.app, "delta") == ["d/in.md"]);
+    std::fs::rename(f.root.join("d"), f.root.join("e")).unwrap();
+    wait("dir rename", || paths(&f.app, "delta") == ["e/in.md"]);
+    // Delete.
+    std::fs::remove_file(f.root.join("old.md")).unwrap();
+    wait("delete", || paths(&f.app, "alpha").is_empty());
+    // The UI is told, debounced.
+    wait("indexChanged", || {
+        f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::IndexChanged { .. }))
+    });
+    // Our own saves reach the index through the watcher too.
+    let Reply::Opened { id, hash, .. } = dispatch(
+        &f.app,
+        Cmd::Open {
+            path: VaultPath::from_rel("moved.md").unwrap(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let r = dispatch(
+        &f.app,
+        Cmd::Save {
+            id,
+            version: 1,
+            base: hash,
+            force: false,
+            text: "# Saved\n\nepsilon\n".into(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
+    wait("own save", || paths(&f.app, "epsilon") == ["moved.md"]);
+}
+
+#[test]
+fn ui_commands_before_and_after_the_index_is_ready() {
+    let f = fx(
+        &[
+            (
+                "inbox/x.md",
+                "---\ntype: idea\ntopics: [rust, web]\n---\n# X\n",
+            ),
+            (
+                "y.md",
+                "---\ntype: idea\ntopics: [rust]\n---\n# Y\n\nsee [[x]]\n",
+            ),
+        ],
+        false,
+    );
+    f.ready();
+    let Reply::Facets {
+        types,
+        topics,
+        inbox,
+        indexing,
+    } = dispatch(&f.app, Cmd::Facets).unwrap()
+    else {
+        panic!()
+    };
+    assert!(!indexing);
+    assert_eq!((types[0].name.as_str(), types[0].count), ("idea", 2));
+    assert_eq!((topics[0].name.as_str(), topics[0].count), ("rust", 2));
+    assert_eq!(inbox, 1);
+    let Reply::Notes { notes, .. } = dispatch(&f.app, Cmd::ListNotes).unwrap() else {
+        panic!()
+    };
+    for want in ["inbox/x.md", "y.md"] {
+        assert!(notes.iter().any(|n| n.path.as_str() == want), "{want}");
+    }
+    assert!(notes.iter().all(|n| n.mtime > 1_000_000_000_000));
+    let Reply::Backlinks { backlinks, .. } = dispatch(
+        &f.app,
+        Cmd::Backlinks {
+            path: VaultPath::from_rel("inbox/x.md").unwrap(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(backlinks.len(), 1);
+    assert!(backlinks[0].wiki);
+    let Reply::Candidates { items, .. } = dispatch(
+        &f.app,
+        Cmd::Complete {
+            kind: yantt_core_types::CompleteKind::WikiLink,
+            prefix: "X".into(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(items[0].stem, "x");
+    let Reply::Template { text, .. } = dispatch(
+        &f.app,
+        Cmd::RenderTemplate {
+            name: "note".into(),
+            title: Some("T".into()),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(text.contains("T"));
+    let Reply::Opened { path, text, .. } = dispatch(
+        &f.app,
+        Cmd::Capture {
+            title: "Hello World".into(),
+            type_: Some("idea".into()),
+            topics: vec!["rust".into()],
+            body: Some("captured body".into()),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(path.as_str().starts_with("inbox/"), "{path:?}");
+    assert!(text.contains("captured body"));
+}
+
+fn cli_path() -> PathBuf {
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(build_cli).clone()
+}
+
+fn build_cli() -> PathBuf {
+    // `target/tmp/..` is the target directory (the test executable itself may live
+    // in a separate build directory).
+    let profile = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .parent()
+        .unwrap()
+        .join(if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        });
+    let bin = profile.join("yantt");
+    if !bin.exists() {
+        let st = Command::new(env!("CARGO"))
+            .args(["build", "-p", "yantt-cli", "--locked"])
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    bin
+}
+
+fn yantt(f: &Fx, args: &[&str], stdin: Option<&str>) -> Output {
+    let mut c = Command::new(cli_path());
+    c.env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env("XDG_RUNTIME_DIR", &f.rt)
+        .env("YANTT_VAULT", &f.root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}: {:?}", cli_path()));
+    let mut si = child.stdin.take().unwrap();
+    if let Some(t) = stdin {
+        si.write_all(t.as_bytes()).unwrap();
+    }
+    drop(si);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn cli_over_the_socket_search_and_cas_replace_reach_open_documents() {
+    let f = fx(
+        &[
+            ("a.md", "# A\n\nwidgets here\n"),
+            ("b.md", "# B\n\nother\n"),
+        ],
+        false,
+    );
+    wait("socket", || f.sock().exists());
+    let Reply::Opened { id, .. } = dispatch(
+        &f.app,
+        Cmd::Open {
+            path: VaultPath::from_rel("a.md").unwrap(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+
+    let o = yantt(&f, &["search", "widgets"], None);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).starts_with("a.md\t"),
+        "{o:?}"
+    );
+    let o = yantt(&f, &["search", "nonexistentword"], None);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+
+    let o = yantt(&f, &["--json", "get", "a.md"], None);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let hash = v["hash"].as_str().unwrap().to_owned();
+
+    // Stale hash: refused with the current hash, nothing written.
+    let wrong = "0".repeat(64);
+    let o = yantt(
+        &f,
+        &["replace", "a.md", "--expect", &wrong],
+        Some("# A\n\nnope\n"),
+    );
+    assert_eq!(o.status.code(), Some(3), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains(&format!("stale: current={hash}")),
+        "{o:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("a.md")).unwrap(),
+        "# A\n\nwidgets here\n"
+    );
+
+    // Correct hash: written, and the open document hears about it (invariant 14).
+    let o = yantt(
+        &f,
+        &["replace", "a.md", "--expect", &hash],
+        Some("# A\n\nreplaced text\n"),
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    wait("DocChanged", || {
+        f.log.lock().unwrap().iter().any(|e| {
+            matches!(e, CoreEvent::DocChanged { id: i, text: Some(t), .. }
+                if *i == id && t.contains("replaced text"))
+        })
+    });
+    // The write also reached the index.
+    wait("index", || paths(&f.app, "replaced") == ["a.md"]);
+}
+
+#[test]
+fn context_round_trip_over_the_socket() {
+    let f = fx(&[("a.md", "# A\n")], true);
+    wait("socket", || f.sock().exists());
+    let o = yantt(&f, &["context"], None);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["path"], "a.md");
+    assert_eq!(v["selection"], "picked words");
+    assert_eq!(v["cursor_line"], 3);
+}
+
+#[test]
+fn context_without_a_window_is_an_error() {
+    let f = fx(&[("a.md", "# A\n")], false);
+    wait("socket", || f.sock().exists());
+    let t = Instant::now();
+    let o = yantt(&f, &["context"], None);
+    assert_ne!(o.status.code(), Some(0), "{o:?}");
+    assert!(t.elapsed() < Duration::from_secs(8));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("context"),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn switching_vaults_closes_the_old_socket() {
+    let f = fx(&[("a.md", "# A\n")], false);
+    wait("socket", || f.sock().exists());
+    let other = f._dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    dispatch(
+        &f.app,
+        Cmd::OpenVault {
+            path: other.display().to_string(),
+        },
+    )
+    .unwrap();
+    wait("old socket gone", || !f.sock().exists());
+    let new = socket_path(&f.rt, &other.canonicalize().unwrap());
+    wait("new socket", || new.exists());
+    yantt_app::indexer::shutdown(&f.app);
+    assert!(!new.exists(), "socket unlinked on shutdown");
+}

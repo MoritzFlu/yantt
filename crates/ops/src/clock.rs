@@ -1,5 +1,6 @@
-//! Wall-clock time without a date library. All values are UTC unless the caller
-//! of [`crate::OpsCtx::with_clock`] supplies local time.
+//! Wall-clock time. [`now_local`] uses the system time zone through `jiff` (which
+//! reads `TZ` and `/etc/localtime` without unsafe code or threading hazards);
+//! [`now_utc`] and [`Civil::from_epoch`] are UTC, [`Civil::from_epoch_tz`] takes any zone.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -73,6 +74,30 @@ impl Civil {
     }
 }
 
+impl Civil {
+    /// Converts seconds since the Unix epoch to civil time in `tz`.
+    pub fn from_epoch_tz(secs: i64, tz: &jiff::tz::TimeZone) -> Self {
+        let ts = jiff::Timestamp::from_second(secs).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        Self::from_zoned(&ts.to_zoned_datetime(tz.clone()))
+    }
+
+    fn from_zoned(z: &jiff::ZonedDateTime) -> Self {
+        Self {
+            year: i32::from(z.year()),
+            month: u32::try_from(z.month()).unwrap_or(1),
+            day: u32::try_from(z.day()).unwrap_or(1),
+            hour: u32::try_from(z.hour()).unwrap_or(0),
+            minute: u32::try_from(z.minute()).unwrap_or(0),
+            weekday: u32::try_from(z.weekday().to_monday_zero_offset()).unwrap_or(0),
+        }
+    }
+}
+
+/// Current local time (system time zone; UTC if the zone cannot be determined).
+pub fn now_local() -> Civil {
+    Civil::from_zoned(&jiff::ZonedDateTime::now())
+}
+
 /// Current UTC time.
 pub fn now_utc() -> Civil {
     let secs = SystemTime::now()
@@ -94,5 +119,27 @@ mod tests {
         assert_eq!(Civil::from_epoch(0).weekday_name(), "Thursday");
         assert_eq!(Civil::from_epoch(-1).date(), "1969-12-31");
         assert_eq!(Civil::from_epoch(-1).weekday_name(), "Wednesday");
+    }
+
+    #[test]
+    fn fixed_offsets() {
+        use jiff::tz::{Offset, TimeZone};
+        // 2024-02-29 23:30 UTC is already 2024-03-01 in +02:00 and still the 29th at -05:00.
+        let secs = 1_709_249_400;
+        assert_eq!(Civil::from_epoch(secs).date(), "2024-02-29");
+        let plus2 = TimeZone::fixed(Offset::from_seconds(2 * 3600).unwrap());
+        let c = Civil::from_epoch_tz(secs, &plus2);
+        assert_eq!(
+            (c.date().as_str(), c.time().as_str()),
+            ("2024-03-01", "01:30")
+        );
+        assert_eq!(c.weekday_name(), "Friday");
+        let minus5 = TimeZone::fixed(Offset::from_seconds(-5 * 3600).unwrap());
+        let c = Civil::from_epoch_tz(secs, &minus5);
+        assert_eq!(
+            (c.date().as_str(), c.time().as_str()),
+            ("2024-02-29", "18:30")
+        );
+        assert_eq!(c.weekday_name(), "Thursday");
     }
 }

@@ -85,6 +85,113 @@ pub enum Cmd {
         file: Option<VaultPath>,
         selection: Option<String>,
     },
+    /// Search the index (query syntax of `yantt search`). Replies `searchResults`;
+    /// while the index is still being built the hits are empty and `indexing` is set.
+    Search { query: String, limit: u32 },
+    /// All notes with title, type, topics and modification time (quick-open).
+    /// Replies `notes`; empty with `indexing` set while the index is built.
+    ListNotes,
+    /// Counts per `type` and per topic, plus the number of notes in `inbox/`.
+    /// Replies `facets`; empty with `indexing` set while the index is built.
+    Facets,
+    /// Notes linking to `path`. Replies `backlinks`.
+    Backlinks { path: VaultPath },
+    /// Create an inbox note (same code path as `yantt capture`) and open it.
+    /// Replies `opened`; fails with `busy` while the index is being built.
+    Capture {
+        title: String,
+        #[serde(rename = "type")]
+        #[ts(rename = "type")]
+        type_: Option<String>,
+        topics: Vec<String>,
+        body: Option<String>,
+    },
+    /// Render `templates/<name>.md`. Replies `template`; `busy` while indexing.
+    RenderTemplate { name: String, title: Option<String> },
+    /// Completion candidates for what the user typed after `[[`. Replies
+    /// `candidates`; empty with `indexing` set while the index is built.
+    Complete { kind: CompleteKind, prefix: String },
+    /// Answer to a `contextRequest` event: the active note, selection and cursor line.
+    ContextReply {
+        #[ts(type = "number")]
+        id: u64,
+        path: Option<VaultPath>,
+        selection: Option<String>,
+        cursor_line: Option<u32>,
+    },
+}
+
+/// What [`Cmd::Complete`] completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum CompleteKind {
+    /// The target of a `[[wiki-link]]`.
+    WikiLink,
+}
+
+/// One search hit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SearchHit {
+    pub path: VaultPath,
+    pub title: String,
+    #[serde(rename = "type")]
+    #[ts(rename = "type")]
+    pub type_: Option<String>,
+    pub topics: Vec<String>,
+    /// 1-based line of the first match, 0 if none.
+    pub line: u32,
+    pub snippet: String,
+}
+
+/// A note as listed for quick-open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NoteSummary {
+    pub path: VaultPath,
+    pub title: String,
+    #[serde(rename = "type")]
+    #[ts(rename = "type")]
+    pub type_: Option<String>,
+    pub topics: Vec<String>,
+    /// Modification time, milliseconds since the Unix epoch.
+    #[ts(type = "number")]
+    pub mtime: i64,
+}
+
+/// A facet value and the number of notes that have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FacetCount {
+    pub name: String,
+    pub count: u32,
+}
+
+/// A link to a note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BacklinkItem {
+    pub path: VaultPath,
+    /// 1-based line of the link.
+    pub line: u32,
+    /// `[[wiki-link]]` (else an inline Markdown link).
+    pub wiki: bool,
+}
+
+/// A completion candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Candidate {
+    /// Text to insert: the file stem, which always resolves.
+    pub stem: String,
+    pub title: String,
+    pub path: VaultPath,
 }
 
 /// A user configuration file.
@@ -283,6 +390,42 @@ pub enum Reply {
     Path {
         path: String,
     },
+    SearchResults {
+        hits: Vec<SearchHit>,
+        /// Notes matching (those evaluated, if `partial`).
+        #[ts(type = "number")]
+        total: u64,
+        /// The regex time cap was hit; matches may be missing.
+        partial: bool,
+        /// The index is still being built; `hits` is empty.
+        indexing: bool,
+    },
+    Notes {
+        notes: Vec<NoteSummary>,
+        indexing: bool,
+    },
+    Facets {
+        /// `type` values, most frequent first.
+        types: Vec<FacetCount>,
+        /// Topics, most frequent first.
+        topics: Vec<FacetCount>,
+        /// Notes under `inbox/`.
+        inbox: u32,
+        indexing: bool,
+    },
+    Backlinks {
+        backlinks: Vec<BacklinkItem>,
+        indexing: bool,
+    },
+    /// A rendered template; `cursor` is the byte offset of `{{cursor}}`.
+    Template {
+        text: String,
+        cursor: Option<u32>,
+    },
+    Candidates {
+        items: Vec<Candidate>,
+        indexing: bool,
+    },
     Ok,
 }
 
@@ -326,6 +469,18 @@ pub enum CoreEvent {
     ConfigChanged {
         config: ConfigPayload,
     },
+    /// The index changed (debounced to one event per 200 ms at most); lenses and
+    /// backlinks should refresh. Also sent when the first build finishes.
+    IndexChanged {
+        #[ts(type = "number")]
+        generation: u64,
+    },
+    /// An agent asked for the active note (`yantt context`): answer within 2 s
+    /// with `contextReply`.
+    ContextRequest {
+        #[ts(type = "number")]
+        id: u64,
+    },
     /// A user command ended. `status` is `None` if it was killed (timeout) or
     /// did not exit normally.
     CommandFinished {
@@ -360,6 +515,8 @@ pub enum UiErrorKind {
     Clipboard,
     /// A user command could not be parsed or started.
     Command,
+    /// The index is still being built ("indexing...").
+    Busy,
     Internal,
 }
 
@@ -567,6 +724,61 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn index_cmds_and_events_shape() {
+        let c: Cmd =
+            serde_json::from_value(json!({"type":"search","data":{"query":"a","limit":5}}))
+                .unwrap();
+        assert!(matches!(c, Cmd::Search { limit: 5, .. }));
+        let c: Cmd = serde_json::from_value(json!({
+            "type":"capture","data":{"title":"t","type":"idea","topics":[],"body":null}
+        }))
+        .unwrap();
+        assert!(matches!(c, Cmd::Capture { type_: Some(_), .. }));
+        let c: Cmd = serde_json::from_value(json!({
+            "type":"complete","data":{"kind":"wikiLink","prefix":"x"}
+        }))
+        .unwrap();
+        assert!(matches!(c, Cmd::Complete { .. }));
+        let c: Cmd = serde_json::from_value(json!({
+            "type":"contextReply","data":{"id":3,"path":null,"selection":"s","cursorLine":4}
+        }))
+        .unwrap();
+        assert!(matches!(
+            c,
+            Cmd::ContextReply {
+                id: 3,
+                cursor_line: Some(4),
+                ..
+            }
+        ));
+        let r = Reply::SearchResults {
+            hits: vec![SearchHit {
+                path: VaultPath::from_rel("a.md").unwrap(),
+                title: "A".into(),
+                type_: Some("idea".into()),
+                topics: vec![],
+                line: 2,
+                snippet: "s".into(),
+            }],
+            total: 1,
+            partial: false,
+            indexing: false,
+        };
+        let v = serde_json::to_value(r).unwrap();
+        assert_eq!(v["type"], "searchResults");
+        assert_eq!(v["data"]["hits"][0]["type"], "idea");
+        assert_eq!(v["data"]["indexing"], false);
+        assert_eq!(
+            serde_json::to_value(CoreEvent::IndexChanged { generation: 2 }).unwrap(),
+            json!({"type":"indexChanged","data":{"generation":2}})
+        );
+        assert_eq!(
+            serde_json::to_value(CoreEvent::ContextRequest { id: 1 }).unwrap(),
+            json!({"type":"contextRequest","data":{"id":1}})
+        );
     }
 
     #[test]

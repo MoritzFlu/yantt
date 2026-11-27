@@ -5684,6 +5684,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "dirs",
+ "jiff 1.0.3",
  "notify",
  "notify-debouncer-full",
  "png",
@@ -5697,6 +5698,8 @@ dependencies = [
  "tempfile",
  "yantt-config",
  "yantt-core-types",
+ "yantt-index",
+ "yantt-ops",
  "yantt-theme",
  "yantt-vault",
 ]
@@ -5762,6 +5765,7 @@ name = "yantt-ops"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "jiff 1.0.3",
  "serde",
  "serde_json",
  "tempfile",

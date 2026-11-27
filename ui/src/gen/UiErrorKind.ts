@@ -3,4 +3,4 @@
 /**
  * Category of a [`UiError`].
  */
-export type UiErrorKind = "notFound" | "notUtf8" | "invalidPath" | "io" | "staleVersion" | "noVault" | "clipboard" | "command" | "internal";
+export type UiErrorKind = "notFound" | "notUtf8" | "invalidPath" | "io" | "staleVersion" | "noVault" | "clipboard" | "command" | "busy" | "internal";

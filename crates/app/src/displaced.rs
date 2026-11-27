@@ -7,7 +7,7 @@
 //! This works on the real filesystem only (the startup scan walks the vault with
 //! `std::fs` as well), so there is no [`yantt_vault::fs::Fs`] parameter.
 
-use crate::clock::{Civil, now_utc};
+use crate::clock::{Civil, now_local};
 use crate::state::EmitFn;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
@@ -99,14 +99,14 @@ fn toast(message: String) -> CoreEvent {
 /// Runs `job` on a new thread with the real sleeper and emits the toast.
 pub fn spawn(job: Job, conflicts: PathBuf, emit: EmitFn) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        if let Some(ev) = run(&RealSleeper, &conflicts, &job, now_utc()) {
+        if let Some(ev) = run(&RealSleeper, &conflicts, &job, now_local()) {
             emit(ev);
         }
     })
 }
 
 /// Original note file name of `.yantt-displaced-<file>-<hex12>[-<n>]`.
-fn original_name(displaced: &Path) -> Option<String> {
+pub(crate) fn original_name(displaced: &Path) -> Option<String> {
     let name = displaced.file_name()?.to_str()?;
     let rest = name.strip_prefix(DISPLACED_PREFIX)?;
     let is_hex12 = |s: &str| s.len() == 12 && s.bytes().all(|b| b.is_ascii_hexdigit());
@@ -197,7 +197,7 @@ pub fn spawn_startup_scan(root: PathBuf, conflicts: PathBuf, emit: EmitFn) -> Jo
             .filter(|p| renamed_before(p, started))
         {
             let job = leftover_job(&root, &p);
-            if let Some(ev) = run(&RealSleeper, &conflicts, &job, now_utc()) {
+            if let Some(ev) = run(&RealSleeper, &conflicts, &job, now_local()) {
                 emit(ev);
             }
         }

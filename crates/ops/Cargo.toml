@@ -14,6 +14,7 @@ yantt-vault = { path = "../vault" }
 yantt-index = { path = "../index" }
 serde = { workspace = true }
 blake3 = { workspace = true }
+jiff = "1.0.3"
 
 [dev-dependencies]
 serde_json = { workspace = true }

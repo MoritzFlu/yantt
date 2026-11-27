@@ -16,7 +16,7 @@ mod mv;
 mod read;
 pub mod wire;
 
-pub use clock::{Civil, now_utc};
+pub use clock::{Civil, now_local, now_utc};
 pub use error::OpsError;
 pub use meta::MetaValue;
 
@@ -41,16 +41,16 @@ pub struct OpsCtx<'a, F: Fs> {
 }
 
 impl<'a, F: Fs> OpsCtx<'a, F> {
-    /// A context using UTC time for templates.
+    /// A context using local time for templates and capture file names.
     pub fn new(vault: &'a Vault<F>, index: &'a Index) -> Self {
         Self {
             vault,
             index,
-            now: now_utc,
+            now: now_local,
         }
     }
 
-    /// Replaces the clock used for `{{date}}` and friends (e.g. with local time).
+    /// Replaces the clock used for `{{date}}` and friends (e.g. with a fixed time in tests).
     pub fn with_clock(mut self, now: fn() -> Civil) -> Self {
         self.now = now;
         self
