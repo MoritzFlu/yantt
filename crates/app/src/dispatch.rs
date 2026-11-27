@@ -3,6 +3,7 @@
 use crate::state::{AppState, Inner, store};
 use std::path::Path;
 use yantt_core_types::{Cmd, DirEntry, Reply, ThemePayload, UiError, UiErrorKind, VaultPath};
+use yantt_vault::assets::{pasted_image_name, store_image};
 use yantt_vault::firstrun::init_vault;
 use yantt_vault::fs::{Fs, RealFs};
 use yantt_vault::{SaveOutcome, Vault, VaultError};
@@ -171,7 +172,14 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             persist(app, inner);
             Ok(Reply::Theme { theme })
         }
-        Cmd::PasteImage { .. } => Err(err(UiErrorKind::Internal, "not implemented yet")),
+        Cmd::PasteImage { note } => {
+            let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
+            let png = (app.clipboard)().map_err(|m| err(UiErrorKind::Clipboard, m))?;
+            let name = pasted_image_name(&note, crate::clock::now_utc());
+            let path =
+                store_image(vault.fs(), vault.root(), &name, &png).map_err(|e| map_vault(&e))?;
+            Ok(Reply::ImageSaved { path })
+        }
         Cmd::ReportMetric { .. } | Cmd::GetMetrics => unreachable!("handled above"),
     }
 }
@@ -411,13 +419,31 @@ mod tests {
         };
         assert_eq!(entries[0].0, "process_uptime_ms");
         assert_eq!(entries[1], ("m".to_owned(), 2.0));
-        let e = dispatch(
-            &a,
-            Cmd::PasteImage {
-                note: VaultPath::from_rel("a.md").unwrap(),
-            },
-        )
-        .unwrap_err();
-        assert_eq!(e.kind, UiErrorKind::Internal);
+    }
+
+    #[test]
+    fn paste_image() {
+        let d = tempfile::tempdir().unwrap();
+        let v = d.path().join("n");
+        std::fs::create_dir(&v).unwrap();
+        let mut a = app(d.path());
+        let cmd = || Cmd::PasteImage {
+            note: VaultPath::from_rel("a.md").unwrap(),
+        };
+        assert_eq!(dispatch(&a, cmd()).unwrap_err().kind, UiErrorKind::NoVault);
+        open_vault(&a, &v);
+        a.clipboard = || Err("No image in the clipboard (fake)".into());
+        let e = dispatch(&a, cmd()).unwrap_err();
+        assert_eq!(e.kind, UiErrorKind::Clipboard);
+        a.clipboard = || Ok(b"\x89PNG fake".to_vec());
+        let Reply::ImageSaved { path } = dispatch(&a, cmd()).unwrap() else {
+            panic!()
+        };
+        assert!(path.as_str().starts_with("assets/a-"));
+        assert!(path.as_str().ends_with(".png"));
+        assert_eq!(
+            std::fs::read(v.canonicalize().unwrap().join(path.as_str())).unwrap(),
+            b"\x89PNG fake"
+        );
     }
 }

@@ -89,6 +89,8 @@ pub struct AppState {
     pub metrics: Mutex<Vec<(String, f64)>>,
     /// Process start.
     pub started: Instant,
+    /// Reads the clipboard image as PNG bytes (replaceable in tests).
+    pub clipboard: fn() -> Result<Vec<u8>, String>,
 }
 
 impl AppState {
@@ -103,6 +105,7 @@ impl AppState {
             }),
             metrics: Mutex::new(Vec::new()),
             started: Instant::now(),
+            clipboard: crate::clipboard::read_clipboard_png,
         }
     }
 }

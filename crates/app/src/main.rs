@@ -5,6 +5,8 @@
 //! `cd crates/app && npx --prefix ../../ui tauri build --no-bundle`.
 //! Set `YANTT_STATE_FILE` to use another state file.
 
+mod clipboard;
+mod clock;
 mod dispatch;
 mod state;
 

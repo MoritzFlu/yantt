@@ -1,5 +1,6 @@
 //! Notes folder access: open, save, first-run setup.
 
+pub mod assets;
 pub mod doc;
 pub mod error;
 pub mod firstrun;

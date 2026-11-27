@@ -21,6 +21,12 @@ export const defaultTransport: SaveTransport = {
 };
 
 const savers = new Set<AutoSaver>();
+let lastFocusedPath: string | null = null;
+
+/** Path of the note whose editor had focus most recently, if any. */
+export function activeNotePath(): string | null {
+  return lastFocusedPath;
+}
 let active: AutoSaver | null = null;
 let beforeUnloadInstalled = false;
 
@@ -105,6 +111,9 @@ class EditorPanel implements View {
     savers.add(saver);
     active = saver;
     this.cm = createEditor(host, text, meta, () => saver.edited());
+    this.cm.dom.addEventListener("focusin", () => {
+      lastFocusedPath = this.path;
+    });
     this.cm.dom.addEventListener("focusout", () => void saver.flush());
     this.cm.dom.addEventListener("focusin", () => {
       active = saver;
