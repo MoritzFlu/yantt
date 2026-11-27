@@ -199,3 +199,52 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
   void load();
   return close;
 }
+
+export interface TextInputOptions {
+  placeholder: string;
+  onSubmit: (text: string) => void;
+}
+
+/** Opens the box as a free-text prompt (replacing any open one); Enter submits the trimmed, non-empty text. */
+export function openTextInput(opts: TextInputOptions, root: HTMLElement = document.body): () => void {
+  closeCurrent?.();
+  const backdrop = document.createElement("div");
+  backdrop.className = "y-modal-backdrop y-qi-backdrop";
+  const box = document.createElement("div");
+  box.className = "y-qi";
+  const input = document.createElement("input");
+  input.className = "y-qi-input";
+  input.type = "text";
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.placeholder = opts.placeholder;
+  box.append(input);
+  backdrop.append(box);
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    if (closeCurrent === close) closeCurrent = null;
+    backdrop.remove();
+  };
+  closeCurrent = close;
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      close();
+      opts.onSubmit(text);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  });
+  input.addEventListener("blur", close);
+  backdrop.addEventListener("mousedown", (e) => {
+    if (e.target === backdrop) close();
+  });
+  root.append(backdrop);
+  input.focus();
+  return close;
+}

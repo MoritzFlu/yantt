@@ -1,12 +1,22 @@
 import { createDockview } from "dockview-core/dist/dockview-core.js";
 import type { DockviewApi, IContentRenderer, GroupPanelPartInitParameters } from "dockview-core";
 import { commands, views, type View } from "../registry";
-import { parse, serialise, type StoredLayout } from "./persist";
+import {
+  STORAGE_KEY,
+  browserStore,
+  coreBackend,
+  createLayoutSaver,
+  loadCurrent,
+  parseValue,
+  type KeyValueStore,
+  type LayoutBackend,
+  type StoredLayout,
+} from "./persist";
 import { toast } from "./toast";
 import { setDockApi } from "./api";
 import { registerGroupCommands } from "./editor-groups";
+import { registerLayoutCommands } from "./layouts";
 
-export const STORAGE_KEY = "yantt.layout.v1";
 type Side = keyof StoredLayout["hidden"];
 const PANEL_FOR: Record<Side, string> = { left: "explorer", right: "context", bottom: "terminal" };
 
@@ -85,9 +95,24 @@ export interface Dock {
   toggle(side: Side): void;
   isHidden(side: Side): boolean;
   reset(): void;
+  /** Restores the saved layout (waits for the backend) and starts saving changes. */
+  restore(): Promise<void>;
+  /** The current layout as stored. */
+  snapshot(): StoredLayout;
+  /** Applies a stored layout; false (and the default layout) if it cannot be restored. */
+  apply(layout: unknown): boolean;
 }
 
-export function createDock(el: HTMLElement, onToggle: (side: Side, visible: boolean) => void = () => {}): Dock {
+export interface DockDeps {
+  backend: LayoutBackend;
+  store: KeyValueStore | null;
+}
+
+export function createDock(
+  el: HTMLElement,
+  onToggle: (side: Side, visible: boolean) => void = () => {},
+  deps: DockDeps = { backend: coreBackend, store: browserStore() },
+): Dock {
   el.classList.add("dockview-theme-yantt");
   const api = createDockview(el, {
     theme: { name: "yantt", className: "dockview-theme-yantt" },
@@ -100,52 +125,54 @@ export function createDock(el: HTMLElement, onToggle: (side: Side, visible: bool
     const g = group(side);
     return g ? !g.api.isVisible : true;
   };
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const sides = ["left", "right", "bottom"] as const;
+  const snapshot = (): StoredLayout => ({
+    version: 1,
+    dockview: api.toJSON(),
+    hidden: { left: isHidden("left"), right: isHidden("right"), bottom: isHidden("bottom") },
+  });
+  const saver = createLayoutSaver(deps.backend, deps.store);
+  let active = false;
   const save = (): void => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      try {
-        const hidden = { left: isHidden("left"), right: isHidden("right"), bottom: isHidden("bottom") };
-        localStorage.setItem(STORAGE_KEY, serialise(api.toJSON(), hidden));
-      } catch {
-        // storage unavailable: layout simply is not persisted
-      }
-    }, 500);
+    if (active) saver.schedule(snapshot);
   };
 
-  const build = (): void => {
-    let raw: string | null = null;
-    try {
-      raw = localStorage.getItem(STORAGE_KEY);
-    } catch {
-      /* ignore */
-    }
-    const stored = parse(raw);
-    let ok = false;
+  const apply = (stored: StoredLayout | null): boolean => {
     if (stored) {
       try {
         api.fromJSON(stored.dockview as never);
-        for (const s of ["left", "right", "bottom"] as const) {
+        for (const s of sides) {
           if (!group(s)) throw new Error(`missing panel ${PANEL_FOR[s]}`);
           group(s)?.api.setVisible(!stored.hidden[s]);
         }
-        ok = true;
+        return true;
       } catch {
-        ok = false;
+        /* fall through to the default layout */
       }
     }
-    if (!ok) {
-      api.clear();
-      defaultLayout(api);
-      if (raw !== null) toast("Layout reset (saved layout could not be restored)");
-    }
+    api.clear();
+    defaultLayout(api);
+    return false;
   };
-  build();
-  api.onDidLayoutChange(save);
 
   return {
     api,
     isHidden,
+    apply(layout) {
+      const ok = apply(parseValue(layout));
+      for (const s of sides) onToggle(s, !isHidden(s));
+      save();
+      return ok;
+    },
+    snapshot,
+    async restore() {
+      const { stored, hadData } = await loadCurrent(deps.backend, deps.store);
+      const ok = apply(stored);
+      if (!ok && hadData) toast("Layout reset (saved layout could not be restored)");
+      for (const s of sides) onToggle(s, !isHidden(s));
+      api.onDidLayoutChange(save);
+      active = true;
+    },
     toggle(side) {
       const g = group(side);
       if (!g) return;
@@ -156,13 +183,13 @@ export function createDock(el: HTMLElement, onToggle: (side: Side, visible: bool
     },
     reset() {
       try {
-        localStorage.removeItem(STORAGE_KEY);
+        deps.store?.removeItem(STORAGE_KEY);
       } catch {
         /* ignore */
       }
       api.clear();
       defaultLayout(api);
-      for (const s of ["left", "right", "bottom"] as const) onToggle(s, !isHidden(s));
+      for (const s of sides) onToggle(s, !isHidden(s));
       save();
     },
   };
@@ -178,4 +205,5 @@ export function registerShellCommands(dock: Dock): void {
   commands.register("view.toggle.git", { id: "view.toggle.git", title: "View: Toggle Git", run: soon });
   commands.register("layout.reset", { id: "layout.reset", title: "View: Reset Layout", run: () => dock.reset() });
   registerGroupCommands();
+  registerLayoutCommands(dock);
 }

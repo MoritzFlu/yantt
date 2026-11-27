@@ -33,7 +33,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   const dock = createDock(shell.dock, (side, visible) => {
     if (side === "left") setActiveItem(shell.activity, "explorer", visible);
   });
-  setActiveItem(shell.activity, "explorer", !dock.isHidden("left"));
   registerShellCommands(dock);
   statusItems.register("yantt", {
     id: "yantt",
@@ -47,6 +46,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   refreshStatusBar();
   registerQuickInputCommands();
   installKeybindings();
+  // Waits for the backend (or its absence) before reading the saved layout.
+  void dock.restore().catch((e) => console.warn("cannot restore layout", e));
   await startBackend();
 });
 

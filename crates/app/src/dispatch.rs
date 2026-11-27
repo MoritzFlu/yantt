@@ -176,12 +176,22 @@ enum FileWork {
     },
     /// A note was opened: attach recovery information to the reply.
     Opened { root: PathBuf, path: VaultPath },
+    /// Read or change the layouts file; the reply is built from its content.
+    Layouts {
+        root: PathBuf,
+        op: crate::layouts::Op,
+    },
 }
 
 fn after_unlock(app: &AppState, work: Vec<FileWork>, reply: &mut Result<Reply, UiError>) {
     let dir = app.swap_dir();
     let seen = journal::seen_dir(&app.state_file);
     for work in work {
+        if let FileWork::Layouts { root, op } = work {
+            let _io = lock(&app.layouts_io);
+            *reply = crate::layouts::run(&app.layouts_file(), &root, op);
+            continue;
+        }
         run_work(&dir, &seen, work, reply);
     }
 }
@@ -209,6 +219,7 @@ fn run_work(dir: &Path, seen: &Path, work: FileWork, reply: &mut Result<Reply, U
             snapshot_seen(seen, &root, &path, disk);
         }
         FileWork::Closed { root, path, disk } => snapshot_seen(seen, &root, &path, disk),
+        FileWork::Layouts { .. } => {}
         FileWork::Opened { root, path } => {
             if let Ok(Reply::Opened {
                 text,
@@ -455,6 +466,21 @@ fn execute(
             inner.persisted.theme = Some(id);
             persist(app, inner);
             Ok(Reply::Theme { theme })
+        }
+        Cmd::GetLayouts
+        | Cmd::SaveLayout { .. }
+        | Cmd::LoadLayout { .. }
+        | Cmd::DeleteLayout { .. } => {
+            ensure_vault(app, inner, fx);
+            let root = inner
+                .vault
+                .as_ref()
+                .ok_or_else(no_vault)?
+                .root()
+                .to_path_buf();
+            let op = crate::layouts::Op::from_cmd(cmd)?;
+            fx.files.push(FileWork::Layouts { root, op });
+            Ok(Reply::Ok)
         }
         Cmd::PasteImage { note } => {
             ensure_vault(app, inner, fx);
@@ -1089,5 +1115,120 @@ mod tests {
         dispatch(&t.app, Cmd::Close { id }).unwrap();
         let seen = journal::seen_dir(&t.app.state_file);
         assert!(journal::read_seen(&seen, &t.root, &vp("a.md")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn setup() -> (tempfile::TempDir, std::sync::Arc<AppState>) {
+        let d = tempfile::tempdir().unwrap();
+        for v in ["a", "b"] {
+            std::fs::create_dir(d.path().join(v)).unwrap();
+        }
+        let a = AppState::new(d.path().join("state/state.json"));
+        (d, a)
+    }
+
+    fn open(a: &AppState, d: &Path, v: &str) {
+        dispatch(
+            a,
+            Cmd::OpenVault {
+                path: d.join(v).display().to_string(),
+            },
+        )
+        .unwrap();
+    }
+
+    fn get(a: &AppState) -> (Option<serde_json::Value>, Vec<String>) {
+        let Reply::Layouts { current, names } = dispatch(a, Cmd::GetLayouts).unwrap() else {
+            panic!()
+        };
+        (current, names)
+    }
+
+    fn save(a: &AppState, name: Option<&str>, layout: serde_json::Value) -> Result<Reply, UiError> {
+        dispatch(
+            a,
+            Cmd::SaveLayout {
+                name: name.map(str::to_owned),
+                layout,
+            },
+        )
+    }
+
+    #[test]
+    fn save_load_delete_and_persist() {
+        let (d, a) = setup();
+        open(&a, d.path(), "a");
+        assert_eq!(get(&a), (None, vec![]));
+        save(&a, None, json!({"x": 1})).unwrap();
+        save(&a, Some("wide"), json!({"y": 2})).unwrap();
+        assert_eq!(get(&a), (Some(json!({"x": 1})), vec!["wide".to_owned()]));
+        let Reply::Layout { layout } = dispatch(
+            &a,
+            Cmd::LoadLayout {
+                name: "wide".into(),
+            },
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(layout, json!({"y": 2}));
+        // A fresh app reads the file back.
+        let b = AppState::new(d.path().join("state/state.json"));
+        assert_eq!(get(&b).0, Some(json!({"x": 1})));
+        dispatch(
+            &a,
+            Cmd::DeleteLayout {
+                name: "wide".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(get(&a).1, Vec::<String>::new());
+        let e = dispatch(
+            &a,
+            Cmd::LoadLayout {
+                name: "wide".into(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.kind, UiErrorKind::NotFound);
+    }
+
+    #[test]
+    fn layouts_are_per_vault() {
+        let (d, a) = setup();
+        open(&a, d.path(), "a");
+        save(&a, None, json!("A")).unwrap();
+        save(&a, Some("n"), json!("A")).unwrap();
+        open(&a, d.path(), "b");
+        assert_eq!(get(&a), (None, vec![]));
+        save(&a, None, json!("B")).unwrap();
+        open(&a, d.path(), "a");
+        assert_eq!(get(&a), (Some(json!("A")), vec!["n".to_owned()]));
+    }
+
+    #[test]
+    fn size_cap_and_names() {
+        let (d, a) = setup();
+        open(&a, d.path(), "a");
+        let big = json!("x".repeat(crate::layouts::MAX_LAYOUT_BYTES));
+        assert!(save(&a, None, big).is_err());
+        assert!(save(&a, None, json!("x".repeat(1000))).is_ok());
+        assert!(save(&a, Some("  "), json!(1)).is_err());
+        assert!(!a.layouts_file().exists() || get(&a).1.is_empty());
+    }
+
+    #[test]
+    fn needs_a_vault() {
+        let d = tempfile::tempdir().unwrap();
+        let a = AppState::new(d.path().join("state/state.json"));
+        assert_eq!(
+            dispatch(&a, Cmd::GetLayouts).unwrap_err().kind,
+            UiErrorKind::NoVault
+        );
     }
 }

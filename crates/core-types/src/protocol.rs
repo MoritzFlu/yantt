@@ -48,6 +48,18 @@ pub enum Cmd {
     DiscardRecovery { path: VaultPath },
     /// Switch to a builtin theme.
     SetTheme { id: String },
+    /// The saved layouts of the open vault.
+    GetLayouts,
+    /// Save a layout of the open vault: `name` `None` is the current layout.
+    SaveLayout {
+        name: Option<String>,
+        #[ts(type = "unknown")]
+        layout: serde_json::Value,
+    },
+    /// Fetch a named layout of the open vault.
+    LoadLayout { name: String },
+    /// Delete a named layout of the open vault.
+    DeleteLayout { name: String },
     /// Spike: clipboard image to `assets/`.
     PasteImage { note: VaultPath },
     /// Record a UI timing metric.
@@ -252,6 +264,16 @@ pub enum Reply {
     },
     Themes {
         themes: Vec<ThemeSummary>,
+    },
+    /// The current layout (if one was saved) and the names of the named layouts.
+    Layouts {
+        #[ts(type = "unknown")]
+        current: Option<serde_json::Value>,
+        names: Vec<String>,
+    },
+    Layout {
+        #[ts(type = "unknown")]
+        layout: serde_json::Value,
     },
     /// Absolute path of a configuration file.
     Path {

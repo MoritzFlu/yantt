@@ -1,5 +1,9 @@
-// M0: layout lives in localStorage ("yantt.layout.v1"); the Rust-side per-vault
-// file replaces this later.
+// The layout lives in the core (`$STATE/yantt/layouts.json`, per vault). localStorage
+// ("yantt.layout.v1") is the fallback outside Tauri and the source of a one-time migration.
+import { dispatch } from "../ipc";
+
+export const STORAGE_KEY = "yantt.layout.v1";
+
 export interface StoredLayout {
   version: 1;
   dockview: unknown;
@@ -19,6 +23,10 @@ export function parse(text: string | null): StoredLayout | null {
   } catch {
     return null;
   }
+  return parseValue(v);
+}
+
+export function parseValue(v: unknown): StoredLayout | null {
   if (typeof v !== "object" || v === null) return null;
   const o = v as Record<string, unknown>;
   if (o.version !== 1 || o.dockview === undefined || o.dockview === null) return null;
@@ -28,4 +36,112 @@ export function parse(text: string | null): StoredLayout | null {
     return null;
   }
   return { version: 1, dockview: o.dockview, hidden: { left: h.left, right: h.right, bottom: h.bottom } };
+}
+
+/** The layout commands of the core. */
+export interface LayoutBackend {
+  get(): Promise<{ current: unknown; names: string[] }>;
+  /** `name` null saves the current layout. */
+  save(name: string | null, layout: unknown): Promise<void>;
+  load(name: string): Promise<unknown>;
+  remove(name: string): Promise<void>;
+}
+
+export const coreBackend: LayoutBackend = {
+  async get() {
+    const r = await dispatch({ type: "getLayouts" });
+    if (r.type !== "layouts") throw new Error(`unexpected reply: ${r.type}`);
+    return r.data;
+  },
+  async save(name, layout) {
+    await dispatch({ type: "saveLayout", data: { name, layout } });
+  },
+  async load(name) {
+    const r = await dispatch({ type: "loadLayout", data: { name } });
+    if (r.type !== "layout") throw new Error(`unexpected reply: ${r.type}`);
+    return r.data.layout;
+  },
+  async remove(name) {
+    await dispatch({ type: "deleteLayout", data: { name } });
+  },
+};
+
+export type KeyValueStore = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export function browserStore(): KeyValueStore | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function tryStore<T>(f: () => T): T | null {
+  try {
+    return f();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The current layout at startup. The core wins; with none there, a layout in
+ * localStorage is moved to the core once (the key is removed after the core
+ * accepted it). Without a usable core (no Tauri, no vault) localStorage is read.
+ * `hadData` tells whether anything was stored, valid or not.
+ */
+export async function loadCurrent(
+  be: LayoutBackend,
+  store: KeyValueStore | null,
+): Promise<{ stored: StoredLayout | null; hadData: boolean }> {
+  let core: unknown = null;
+  let coreOk = true;
+  try {
+    core = (await be.get()).current ?? null;
+  } catch {
+    coreOk = false;
+  }
+  if (core !== null) return { stored: parseValue(core), hadData: true };
+  const raw = store ? tryStore(() => store.getItem(STORAGE_KEY)) : null;
+  const stored = parse(raw);
+  if (coreOk && raw !== null) {
+    if (stored) {
+      try {
+        await be.save(null, stored);
+        tryStore(() => store?.removeItem(STORAGE_KEY));
+      } catch {
+        /* keep the key; try again next start */
+      }
+    } else tryStore(() => store?.removeItem(STORAGE_KEY));
+  }
+  return { stored, hadData: raw !== null };
+}
+
+export interface LayoutSaver {
+  schedule(snapshot: () => StoredLayout): void;
+  cancel(): void;
+}
+
+/** Saves the current layout `delayMs` after the last `schedule`; a failing core falls back to localStorage. */
+export function createLayoutSaver(be: LayoutBackend, store: KeyValueStore | null, delayMs = 500): LayoutSaver {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    schedule(snapshot) {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        let value: StoredLayout;
+        try {
+          value = snapshot();
+        } catch {
+          return;
+        }
+        be.save(null, value).catch(() => {
+          tryStore(() => store?.setItem(STORAGE_KEY, JSON.stringify(value)));
+        });
+      }, delayMs);
+    },
+    cancel() {
+      clearTimeout(timer);
+    },
+  };
 }

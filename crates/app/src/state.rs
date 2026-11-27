@@ -124,6 +124,8 @@ pub struct AppState {
     pub config: Mutex<ConfigSnapshot>,
     /// Watcher of the config directory (separate from the vault watcher).
     pub config_watcher: Mutex<Option<crate::config_watch::ConfigWatcher>>,
+    /// Serialises read-modify-write cycles of `layouts.json`.
+    pub(crate) layouts_io: Mutex<()>,
     /// Weak self reference for background threads.
     pub self_ref: Weak<AppState>,
 }
@@ -154,6 +156,7 @@ impl AppState {
             config_dir,
             config: Mutex::new(config),
             config_watcher: Mutex::new(None),
+            layouts_io: Mutex::new(()),
             self_ref: me.clone(),
         })
     }
@@ -183,6 +186,11 @@ impl AppState {
     /// Directory for conflict copies.
     pub fn conflicts_dir(&self) -> PathBuf {
         crate::displaced::conflicts_dir(&self.state_file)
+    }
+
+    /// The per-vault layouts file, next to the state file.
+    pub fn layouts_file(&self) -> PathBuf {
+        crate::layouts::layouts_file(&self.state_file)
     }
 
     /// Directory of swap journal files.
