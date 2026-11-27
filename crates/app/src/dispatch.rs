@@ -409,6 +409,9 @@ fn execute(
         | Cmd::Capture { .. }
         | Cmd::RenderTemplate { .. }
         | Cmd::Complete { .. }
+        | Cmd::SetMeta { .. }
+        | Cmd::Move { .. }
+        | Cmd::CreateNote { .. }
         | Cmd::ContextReply { .. }
         | Cmd::CheckOpenDocs => unreachable!("handled above"),
     }

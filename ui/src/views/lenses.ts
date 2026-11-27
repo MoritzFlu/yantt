@@ -1,6 +1,8 @@
 import type { FacetCount, NoteSummary, SearchHit } from "../gen";
 import { dispatch } from "../ipc";
-import { listFacets, listNotes, type FacetList, type NoteList } from "../notes/cache";
+import { invalidateNotes, listFacets, listNotes, type FacetList, type NoteList } from "../notes/cache";
+import { openQuickInput, type Item } from "../shell/quickinput";
+import { BASE_TYPES } from "../commands/capture";
 import { toast } from "../shell/toast";
 import { relativeTime } from "../util/time";
 
@@ -17,6 +19,10 @@ export interface LensDeps {
   notes(): Promise<NoteList>;
   facets(): Promise<FacetList>;
   search(query: string, limit: number): Promise<LensSearchReply>;
+  /** Sets (or with null deletes) one frontmatter key of a note on disk; `expect` is the file hash. */
+  setMeta(path: string, expect: string, key: string, value: string | string[] | null): Promise<void>;
+  /** Renames a note (links to it are fixed). */
+  move(from: string, to: string, expect: string): Promise<void>;
 }
 
 export const defaultLensDeps: LensDeps = {
@@ -27,16 +33,37 @@ export const defaultLensDeps: LensDeps = {
     if (r.type !== "searchResults") throw new Error(`unexpected reply: ${r.type}`);
     return r.data;
   },
+  async setMeta(path, expect, key, value) {
+    const r = await dispatch({ type: "setMeta", data: { path, expect, key, value } });
+    if (r.type !== "written") throw new Error(`unexpected reply: ${r.type}`);
+    invalidateNotes();
+  },
+  async move(from, to, expect) {
+    const r = await dispatch({ type: "move", data: { from, to, expect } });
+    if (r.type !== "moved") throw new Error(`unexpected reply: ${r.type}`);
+    invalidateNotes();
+  },
 };
 
 export const RECENT_LIMIT = 50;
 const GROUP_LIMIT = 1000;
 export const UNTAGGED = "untagged";
 
-/** Why the inbox triage keys do nothing yet. */
-export const TRIAGE_UNAVAILABLE = "Needs a set-meta / move command in the UI protocol (not available yet)";
-
 const TRIAGE_KEYS: Record<string, string> = { t: "Set type", "#": "Add topic", m: "Move to folder" };
+type Triage = "t" | "#" | "m";
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e);
+}
+
+/** Known values filtered by the typed text, with the typed text itself first (free text is allowed). */
+function withFreeText(known: string[], query: string, what: string): Item[] {
+  const q = query.trim();
+  const ql = q.toLowerCase();
+  const items: Item[] = known.filter((k) => ql === "" || k.toLowerCase().includes(ql)).map((k) => ({ id: k, label: k }));
+  if (q && !known.some((k) => k.toLowerCase() === ql)) items.unshift({ id: q, label: q, detail: `new ${what}` });
+  return items;
+}
 
 const CHEVRON =
   '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
@@ -78,8 +105,8 @@ export class LensPanel {
       const b = document.createElement("button");
       b.className = "y-triage-btn";
       b.textContent = `${k.toUpperCase()} ${label}`;
-      b.disabled = true;
-      b.title = TRIAGE_UNAVAILABLE;
+      b.dataset.triage = k;
+      b.addEventListener("click", () => void this.triage(k as Triage));
       this.bar.append(b);
     }
     this.tree = document.createElement("div");
@@ -129,6 +156,77 @@ export class LensPanel {
     if (tab) tab.tabIndex = 0;
     if (sel) sel.setAttribute("aria-selected", "true");
     if (hadFocus) tab?.focus();
+  }
+
+  /** Inbox triage of the selected note: T sets the type, # adds a topic, M moves it to a folder. */
+  async triage(kind: Triage): Promise<void> {
+    const row = this.tree.querySelector<HTMLElement>('[role="treeitem"][aria-selected="true"]');
+    const path = row?.dataset.path;
+    if (!path) {
+      toast("Select a note in the inbox first");
+      return;
+    }
+    let all: NoteSummary[];
+    let facets: FacetList;
+    try {
+      const [n, f] = await Promise.all([this.deps.notes(), this.deps.facets()]);
+      if (n.indexing || f.indexing) {
+        toast("The index is still being built; try again in a moment");
+        return;
+      }
+      all = n.notes;
+      facets = f;
+    } catch (e) {
+      toast(errText(e));
+      return;
+    }
+    const note = all.find((n) => n.path === path);
+    if (!note) {
+      toast(`${path} is not in the index`);
+      return;
+    }
+    const run = (p: Promise<void>): void => void p.then(() => this.refresh()).catch((e) => toast(errText(e)));
+    const pick = (placeholder: string, known: string[], what: string, onPick: (v: string) => void, free: boolean): void => {
+      openQuickInput({
+        placeholder,
+        items: () => known.map((k) => ({ id: k, label: k })),
+        isSearch: (q) => free && q.trim() !== "",
+        search: (q) => withFreeText(known, q, what),
+        onPick: (item) => onPick(item.id),
+      });
+    };
+    if (kind === "t") {
+      const types = [...BASE_TYPES, ...facets.types.map((t) => t.name).filter((t) => !BASE_TYPES.includes(t))];
+      pick(`Set type of ${note.title}`, types, "type", (v) => run(this.deps.setMeta(note.path, note.hash, "type", v)), false);
+    } else if (kind === "#") {
+      const have = new Set(note.topics.map((t) => t.toLowerCase()));
+      const known = facets.topics.map((t) => t.name).filter((t) => !have.has(t.toLowerCase()));
+      pick(
+        `Add topic to ${note.title}`,
+        known,
+        "topic",
+        (v) => {
+          const t = v.trim().replace(/^#/, "");
+          if (!t || have.has(t.toLowerCase())) return;
+          run(this.deps.setMeta(note.path, note.hash, "topics", [...note.topics, t]));
+        },
+        true,
+      );
+    } else {
+      const file = note.path.slice(note.path.lastIndexOf("/") + 1);
+      const dirs = [...new Set(all.map((n) => (n.path.includes("/") ? n.path.slice(0, n.path.lastIndexOf("/")) : "")))].filter((d) => d !== "").sort();
+      pick(
+        `Move ${file} to folder`,
+        dirs,
+        "folder",
+        (v) => {
+          const dir = v.trim().replace(/^\/+|\/+$/g, "");
+          const to = dir ? `${dir}/${file}` : file;
+          if (to !== note.path) run(this.deps.move(note.path, to, note.hash));
+        },
+        true,
+      );
+    }
   }
 
   private rows(): HTMLElement[] {
@@ -289,7 +387,7 @@ export class LensPanel {
     };
     if (this.lens === "Inbox" && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() in TRIAGE_KEYS && cur?.dataset.path) {
       e.preventDefault();
-      toast(`${TRIAGE_KEYS[e.key.toLowerCase()]}: ${TRIAGE_UNAVAILABLE}`);
+      await this.triage(e.key.toLowerCase() as Triage);
       return;
     }
     switch (e.key) {

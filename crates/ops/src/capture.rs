@@ -77,6 +77,45 @@ pub(crate) fn template<F: Fs>(
     Ok(Response::Template { text, cursor })
 }
 
+/// Creates `path` (which must not exist) from `templates/<template>.md` (default
+/// `note`, builtin if the folder has none). `{{title}}` is `title`, else the file stem.
+pub(crate) fn create<F: Fs>(
+    ctx: &OpsCtx<'_, F>,
+    path: &VaultPath,
+    template: Option<&str>,
+    title: Option<&str>,
+) -> Result<Response, OpsError> {
+    if !path.as_str().to_ascii_lowercase().ends_with(".md") {
+        return Err(OpsError::invalid("a note must have the .md extension"));
+    }
+    let name = template.unwrap_or("note");
+    let tpl = match read_template(ctx, name) {
+        Ok(t) => t,
+        Err(OpsError::NotFound { .. }) if name == "note" => DEFAULT_NOTE.to_owned(),
+        Err(e) => return Err(e),
+    };
+    let title = title.map(str::trim).filter(|t| !t.is_empty());
+    if title.is_some_and(|t| t.contains(['\n', '\r'])) {
+        return Err(OpsError::invalid("the title must be one line"));
+    }
+    let stem = path.file_name().trim_end_matches(".md");
+    let (text, _) = render(&tpl, title.unwrap_or(stem), &(ctx.now)());
+    let mut w = Writes::default();
+    match w.write(ctx, path, None, text.as_bytes()) {
+        Ok(hash) => {
+            w.settle(ctx);
+            Ok(Response::Capture {
+                path: path.clone(),
+                hash,
+            })
+        }
+        Err(OpsError::Stale { .. }) => Err(OpsError::Conflict {
+            msg: format!("{} exists", path.as_str()),
+        }),
+        Err(e) => Err(e),
+    }
+}
+
 fn slugify(title: &str) -> String {
     let mut s = String::new();
     for c in title.chars() {

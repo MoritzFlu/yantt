@@ -50,4 +50,16 @@ topics: Array<FacetCount>,
 /**
  * Notes under `inbox/`.
  */
-inbox: number, indexing: boolean, } } | { "type": "backlinks", "data": { backlinks: Array<BacklinkItem>, indexing: boolean, } } | { "type": "template", "data": { text: string, cursor: number | null, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "ok" };
+inbox: number, indexing: boolean, } } | { "type": "backlinks", "data": { backlinks: Array<BacklinkItem>, indexing: boolean, } } | { "type": "template", "data": { text: string, cursor: number | null, } } | { "type": "written", "data": { path: VaultPath, hash: ContentHash, 
+/**
+ * `false` if the bytes did not change.
+ */
+changed: boolean, } } | { "type": "moved", "data": { from: VaultPath, to: VaultPath, 
+/**
+ * Notes whose links were rewritten.
+ */
+updated: Array<VaultPath>, 
+/**
+ * Notes that could not be fixed, with the reason.
+ */
+skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "ok" };

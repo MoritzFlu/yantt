@@ -42,7 +42,7 @@ function collect(state: EditorState, r: Range2, out: Range<Decoration>[], bs: Bu
     enter(node) {
       const b = bs.get(node.name);
       if (!b) return;
-      if (revealed(state, node.from, node.to)) return false;
+      if ((b.revealed ?? revealed)(state, node.from, node.to)) return false;
       const ext = lineExtent(state, node.from, node.to);
       const w = ext && b.build(node, state);
       if (ext && w) out.push(Decoration.replace({ widget: w, block: true }).range(ext.from, ext.to));

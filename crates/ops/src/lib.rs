@@ -156,6 +156,17 @@ pub enum Request {
         #[serde(default)]
         body: Option<String>,
     },
+    /// Create a note at `path` from a template (the path must not exist).
+    Create {
+        /// New note.
+        path: VaultPath,
+        /// Name of `templates/<name>.md` (default `note`).
+        #[serde(default)]
+        template: Option<String>,
+        /// Value of `{{title}}` (default: the file stem).
+        #[serde(default)]
+        title: Option<String>,
+    },
     /// Render a template.
     Template {
         /// Name of `templates/<name>.md`.
@@ -218,6 +229,9 @@ pub struct BacklinkInfo {
     pub line: u32,
     /// Link kind.
     pub kind: LinkKind,
+    /// Text of the line, trimmed and cut to 120 characters.
+    #[serde(default)]
+    pub snippet: String,
 }
 
 /// The old and new path of a moved note.
@@ -347,6 +361,11 @@ pub fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Response, OpsE
             topics.as_deref(),
             body.as_deref(),
         ),
+        Request::Create {
+            path,
+            template,
+            title,
+        } => capture::create(ctx, &path, template.as_deref(), title.as_deref()),
         Request::Template { name, title } => capture::template(ctx, &name, title.as_deref()),
     }
 }

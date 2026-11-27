@@ -200,6 +200,6 @@ describe("visible ranges and lifecycle", () => {
     const n = syntaxes.all().length;
     expect(() => livePreview()).not.toThrow();
     expect(syntaxes.all().length).toBe(n);
-    expect(blocks.all().map((b) => b.node).sort()).toEqual(["BlockMath", "HTMLBlock", "Paragraph"]);
+    expect(blocks.all().map((b) => b.node).sort()).toEqual(["BlockMath", "Frontmatter", "HTMLBlock", "Paragraph"]);
   });
 });

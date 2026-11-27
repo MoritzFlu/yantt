@@ -116,6 +116,12 @@ export class BacklinksView implements View {
         where.className = "y-backlink-line y-muted";
         where.textContent = `${b.wiki ? "[[link]]" : "link"} · line ${b.line}`;
         row.append(name, where);
+        if (b.snippet) {
+          const snip = document.createElement("span");
+          snip.className = "y-backlink-snippet y-muted";
+          snip.textContent = b.snippet;
+          row.append(snip);
+        }
         row.addEventListener("click", () => this.deps.open(b.path, { line: b.line }));
         return row;
       }),

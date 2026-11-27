@@ -12,4 +12,8 @@ line: number,
 /**
  * `[[wiki-link]]` (else an inline Markdown link).
  */
-wiki: boolean, };
+wiki: boolean, 
+/**
+ * Text of the line, trimmed to 120 characters.
+ */
+snippet: string, };

@@ -13,11 +13,11 @@ use crate::state::AppState;
 use std::collections::HashMap;
 use std::sync::Arc;
 use yantt_core_types::{
-    BacklinkItem, Candidate, Cmd, CompleteKind, FacetCount, NoteSummary, Reply, SearchHit, UiError,
-    UiErrorKind,
+    BacklinkItem, Candidate, Cmd, CompleteKind, FacetCount, MetaInput, NoteSummary, Reply,
+    SearchHit, UiError, UiErrorKind,
 };
-use yantt_index::{FacetKey, Index, norm};
-use yantt_ops::{LinkKind, OpsError, Request, Response};
+use yantt_index::{FacetKey, Index, link_norm, norm};
+use yantt_ops::{LinkKind, MetaValue, OpsError, Request, Response};
 
 /// Candidates returned by [`Cmd::Complete`].
 const MAX_CANDIDATES: usize = 50;
@@ -49,6 +49,19 @@ fn unexpected() -> UiError {
 /// Runs `req` through the operations layer.
 fn op(host: &IndexHost, index: &Index, req: Request) -> Result<Response, UiError> {
     host.run_op(index, req).map_err(map_ops)
+}
+
+/// Runs a writing operation and reports the written paths like the socket backend
+/// does, so open documents and the index see the change before the reply.
+fn run_write(
+    app: &AppState,
+    host: &IndexHost,
+    index: &Index,
+    req: Request,
+) -> Result<Response, UiError> {
+    let resp = op(host, index, req)?;
+    crate::socket::after_write(Some(app), host, index, &resp);
+    Ok(resp)
 }
 
 /// Handles one of the index commands. The caller made sure the vault is open.
@@ -146,6 +159,7 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                             path: b.path,
                             line: b.line,
                             wiki: b.kind == LinkKind::Wiki,
+                            snippet: b.snippet,
                         })
                         .collect(),
                     indexing: false,
@@ -166,10 +180,75 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 topics: (!topics.is_empty()).then_some(topics),
                 body,
             };
-            match op(&host, &index, req)? {
+            match run_write(app, &host, &index, req)? {
                 Response::Capture { path, .. } => {
                     crate::dispatch::dispatch(app, Cmd::Open { path })
                 }
+                _ => Err(unexpected()),
+            }
+        }
+        Cmd::SetMeta {
+            path,
+            expect,
+            key,
+            value,
+        } => {
+            let index = index.ok_or_else(busy)?;
+            let value = value.map(|v| match v {
+                MetaInput::Str(s) => MetaValue::Str(s),
+                MetaInput::List(l) => MetaValue::List(l),
+            });
+            let req = Request::SetMeta {
+                path,
+                expect,
+                key,
+                value,
+            };
+            match run_write(app, &host, &index, req)? {
+                Response::Written {
+                    path,
+                    hash,
+                    changed,
+                } => Ok(Reply::Written {
+                    path,
+                    hash,
+                    changed,
+                }),
+                _ => Err(unexpected()),
+            }
+        }
+        Cmd::Move { from, to, expect } => {
+            let index = index.ok_or_else(busy)?;
+            match run_write(app, &host, &index, Request::Move { from, to, expect })? {
+                Response::Move {
+                    moved,
+                    updated,
+                    skipped,
+                } => Ok(Reply::Moved {
+                    from: moved.from,
+                    to: moved.to,
+                    updated,
+                    skipped: skipped
+                        .into_iter()
+                        .map(|s| format!("{}: {}", s.path.as_str(), s.reason))
+                        .collect(),
+                }),
+                _ => Err(unexpected()),
+            }
+        }
+        Cmd::CreateNote {
+            path,
+            template,
+            title,
+        } => {
+            let index = index.ok_or_else(busy)?;
+            let req = Request::Create {
+                path,
+                template,
+                title,
+            };
+            match run_write(app, &host, &index, req)? {
+                Response::Capture { path, hash } => Ok(Reply::Created { path, hash }),
                 _ => Err(unexpected()),
             }
         }
@@ -210,6 +289,9 @@ pub(crate) fn is_index_cmd(cmd: &Cmd) -> bool {
             | Cmd::Backlinks { .. }
             | Cmd::Capture { .. }
             | Cmd::RenderTemplate { .. }
+            | Cmd::SetMeta { .. }
+            | Cmd::Move { .. }
+            | Cmd::CreateNote { .. }
             | Cmd::Complete { .. }
     )
 }
@@ -225,6 +307,7 @@ fn list_notes(index: &Index) -> Vec<NoteSummary> {
             type_: n.meta.type_.clone(),
             topics: n.meta.topics.clone(),
             mtime: i64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0),
+            hash: n.hash,
         })
         .collect()
 }
@@ -266,16 +349,17 @@ fn stem(file: &str) -> &str {
 
 /// Notes whose file stem or title starts with (then contains) `prefix`, best first.
 fn complete_wikilink(index: &Index, prefix: &str) -> Vec<Candidate> {
-    let p = norm(prefix.trim());
+    let p = link_norm(prefix.trim());
     let snap = index.snapshot();
     let mut ranked: Vec<(u8, usize, &Arc<yantt_index::NoteEntry>)> = Vec::new();
     for n in &snap.notes {
-        let s = norm(stem(n.path.file_name()));
+        let s = link_norm(stem(n.path.file_name()));
+        let title = link_norm(&n.title_lc);
         let rank = if s.starts_with(&p) {
             0
-        } else if n.title_lc.starts_with(p.as_str()) {
+        } else if title.starts_with(&p) {
             1
-        } else if s.contains(&p) || n.title_lc.contains(p.as_str()) {
+        } else if s.contains(&p) || title.contains(&p) {
             2
         } else {
             continue;

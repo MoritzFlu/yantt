@@ -108,9 +108,12 @@ export function listFacets(): Promise<FacetList> {
 
 const norm = (s: string): string => s.normalize("NFC").toLowerCase();
 
+/** D27: like `norm`, with space, `-` and `_` treated as the same character. */
+export const linkNorm = (s: string): string => norm(s).replace(/[ _]/g, "-");
+
 /** Same key as the index: trimmed, NFC, lowercase, without a trailing `.md`. */
 export function linkKey(target: string): string {
-  const t = norm(target.trim());
+  const t = linkNorm(target.trim());
   return t.endsWith(".md") ? t.slice(0, -3) : t;
 }
 
@@ -136,8 +139,8 @@ function maps(list: NoteSummary[]): Maps {
       else map.set(k, [n]);
     };
     for (const n of list) {
-      add(m.byStem, norm(stemOf(n.path)), n);
-      add(m.byTitle, norm(n.title), n);
+      add(m.byStem, linkNorm(stemOf(n.path)), n);
+      add(m.byTitle, linkNorm(n.title), n);
     }
     mapsFor.set(list, m);
   }
@@ -162,7 +165,7 @@ export function resolveWikiTarget(list: NoteSummary[], target: string): Resolved
     const last = t.slice(t.lastIndexOf("/") + 1);
     const suffix = `/${t}`;
     for (const n of maps(list).byStem.get(last) ?? []) {
-      let p = norm(n.path);
+      let p = linkNorm(n.path);
       if (p.endsWith(".md")) p = p.slice(0, -3);
       if (p === t || p.endsWith(suffix)) cands.push(n);
     }

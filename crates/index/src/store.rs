@@ -20,6 +20,15 @@ pub fn norm(s: &str) -> String {
     }
 }
 
+/// D27: the form wiki-link names are compared in: [`norm`] with space, `-` and `_`
+/// treated as the same character.
+pub fn link_norm(s: &str) -> String {
+    norm(s)
+        .chars()
+        .map(|c| if c == ' ' || c == '_' { '-' } else { c })
+        .collect()
+}
+
 /// Longest token kept in the term index.
 const MAX_TOKEN: usize = 64;
 
@@ -585,9 +594,12 @@ impl IndexSnap {
         let mut aux = LinkAux::default();
         for (i, n) in notes.iter().enumerate() {
             let id = i as NoteId;
-            aux.by_stem.entry(norm(stem(&n.path))).or_default().push(id);
+            aux.by_stem
+                .entry(link_norm(stem(&n.path)))
+                .or_default()
+                .push(id);
             if let Some(t) = &n.meta.title {
-                aux.by_title.entry(norm(t)).or_default().push(id);
+                aux.by_title.entry(link_norm(t)).or_default().push(id);
             }
             for k in target_keys(n) {
                 aux.by_target.entry(k).or_default().push(id);
@@ -653,8 +665,8 @@ impl IndexSnap {
                 created_ch.push((id, old.meta.created, new.meta.created));
             }
             let (ot, nt) = (
-                old.meta.title.as_deref().map(norm),
-                new.meta.title.as_deref().map(norm),
+                old.meta.title.as_deref().map(link_norm),
+                new.meta.title.as_deref().map(link_norm),
             );
             if ot != nt {
                 if let Some(k) = ot {
@@ -814,7 +826,7 @@ fn stem(p: &VaultPath) -> &str {
 
 /// Normalised form of a wiki-link target: NFC lowercase, no `.md`.
 fn link_key(target: &str) -> String {
-    let t = norm(target.trim());
+    let t = link_norm(target.trim());
     match t.strip_suffix(".md") {
         Some(s) => s.to_owned(),
         None => t,
@@ -892,7 +904,7 @@ fn resolve_key(notes: &[Arc<NoteEntry>], aux: &LinkAux, t: &str) -> Resolution {
     if t.contains('/') {
         let suffix = format!("/{t}");
         for &c in aux.by_stem.get(last).map_or(&[][..], Vec::as_slice) {
-            let p = norm(notes[c as usize].path.as_str());
+            let p = link_norm(notes[c as usize].path.as_str());
             let p = p.strip_suffix(".md").unwrap_or(&p);
             if p == t || p.ends_with(&suffix) {
                 cands.push(c);
@@ -1103,6 +1115,20 @@ mod tests {
             s.backlinks[2].iter().map(|b| b.from).collect::<Vec<_>>(),
             [0]
         );
+    }
+
+    #[test]
+    fn separators_are_equivalent_in_wiki_links() {
+        let s = snap(&[
+            ("ebpf-notes.md", "x"),
+            ("My_Note.md", "y"),
+            (
+                "0.md",
+                "[[Ebpf Notes]] [[my note]] [[EBPF_notes.md]] [[my-NOTE]]",
+            ),
+        ]);
+        let t: Vec<_> = s.resolved[0].iter().map(|r| r.target).collect();
+        assert_eq!(t, [Some(2), Some(1), Some(2), Some(1)]);
     }
 
     #[test]

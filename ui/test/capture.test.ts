@@ -13,6 +13,7 @@ function deps(over: Partial<CaptureDeps> = {}): CaptureDeps {
     facets: vi.fn(async () => ({ types: [{ name: "idea", count: 2 }, { name: "note", count: 1 }], topics: [{ name: "tsn", count: 3 }, { name: "satellites", count: 1 }], inbox: 0, indexing: false })),
     notes: vi.fn(async () => ({ notes: [], indexing: false })),
     capture: vi.fn(async () => "inbox/2026-11-27-x.md"),
+    create: vi.fn(async (path: string) => path),
     open: vi.fn(),
     ...over,
   };
@@ -107,16 +108,16 @@ describe("daily note and templates", () => {
     expect(d.capture).not.toHaveBeenCalled();
   });
 
-  it("captures type daily titled with the date when missing", async () => {
+  it("creates daily/<date>.md from the daily template when missing", async () => {
     const d = deps();
     await newDailyNote(d, "2026-11-27");
-    expect(d.capture).toHaveBeenCalledWith({ title: "2026-11-27", type: "daily", topics: [] });
-    expect(d.open).toHaveBeenCalledWith("inbox/2026-11-27-x.md");
+    expect(d.create).toHaveBeenCalledWith("daily/2026-11-27.md", "daily", "2026-11-27");
+    expect(d.open).toHaveBeenCalledWith("daily/2026-11-27.md");
   });
 
   it("lists templates/ notes, asks for a title, captures with the template as type", async () => {
     const d = deps({ notes: vi.fn(async () => ({ notes: [N("templates/meeting.md"), N("a.md")], indexing: false })) });
-    newFromTemplate(d);
+    newFromTemplate(d, "2026-11-27");
     await tick();
     expect([...document.querySelectorAll(".y-qi-label")].map((l) => l.textContent)).toEqual(["meeting"]);
     key(q(".y-qi-input"), "Enter");
@@ -125,8 +126,18 @@ describe("daily note and templates", () => {
     input.value = "Weekly";
     key(input, "Enter");
     await tick();
-    expect(d.capture).toHaveBeenCalledWith({ title: "Weekly", type: "meeting", topics: [] });
-    expect(d.open).toHaveBeenCalled();
+    expect(d.create).toHaveBeenCalledWith("inbox/2026-11-27-weekly.md", "meeting", "Weekly");
+    expect(d.open).toHaveBeenCalledWith("inbox/2026-11-27-weekly.md");
+  });
+
+  it("default create dispatches Cmd createNote", async () => {
+    const calls: unknown[] = [];
+    setInvoke(async (_c, a) => {
+      calls.push(a!.cmd);
+      return { type: "created", data: { path: "daily/x.md", hash: "h" } };
+    });
+    expect(await defaultCaptureDeps.create("daily/x.md", "daily", null)).toBe("daily/x.md");
+    expect(calls[0]).toEqual({ type: "createNote", data: { path: "daily/x.md", template: "daily", title: null } });
   });
 
   it("default capture dispatches Cmd capture and closes the document the core opened", async () => {

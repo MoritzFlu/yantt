@@ -3,7 +3,7 @@ import { setInvoke, emitCoreEvent } from "../src/ipc";
 import { cachedNotes, invalidateNotes, linkKey, listFacets, listNotes, onNotesChange, resetNotesCache, resolveWikiTarget } from "../src/notes/cache";
 import type { NoteSummary } from "../src/gen";
 
-const N = (path: string, title = path, extra: Partial<NoteSummary> = {}): NoteSummary => ({ path, title, type: null, topics: [], mtime: 0, ...extra }) as NoteSummary;
+const N = (path: string, title = path, extra: Partial<NoteSummary> = {}): NoteSummary => ({ path, title, type: null, topics: [], mtime: 0, hash: "h", ...extra }) as NoteSummary;
 
 let replies: unknown[];
 const invoke = vi.fn(async (_c: string, a?: Record<string, unknown>) => {
@@ -66,7 +66,16 @@ describe("resolveWikiTarget (D19)", () => {
     N("ärger.md", "Ärger"),
     N("x/y/note.md", "Note"),
     N("z/note.md", "Note 2"),
+    N("ebpf-notes.md", "eBPF"),
+    N("My_Other-Note.md", "Mine"),
   ];
+
+  it("treats space, hyphen and underscore as equal (D27)", () => {
+    expect(resolveWikiTarget(list, "Ebpf Notes")!.note.path).toBe("ebpf-notes.md");
+    expect(resolveWikiTarget(list, "ebpf_notes.md")!.note.path).toBe("ebpf-notes.md");
+    expect(resolveWikiTarget(list, "my other note")!.note.path).toBe("My_Other-Note.md");
+    expect(resolveWikiTarget(list, "x/y/Note")!.note.path).toBe("x/y/note.md");
+  });
 
   it("matches stem or title, case-insensitively, shortest path wins", () => {
     const r = resolveWikiTarget(list, "meeting tsn")!;

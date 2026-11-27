@@ -10,6 +10,6 @@ pub use hash::ContentHash;
 pub use path::{PathError, VaultPath};
 pub use protocol::{
     BacklinkItem, Candidate, Cmd, CompleteKind, ConfigFileKind, ConfigPayload, CoreEvent, DirEntry,
-    EditorSettings, FacetCount, KeyBind, NoteSummary, OutputMode, Recovery, Reply, SearchHit,
-    ThemePayload, ThemeSummary, UiError, UiErrorKind, UserCommandInfo,
+    EditorSettings, FacetCount, KeyBind, MetaInput, NoteSummary, OutputMode, Recovery, Reply,
+    SearchHit, ThemePayload, ThemeSummary, UiError, UiErrorKind, UserCommandInfo,
 };

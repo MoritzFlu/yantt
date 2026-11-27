@@ -214,4 +214,5 @@
 .y-backlink:hover { background: var(--y-ui-bg-inset); }
 .y-backlink:focus-visible { outline: 1px solid var(--y-accent); outline-offset: -1px; }
 .y-backlink-line { font-size: 11px; }
+.y-backlink-snippet { display: block; width: 100%; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .y-backlinks-empty { padding: 12px; font-size: 12px; }

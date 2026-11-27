@@ -71,38 +71,41 @@ pub struct AppBackend {
     pub app: Weak<AppState>,
 }
 
-impl AppBackend {
-    /// D26: after an operation that wrote, the watcher's handler hears about every
-    /// written path directly (the debounced filesystem events may miss an exchange
-    /// write, or the displaced-file hint may not come when that file is kept), and
-    /// the index applies the same hints before the reply, so the next query sees the
-    /// new content and an open document is told it changed.
-    fn after_write(&self, index: &yantt_index::Index, resp: &Response) {
-        let root = self.host.root();
-        let abs = |p: &yantt_core_types::VaultPath| p.to_path(root);
-        let mut events = Vec::new();
-        match resp {
-            Response::Written { path, changed, .. } if *changed => {
-                events.push(WatchEvent::Changed(abs(path)));
-            }
-            Response::Capture { path, .. } => events.push(WatchEvent::Changed(abs(path))),
-            Response::Move { moved, updated, .. } => {
-                events.push(WatchEvent::Renamed {
-                    from: abs(&moved.from),
-                    to: abs(&moved.to),
-                });
-                events.extend(updated.iter().map(|p| WatchEvent::Changed(abs(p))));
-            }
-            _ => {}
+/// D26: after an operation that wrote, the watcher's handler hears about every
+/// written path directly (the debounced filesystem events may miss an exchange
+/// write, or the displaced-file hint may not come when that file is kept), and
+/// the index applies the same hints before the reply, so the next query sees the
+/// new content and an open document is told it changed.
+pub(crate) fn after_write(
+    app: Option<&AppState>,
+    host: &IndexHost,
+    index: &yantt_index::Index,
+    resp: &Response,
+) {
+    let root = host.root();
+    let abs = |p: &yantt_core_types::VaultPath| p.to_path(root);
+    let mut events = Vec::new();
+    match resp {
+        Response::Written { path, changed, .. } if *changed => {
+            events.push(WatchEvent::Changed(abs(path)));
         }
-        if events.is_empty() {
-            return;
+        Response::Capture { path, .. } => events.push(WatchEvent::Changed(abs(path))),
+        Response::Move { moved, updated, .. } => {
+            events.push(WatchEvent::Renamed {
+                from: abs(&moved.from),
+                to: abs(&moved.to),
+            });
+            events.extend(updated.iter().map(|p| WatchEvent::Changed(abs(p))));
         }
-        index.apply(to_index_events(root, &events));
-        if let Some(app) = self.app.upgrade() {
-            let sleeper: Arc<dyn Sleeper> = Arc::new(RealSleeper);
-            crate::watch::handle(&app, &sleeper, &events);
-        }
+        _ => {}
+    }
+    if events.is_empty() {
+        return;
+    }
+    index.apply(to_index_events(root, &events));
+    if let Some(app) = app {
+        let sleeper: Arc<dyn Sleeper> = Arc::new(RealSleeper);
+        crate::watch::handle(app, &sleeper, &events);
     }
 }
 
@@ -115,7 +118,8 @@ impl Backend for AppBackend {
                 msg: "indexing: the index is not ready yet, try again".into(),
             })?;
         let resp = self.host.run_op(&index, req)?;
-        self.after_write(&index, &resp);
+        let app = self.app.upgrade();
+        after_write(app.as_deref(), &self.host, &index, &resp);
         Ok(resp)
     }
 

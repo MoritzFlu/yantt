@@ -11,7 +11,7 @@ use crate::{Moved, OpsCtx, Response, Skipped, Writes};
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use yantt_core_types::{ContentHash, VaultPath};
-use yantt_index::{IndexEvent, norm};
+use yantt_index::{IndexEvent, link_norm};
 use yantt_vault::fs::Fs;
 
 fn is_md(p: &VaultPath) -> bool {
@@ -196,7 +196,7 @@ fn new_wiki_target(target: &str, old: &VaultPath, new: &VaultPath) -> Option<Str
         let r = format!("{np}{ext}");
         return (r != target).then_some(r);
     }
-    if norm(base) != norm(stem(old)) || stem(new) == base {
+    if link_norm(base) != link_norm(stem(old)) || stem(new) == base {
         // A title is still valid; a stem that did not change needs nothing.
         return None;
     }

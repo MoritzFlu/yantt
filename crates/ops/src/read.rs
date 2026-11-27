@@ -165,8 +165,32 @@ pub(crate) fn backlinks<F: Fs>(
             } else {
                 LinkKind::Link
             },
+            snippet: String::new(),
         })
         .collect();
     v.sort_by_key(|b| (b.path.clone(), b.line, b.kind == LinkKind::Link));
+    let mut cache: Option<(VaultPath, Option<Loaded>)> = None;
+    for b in &mut v {
+        if cache.as_ref().is_none_or(|(p, _)| *p != b.path) {
+            cache = Some((b.path.clone(), ctx.load(&b.path).ok()));
+        }
+        if let Some((_, Some(n))) = &cache {
+            b.snippet = line_snippet(n, b.line);
+        }
+    }
     Ok(Response::Backlinks { backlinks: v })
+}
+
+/// The text of `line` (1-based), trimmed and cut to 120 characters.
+fn line_snippet(n: &Loaded, line: u32) -> String {
+    if line == 0 || line > n.line_count() {
+        return String::new();
+    }
+    let t = n.text();
+    let (a, b) = (n.line_start(line), n.line_start(line + 1));
+    let l = t[a..b].trim();
+    match l.char_indices().nth(120) {
+        Some((i, _)) => format!("{}…", l[..i].trim_end()),
+        None => l.to_owned(),
+    }
 }

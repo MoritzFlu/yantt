@@ -51,6 +51,8 @@ export interface BlockSyntax {
   node: string;
   /** The widget replacing the node's lines, or null to leave the node as source. */
   build(node: SyntaxNodeRef, state: EditorState): WidgetType | null;
+  /** Replaces the default reveal rule (D9: a selection touches the node's lines). */
+  revealed?(state: EditorState, from: number, to: number): boolean;
 }
 
 /** Renders a hover tooltip for syntax-tree nodes of the given names. */

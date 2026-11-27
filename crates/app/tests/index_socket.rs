@@ -233,6 +233,21 @@ fn ui_commands_before_and_after_the_index_is_ready() {
         panic!()
     };
     assert_eq!(items[0].stem, "x");
+    f.put("ebpf-notes.md", "# eBPF Notes\n");
+    wait("ebpf-notes indexed", || {
+        paths(&f.app, "ebpf").contains(&"ebpf-notes.md".to_owned())
+    });
+    let Reply::Candidates { items, .. } = dispatch(
+        &f.app,
+        Cmd::Complete {
+            kind: yantt_core_types::CompleteKind::WikiLink,
+            prefix: "Ebpf No".into(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(items[0].stem, "ebpf-notes");
     let Reply::Template { text, .. } = dispatch(
         &f.app,
         Cmd::RenderTemplate {
@@ -258,6 +273,115 @@ fn ui_commands_before_and_after_the_index_is_ready() {
     };
     assert!(path.as_str().starts_with("inbox/"), "{path:?}");
     assert!(text.contains("captured body"));
+}
+
+#[test]
+fn ui_write_commands_reach_open_documents_and_the_index() {
+    let f = fx(
+        &[
+            ("inbox/n.md", "---\ntype: note\n---\n# N\n"),
+            ("o.md", "# O\n\nsee [[Some Note]]\n"),
+            ("templates/daily.md", "---\ntype: daily\n---\n# {{date}}\n"),
+        ],
+        false,
+    );
+    f.ready();
+    let vp = |s: &str| VaultPath::from_rel(s).unwrap();
+    let Reply::Opened { id, hash, .. } = dispatch(
+        &f.app,
+        Cmd::Open {
+            path: vp("inbox/n.md"),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    f.log.lock().unwrap().clear();
+    let Reply::Written {
+        changed, hash: h2, ..
+    } = dispatch(
+        &f.app,
+        Cmd::SetMeta {
+            path: vp("inbox/n.md"),
+            expect: hash,
+            key: "type".into(),
+            value: Some(yantt_core_types::MetaInput::Str("idea".into())),
+        },
+    )
+    .unwrap()
+    else {
+        panic!()
+    };
+    assert!(changed);
+    assert!(
+        std::fs::read_to_string(f.root.join("inbox/n.md"))
+            .unwrap()
+            .contains("type: idea")
+    );
+    assert!(
+        f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::DocChanged { id: i, .. } if *i == id))
+    );
+    assert_eq!(paths(&f.app, "type:idea"), ["inbox/n.md"]);
+    // Stale hash refused.
+    assert!(
+        dispatch(
+            &f.app,
+            Cmd::SetMeta {
+                path: vp("inbox/n.md"),
+                expect: hash,
+                key: "type".into(),
+                value: None
+            }
+        )
+        .is_err()
+    );
+    let Reply::Moved { to, .. } = dispatch(
+        &f.app,
+        Cmd::Move {
+            from: vp("inbox/n.md"),
+            to: vp("ideas/n.md"),
+            expect: Some(h2),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(to.as_str(), "ideas/n.md");
+    assert!(f.root.join("ideas/n.md").exists() && !f.root.join("inbox/n.md").exists());
+    assert_eq!(paths(&f.app, "type:idea"), ["ideas/n.md"]);
+    let Reply::Created { path, .. } = dispatch(
+        &f.app,
+        Cmd::CreateNote {
+            path: vp("daily/2030-01-01.md"),
+            template: Some("daily".into()),
+            title: None,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(path.as_str(), "daily/2030-01-01.md");
+    assert!(
+        std::fs::read_to_string(f.root.join("daily/2030-01-01.md"))
+            .unwrap()
+            .contains("type: daily")
+    );
+    assert!(paths(&f.app, "type:daily").contains(&"daily/2030-01-01.md".to_owned()));
+    assert!(
+        dispatch(
+            &f.app,
+            Cmd::CreateNote {
+                path: vp("daily/2030-01-01.md"),
+                template: None,
+                title: None
+            }
+        )
+        .is_err()
+    );
 }
 
 fn cli_path() -> PathBuf {

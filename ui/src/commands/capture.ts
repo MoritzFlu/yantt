@@ -18,6 +18,8 @@ export interface CaptureDeps {
   notes(): Promise<NoteList>;
   /** Creates the note in the inbox; resolves to its path. */
   capture(args: CaptureArgs): Promise<string>;
+  /** Creates the note at `path` (which must not exist) from a template; resolves to its path. */
+  create(path: string, template: string | null, title: string | null): Promise<string>;
   open(path: string): void;
 }
 
@@ -34,6 +36,11 @@ export const defaultCaptureDeps: CaptureDeps = {
     if (r.type !== "opened") throw new Error(`unexpected reply: ${r.type}`);
     // The core opened the new note as a document; the editor opens its own, so release this one.
     await dispatch({ type: "close", data: { id: r.data.id } }).catch(() => undefined);
+    return r.data.path;
+  },
+  async create(path, template, title) {
+    const r = await dispatch({ type: "createNote", data: { path, template, title } });
+    if (r.type !== "created") throw new Error(`unexpected reply: ${r.type}`);
     return r.data.path;
   },
   open: (path) => openNoteAt(path),
@@ -237,9 +244,8 @@ export function todayLocal(d: Date = new Date()): string {
 }
 
 /**
- * Opens today's daily note, creating it first if there is none. The core has no
- * "create at path" command, so a new one comes from Capture (type daily, titled
- * with the date) and lands in inbox/, not in daily/.
+ * Opens today's daily note `daily/YYYY-MM-DD.md`, creating it from the `daily`
+ * template first if there is none.
  */
 export async function newDailyNote(deps: CaptureDeps = defaultCaptureDeps, today: string = todayLocal()): Promise<void> {
   const r = await deps.notes();
@@ -247,23 +253,29 @@ export async function newDailyNote(deps: CaptureDeps = defaultCaptureDeps, today
     toast("The index is still being built; try again in a moment");
     return;
   }
-  const dated = (p: string): boolean => p.includes(today);
-  const found =
-    r.notes.find((n) => n.path === `daily/${today}.md`) ??
-    r.notes.find((n) => n.type === "daily" && (n.title === today || dated(n.path)));
-  if (found) {
-    deps.open(found.path);
-    return;
+  const path = `daily/${today}.md`;
+  if (!r.notes.some((n) => n.path === path)) {
+    await deps.create(path, "daily", today);
+    toast(`Created ${path}`);
   }
-  const path = await deps.capture({ title: today, type: "daily", topics: [] });
-  toast(`Captured to ${path}`);
   deps.open(path);
 }
 
 const stemOf = (p: string): string => p.slice(p.lastIndexOf("/") + 1).replace(/\.md$/, "");
 
-/** Quick-input over templates/*.md, then a title prompt; captures from the chosen template and opens the note. */
-export function newFromTemplate(deps: CaptureDeps = defaultCaptureDeps): () => void {
+/** File-name slug of a title (letters and digits, other runs become `-`). */
+export function slugify(title: string): string {
+  const s = title
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/, "");
+  return s || "untitled";
+}
+
+/** Quick-input over templates/*.md, then a title prompt; creates `inbox/<date>-<slug>.md` from the chosen template and opens it. */
+export function newFromTemplate(deps: CaptureDeps = defaultCaptureDeps, today: string = todayLocal()): () => void {
   return openQuickInput({
     placeholder: "New from template",
     async items() {
@@ -277,9 +289,9 @@ export function newFromTemplate(deps: CaptureDeps = defaultCaptureDeps): () => v
         placeholder: `Title of the new ${item.label} note`,
         onSubmit(title) {
           deps
-            .capture({ title, type: item.id, topics: [] })
+            .create(`inbox/${today}-${slugify(title)}.md`, item.id, title)
             .then((path) => {
-              toast(`Captured to ${path}`);
+              toast(`Created ${path}`);
               deps.open(path);
             })
             .catch((e) => toast(errText(e)));

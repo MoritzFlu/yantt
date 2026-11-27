@@ -21,7 +21,7 @@ afterEach(() => {
 
 describe("backlinks panel", () => {
   const mkDeps = (over: Partial<BacklinksDeps> = {}): BacklinksDeps => ({
-    fetch: vi.fn(async () => ({ backlinks: [{ path: "a/b.md", line: 4, wiki: true }, { path: "c.md", line: 1, wiki: false }], indexing: false })),
+    fetch: vi.fn(async () => ({ backlinks: [{ path: "a/b.md", line: 4, wiki: true, snippet: "see [[x]] here" }, { path: "c.md", line: 1, wiki: false, snippet: "" }], indexing: false })),
     open: vi.fn(),
     ...over,
   });
@@ -37,6 +37,8 @@ describe("backlinks panel", () => {
     const rows = [...host.querySelectorAll<HTMLElement>(".y-backlink")];
     expect(rows.map((r) => r.querySelector(".y-backlink-path")!.textContent)).toEqual(["a/b", "c"]);
     expect(rows[0]!.textContent).toContain("line 4");
+    expect(rows[0]!.querySelector(".y-backlink-snippet")!.textContent).toBe("see [[x]] here");
+    expect(rows[1]!.querySelector(".y-backlink-snippet")).toBeNull();
     rows[0]!.click();
     expect(deps.open).toHaveBeenCalledWith("a/b.md", { line: 4 });
     v.dispose();

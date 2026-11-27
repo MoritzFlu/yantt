@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ExplorerTree } from "../src/views/explorer";
-import { TRIAGE_UNAVAILABLE, type LensDeps } from "../src/views/lenses";
+import { type LensDeps } from "../src/views/lenses";
 import { resetNotesCache, invalidateNotes } from "../src/notes/cache";
 import type { NoteSummary } from "../src/gen";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
-const N = (path: string, over: Partial<NoteSummary> = {}): NoteSummary => ({ path, title: path.replace(/^.*\//, "").replace(/\.md$/, ""), type: null, topics: [], mtime: 0, ...over }) as NoteSummary;
+const N = (path: string, over: Partial<NoteSummary> = {}): NoteSummary => ({ path, title: path.replace(/^.*\//, "").replace(/\.md$/, ""), type: null, topics: [], mtime: 0, hash: `h-${path}`, ...over }) as NoteSummary;
 
 const NOTES = [
   N("projects/a.md", { type: "meeting", topics: ["tsn"], mtime: 5000 }),
@@ -28,6 +28,8 @@ function mk(over: Partial<LensDeps> = {}) {
       hits: NOTES.filter((n) => query === 'topic:"tsn"' && n.topics.includes("tsn")).map((n) => ({ path: n.path, title: n.title, type: n.type, topics: n.topics, line: 0, snippet: "" })),
       indexing: false,
     })),
+    setMeta: vi.fn(async () => undefined),
+    move: vi.fn(async () => undefined),
     ...over,
   };
   const open = vi.fn();
@@ -71,17 +73,72 @@ describe("Explorer lenses", () => {
     expect(open).toHaveBeenCalledWith("projects/a.md");
   });
 
-  it("Inbox: only inbox/ notes, newest first, badge count, triage keys explain they are unavailable", async () => {
+  const qi = () => document.querySelector<HTMLInputElement>(".y-qi-input")!;
+  const typeIn = async (v: string) => {
+    qi().value = v;
+    qi().dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    await tick();
+  };
+  const enter = async () => {
+    qi().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+  };
+
+  it("Inbox: only inbox/ notes, newest first, badge count", async () => {
     const { root, tree } = mk();
     await tree.setLens("Inbox");
     expect(rows(root).map(label)).toEqual(["i1", "i2"]);
     await tick();
     expect(root.querySelector('[data-lens="Inbox"]')!.textContent).toBe("Inbox (2)");
-    const triage = [...root.querySelectorAll<HTMLButtonElement>(".y-triage-btn")];
-    expect(triage.every((b) => b.disabled && b.title === TRIAGE_UNAVAILABLE)).toBe(true);
+    expect([...root.querySelectorAll<HTMLButtonElement>(".y-triage-btn")].every((b) => !b.disabled)).toBe(true);
+  });
+
+  it("Inbox triage T sets the type with the hash from the list", async () => {
+    const { root, tree, lens } = mk();
+    await tree.setLens("Inbox");
     key(root, "ArrowDown");
     key(root, "t");
-    expect([...document.querySelectorAll(".y-toast")].map((t) => t.textContent)).toContain(`Set type: ${TRIAGE_UNAVAILABLE}`);
+    await tick();
+    await tick();
+    await typeIn("meet");
+    await enter();
+    expect(lens.setMeta).toHaveBeenCalledWith("inbox/i1.md", "h-inbox/i1.md", "type", "meeting");
+  });
+
+  it("Inbox triage # adds a topic to the existing ones (free text allowed)", async () => {
+    const notes = [N("inbox/i1.md", { topics: ["tsn"], mtime: 9 })];
+    const { root, tree, lens } = mk({ notes: vi.fn(async () => ({ notes, indexing: false })) });
+    await tree.setLens("Inbox");
+    key(root, "ArrowDown");
+    key(root, "#");
+    await tick();
+    await tick();
+    await typeIn("brand new");
+    await enter();
+    expect(lens.setMeta).toHaveBeenCalledWith("inbox/i1.md", "h-inbox/i1.md", "topics", ["tsn", "brand new"]);
+  });
+
+  it("Inbox triage M moves to <folder>/<file>, folder from the list or typed", async () => {
+    const { root, tree, lens } = mk();
+    await tree.setLens("Inbox");
+    key(root, "ArrowDown");
+    key(root, "m");
+    await tick();
+    await tick();
+    expect([...document.querySelectorAll(".y-qi-label")].map((l) => l.textContent)).toEqual(["inbox", "projects"]);
+    await typeIn("/ideas/new/");
+    await enter();
+    expect(lens.move).toHaveBeenCalledWith("inbox/i1.md", "ideas/new/i1.md", "h-inbox/i1.md");
+  });
+
+  it("triage without a selected note toasts", async () => {
+    const { root, tree } = mk();
+    await tree.setLens("Inbox");
+    root.querySelector<HTMLButtonElement>('[data-triage="t"]')!.click();
+    await tick();
+    expect([...document.querySelectorAll(".y-toast")].map((t) => t.textContent)).toContain("Select a note in the inbox first");
   });
 
   it("Recent: top 50 by mtime desc", async () => {

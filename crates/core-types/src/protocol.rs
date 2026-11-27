@@ -106,6 +106,30 @@ pub enum Cmd {
         topics: Vec<String>,
         body: Option<String>,
     },
+    /// Set, replace or delete (`value` null) one frontmatter key of a note on disk
+    /// (compare-and-swap on `expect`, the hash of the whole file). Replies `written`;
+    /// a stale hash fails with `io` and the current hash in the message.
+    SetMeta {
+        path: VaultPath,
+        expect: ContentHash,
+        key: String,
+        value: Option<MetaInput>,
+    },
+    /// Rename a note (links to it are fixed). `expect` is the hash it must have.
+    /// Replies `moved`.
+    Move {
+        from: VaultPath,
+        to: VaultPath,
+        expect: Option<ContentHash>,
+    },
+    /// Create a note that must not exist from `templates/<template>.md` (default
+    /// `note`) with `{{title}}` (default the file stem). Replies `created`; fails with
+    /// `busy` while indexing.
+    CreateNote {
+        path: VaultPath,
+        template: Option<String>,
+        title: Option<String>,
+    },
     /// Render `templates/<name>.md`. Replies `template`; `busy` while indexing.
     RenderTemplate { name: String, title: Option<String> },
     /// Completion candidates for what the user typed after `[[`. Replies
@@ -123,6 +147,15 @@ pub enum Cmd {
     /// differences as `docChanged` / `docMissing` events (call on window focus: a
     /// writer that swaps the file atomically can escape the file watcher). Replies `ok`.
     CheckOpenDocs,
+}
+
+/// A frontmatter value: a string or a list of strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export)]
+pub enum MetaInput {
+    Str(String),
+    List(Vec<String>),
 }
 
 /// What [`Cmd::Complete`] completes.
@@ -164,6 +197,8 @@ pub struct NoteSummary {
     /// Modification time, milliseconds since the Unix epoch.
     #[ts(type = "number")]
     pub mtime: i64,
+    /// Hash of the file the entry was built from (use as `expect` of `setMeta`).
+    pub hash: ContentHash,
 }
 
 /// A facet value and the number of notes that have it.
@@ -185,6 +220,8 @@ pub struct BacklinkItem {
     pub line: u32,
     /// `[[wiki-link]]` (else an inline Markdown link).
     pub wiki: bool,
+    /// Text of the line, trimmed to 120 characters.
+    pub snippet: String,
 }
 
 /// A completion candidate.
@@ -425,6 +462,27 @@ pub enum Reply {
     Template {
         text: String,
         cursor: Option<u32>,
+    },
+    /// Result of `setMeta`.
+    Written {
+        path: VaultPath,
+        hash: ContentHash,
+        /// `false` if the bytes did not change.
+        changed: bool,
+    },
+    /// Result of `move`.
+    Moved {
+        from: VaultPath,
+        to: VaultPath,
+        /// Notes whose links were rewritten.
+        updated: Vec<VaultPath>,
+        /// Notes that could not be fixed, with the reason.
+        skipped: Vec<String>,
+    },
+    /// Result of `createNote`.
+    Created {
+        path: VaultPath,
+        hash: ContentHash,
     },
     Candidates {
         items: Vec<Candidate>,

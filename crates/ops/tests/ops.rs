@@ -146,6 +146,7 @@ fn search_outline_get_backlinks() {
         .collect();
     use yantt_ops::LinkKind::{Link, Wiki};
     assert_eq!(b, [("other.md", 2, Wiki), ("other.md", 2, Link)]);
+    assert_eq!(backlinks[0].snippet, "see [[n]] and [n](n.md)");
     assert!(matches!(
         e.run(Request::Backlinks { path: vp("zzz.md") }),
         Err(OpsError::NotFound { .. })
@@ -651,6 +652,82 @@ fn capture_without_templates_uses_builtin() {
         String::from_utf8(e.read(path.as_str())).unwrap(),
         "---\ntype: note\ntopics: []\ncreated: 2024-02-29\n---\n\n# Idea\n\ntext\n\n"
     );
+}
+
+#[test]
+fn backlink_snippet_is_trimmed_and_cut() {
+    let long = format!("  see [[n]] {}  ", "x".repeat(200));
+    let e = env(&[
+        ("n.md", b"# N\n"),
+        ("o.md", format!("# O\n{long}\n").as_bytes()),
+    ]);
+    let Response::Backlinks { backlinks } = e.run(Request::Backlinks { path: vp("n.md") }).unwrap()
+    else {
+        panic!()
+    };
+    let s = &backlinks[0].snippet;
+    assert!(s.starts_with("see [[n]] xxx"));
+    assert_eq!(s.chars().count(), 121);
+    assert!(s.ends_with('\u{2026}'));
+}
+
+#[test]
+fn create_from_template() {
+    let e = env(&[
+        (
+            "templates/daily.md",
+            b"---\ntype: daily\ncreated: {{date}}\n---\n# {{title}} {{weekday}}\n",
+        ),
+        ("a.md", b"x"),
+    ]);
+    let Response::Capture { path, hash } = e
+        .run(Request::Create {
+            path: vp("daily/2024-02-29.md"),
+            template: Some("daily".into()),
+            title: None,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(path.as_str(), "daily/2024-02-29.md");
+    assert_eq!(hash, e.hash("daily/2024-02-29.md"));
+    assert_eq!(
+        String::from_utf8(e.read("daily/2024-02-29.md")).unwrap(),
+        "---\ntype: daily\ncreated: 2024-02-29\n---\n# 2024-02-29 Thursday\n"
+    );
+    // Exists: refused, untouched. Builtin note template, explicit title.
+    let again = e.run(Request::Create {
+        path: vp("a.md"),
+        template: None,
+        title: None,
+    });
+    assert!(matches!(again, Err(OpsError::Conflict { .. })));
+    assert_eq!(e.read("a.md"), b"x");
+    e.run(Request::Create {
+        path: vp("inbox/t.md"),
+        template: None,
+        title: Some("My Title".into()),
+    })
+    .unwrap();
+    let t = String::from_utf8(e.read("inbox/t.md")).unwrap();
+    assert!(t.contains("# My Title") && t.contains("type: note"));
+    assert!(matches!(
+        e.run(Request::Create {
+            path: vp("x.txt"),
+            template: None,
+            title: None
+        }),
+        Err(OpsError::Invalid { .. })
+    ));
+    assert!(matches!(
+        e.run(Request::Create {
+            path: vp("y.md"),
+            template: Some("nope".into()),
+            title: None
+        }),
+        Err(OpsError::NotFound { .. })
+    ));
 }
 
 #[test]

@@ -64,3 +64,31 @@
   text-decoration: underline dashed;
   text-underline-offset: 3px;
 }
+
+/* frontmatter: dim chips when the caret is elsewhere, the raw block (monospace, dim) when revealed */
+.y-frontmatter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 0;
+  color: var(--y-ui-fg-muted);
+  font: 11px Inter, system-ui, sans-serif;
+}
+.y-frontmatter-raw {
+  display: block;
+  white-space: pre-wrap;
+  font-family: ui-monospace, "JetBrains Mono", monospace;
+}
+.y-fm-chip {
+  background: var(--y-ui-bg-inset);
+  border-radius: 8px;
+  padding: 0 7px;
+  line-height: 18px;
+}
+.y-fm-type { color: var(--y-accent); }
+.y-fm-created { font-variant-numeric: tabular-nums; }
+.y-frontmatter-src {
+  color: var(--y-ui-fg-muted);
+  font-family: ui-monospace, "JetBrains Mono", monospace;
+  font-size: 0.92em;
+}

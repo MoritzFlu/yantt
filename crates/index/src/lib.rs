@@ -9,4 +9,4 @@ pub mod store;
 
 pub use build::{Index, IndexEvent, RescanToken, ScanResult, indexable};
 pub use query::{Hit, Query, QueryError, SearchResult, search, search_with};
-pub use store::{Backlink, FacetKey, IndexSnap, NoteEntry, NoteId, Resolution, norm};
+pub use store::{Backlink, FacetKey, IndexSnap, NoteEntry, NoteId, Resolution, link_norm, norm};

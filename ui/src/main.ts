@@ -29,6 +29,7 @@ import { registerCaptureCommands } from "./commands/capture";
 import { installContextReplies } from "./commands/context";
 import { registerFocusCommands } from "./editor/focus";
 import { registerReflowCommand } from "./commands/reflow";
+import { installFocusCheck } from "./focus-check";
 import "./devhandle";
 import type { CoreEvent, Reply, ThemePayload } from "./gen";
 
@@ -92,6 +93,7 @@ async function startBackend(): Promise<void> {
   registerPasteImageCommand(activeNotePath);
   registerCaptureCommands();
   installContextReplies();
+  installFocusCheck();
   registerFormatCommands();
   registerPreferenceCommands();
   await loadConfig({ setTheme }).catch((e) => console.warn("cannot load config", e));
