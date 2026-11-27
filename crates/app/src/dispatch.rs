@@ -17,7 +17,7 @@ fn err(kind: UiErrorKind, message: impl Into<String>) -> UiError {
     }
 }
 
-fn map_vault(e: &VaultError) -> UiError {
+fn map_vault(e: VaultError) -> UiError {
     let kind = match e {
         VaultError::NotFound(_) => UiErrorKind::NotFound,
         VaultError::NotUtf8(_) => UiErrorKind::NotUtf8,
@@ -75,6 +75,22 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         }
         _ => {}
     }
+    // Read the clipboard before taking the lock: it can be slow and must not
+    // block other commands.
+    let clipboard = if matches!(cmd, Cmd::PasteImage { .. }) {
+        let has_vault = app
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .vault
+            .is_some();
+        if !has_vault {
+            return Err(no_vault());
+        }
+        Some((app.clipboard)().map_err(|m| err(UiErrorKind::Clipboard, m)))
+    } else {
+        None
+    };
     let mut guard = app
         .inner
         .lock()
@@ -98,15 +114,15 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             })
         }
         Cmd::OpenVault { path } => {
-            let p = Path::new(&path);
-            if !p.is_dir() {
+            let dir = Path::new(&path);
+            if !dir.is_dir() {
                 return Err(err(
                     UiErrorKind::InvalidPath,
                     format!("{path}: not an existing directory"),
                 ));
             }
-            let report = init_vault(&RealFs, p).map_err(|e| map_vault(&e))?;
-            let vault = open_root(p);
+            let report = init_vault(&RealFs, dir).map_err(map_vault)?;
+            let vault = open_root(dir);
             let root = vault.root().to_path_buf();
             inner.persisted.vault = Some(root.clone());
             inner.vault = Some(vault);
@@ -119,10 +135,10 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         Cmd::ListDir { dir } => {
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let abs = match &dir {
-                Some(d) => d.resolve(vault.root()).map_err(|e| map_vault(&e.into()))?,
+                Some(d) => d.resolve(vault.root()).map_err(|e| map_vault(e.into()))?,
                 None => vault.root().to_path_buf(),
             };
-            let list = vault.fs().list(&abs).map_err(|e| {
+            let listing = vault.fs().list(&abs).map_err(|e| {
                 let kind = if e.kind() == std::io::ErrorKind::NotFound {
                     UiErrorKind::NotFound
                 } else {
@@ -131,16 +147,16 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 err(kind, format!("{}: {e}", abs.display()))
             })?;
             let mut entries = Vec::new();
-            for e in list.into_iter().filter(|e| !e.name.starts_with('.')) {
+            for entry in listing.into_iter().filter(|e| !e.name.starts_with('.')) {
                 let rel = match &dir {
-                    Some(d) => format!("{}/{}", d.as_str(), e.name),
-                    None => e.name.clone(),
+                    Some(d) => format!("{}/{}", d.as_str(), entry.name),
+                    None => entry.name.clone(),
                 };
-                let path = VaultPath::from_rel(&rel).map_err(|e| map_vault(&e.into()))?;
+                let path = VaultPath::from_rel(&rel).map_err(|e| map_vault(e.into()))?;
                 entries.push(DirEntry {
                     path,
-                    name: e.name,
-                    is_dir: e.is_dir,
+                    name: entry.name,
+                    is_dir: entry.is_dir,
                 });
             }
             entries.sort_by_key(|e| (!e.is_dir, e.name.to_lowercase(), e.name.clone()));
@@ -148,18 +164,18 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         }
         Cmd::Open { path } => {
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
-            let o = vault.open(&path).map_err(|e| map_vault(&e))?;
+            let opened = vault.open(&path).map_err(map_vault)?;
             Ok(Reply::Opened {
-                id: o.id,
-                path: o.path,
-                text: o.text,
-                meta: o.meta,
-                hash: o.hash,
+                id: opened.id,
+                path: opened.path,
+                text: opened.text,
+                meta: opened.meta,
+                hash: opened.hash,
             })
         }
         Cmd::Save { id, version, text } => {
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
-            match vault.save(id, version, &text).map_err(|e| map_vault(&e))? {
+            match vault.save(id, version, &text).map_err(map_vault)? {
                 SaveOutcome::Saved { version, hash } => Ok(Reply::Saved { id, version, hash }),
                 SaveOutcome::Conflict { disk } => Ok(Reply::Conflict { id, disk }),
             }
@@ -179,10 +195,10 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         }
         Cmd::PasteImage { note } => {
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
-            let png = (app.clipboard)().map_err(|m| err(UiErrorKind::Clipboard, m))?;
+            let png =
+                clipboard.ok_or_else(|| err(UiErrorKind::Internal, "clipboard not read"))??;
             let name = pasted_image_name(&note, crate::clock::now_utc());
-            let path =
-                store_image(vault.fs(), vault.root(), &name, &png).map_err(|e| map_vault(&e))?;
+            let path = store_image(vault.fs(), vault.root(), &name, &png).map_err(map_vault)?;
             Ok(Reply::ImageSaved { path })
         }
         Cmd::ReportMetric { .. } | Cmd::GetMetrics => unreachable!("handled above"),
@@ -224,20 +240,20 @@ mod tests {
         let v = d.path().join("notes");
         std::fs::create_dir(&v).unwrap();
         let a = app(d.path());
-        let r = dispatch(
+        let reply = dispatch(
             &a,
             Cmd::OpenVault {
                 path: v.display().to_string(),
             },
         )
         .unwrap();
-        let Reply::VaultOpened { created, .. } = r else {
+        let Reply::VaultOpened { created, .. } = reply else {
             panic!("wrong reply")
         };
         assert!(created.contains(&"templates/note.md".to_owned()));
         assert!(v.join("templates/note.md").is_file());
-        let p = crate::state::load(&a.state_file);
-        assert_eq!(p.vault, Some(v.canonicalize().unwrap()));
+        let persisted = crate::state::load(&a.state_file);
+        assert_eq!(persisted.vault, Some(v.canonicalize().unwrap()));
         // A fresh app picks the vault up.
         let b = app(d.path());
         let Reply::Startup { vault, .. } = dispatch(&b, Cmd::GetStartup).unwrap() else {
@@ -251,14 +267,14 @@ mod tests {
     fn open_vault_rejects_missing_dir() {
         let d = tempfile::tempdir().unwrap();
         let a = app(d.path());
-        let e = dispatch(
+        let error = dispatch(
             &a,
             Cmd::OpenVault {
                 path: d.path().join("nope").display().to_string(),
             },
         )
         .unwrap_err();
-        assert_eq!(e.kind, UiErrorKind::InvalidPath);
+        assert_eq!(error.kind, UiErrorKind::InvalidPath);
     }
 
     #[test]
@@ -318,7 +334,7 @@ mod tests {
             panic!()
         };
         assert_eq!(text, "old\n");
-        let r = dispatch(
+        let reply = dispatch(
             &a,
             Cmd::Save {
                 id,
@@ -327,9 +343,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(matches!(r, Reply::Saved { version: 1, .. }));
+        assert!(matches!(reply, Reply::Saved { version: 1, .. }));
         assert_eq!(std::fs::read_to_string(v.join("x.md")).unwrap(), "new\n");
-        let e = dispatch(
+        let error = dispatch(
             &a,
             Cmd::Save {
                 id,
@@ -338,9 +354,9 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(e.kind, UiErrorKind::StaleVersion);
+        assert_eq!(error.kind, UiErrorKind::StaleVersion);
         assert!(matches!(dispatch(&a, Cmd::Close { id }), Ok(Reply::Ok)));
-        let e = dispatch(
+        let error = dispatch(
             &a,
             Cmd::Save {
                 id: DocId(99),
@@ -349,31 +365,33 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(e.kind, UiErrorKind::NotFound);
+        assert_eq!(error.kind, UiErrorKind::NotFound);
     }
 
     #[test]
     fn no_vault_errors() {
         let d = tempfile::tempdir().unwrap();
         let a = app(d.path());
-        let e = dispatch(&a, Cmd::ListDir { dir: None }).unwrap_err();
-        assert_eq!(e.kind, UiErrorKind::NoVault);
+        let error = dispatch(&a, Cmd::ListDir { dir: None }).unwrap_err();
+        assert_eq!(error.kind, UiErrorKind::NoVault);
     }
 
     #[test]
     fn set_theme() {
         let d = tempfile::tempdir().unwrap();
         let a = app(d.path());
-        let e = dispatch(&a, Cmd::SetTheme { id: "nope".into() }).unwrap_err();
-        assert_eq!(e.kind, UiErrorKind::NotFound);
-        let r = dispatch(
+        let error = dispatch(&a, Cmd::SetTheme { id: "nope".into() }).unwrap_err();
+        assert_eq!(error.kind, UiErrorKind::NotFound);
+        let reply = dispatch(
             &a,
             Cmd::SetTheme {
                 id: "catppuccin-latte".into(),
             },
         )
         .unwrap();
-        let Reply::Theme { theme } = r else { panic!() };
+        let Reply::Theme { theme } = reply else {
+            panic!()
+        };
         assert_eq!(theme.appearance, "light");
         assert_eq!(
             crate::state::load(&a.state_file).theme.as_deref(),
@@ -439,8 +457,8 @@ mod tests {
         assert_eq!(dispatch(&a, cmd()).unwrap_err().kind, UiErrorKind::NoVault);
         open_vault(&a, &v);
         a.clipboard = || Err("No image in the clipboard (fake)".into());
-        let e = dispatch(&a, cmd()).unwrap_err();
-        assert_eq!(e.kind, UiErrorKind::Clipboard);
+        let error = dispatch(&a, cmd()).unwrap_err();
+        assert_eq!(error.kind, UiErrorKind::Clipboard);
         a.clipboard = || Ok(b"\x89PNG fake".to_vec());
         let Reply::ImageSaved { path } = dispatch(&a, cmd()).unwrap() else {
             panic!()
@@ -451,5 +469,49 @@ mod tests {
             std::fs::read(v.canonicalize().unwrap().join(path.as_str())).unwrap(),
             b"\x89PNG fake"
         );
+    }
+
+    #[test]
+    fn id_from_previous_vault_cannot_overwrite_new_vault() {
+        let d = tempfile::tempdir().unwrap();
+        let v1 = d.path().join("one");
+        let v2 = d.path().join("two");
+        std::fs::create_dir(&v1).unwrap();
+        std::fs::create_dir(&v2).unwrap();
+        std::fs::write(v1.join("a.md"), "a\n").unwrap();
+        std::fs::write(v2.join("b.md"), "b\n").unwrap();
+        let app = app(d.path());
+        open_vault(&app, &v1);
+        let Reply::Opened { id: id_a, .. } = dispatch(
+            &app,
+            Cmd::Open {
+                path: VaultPath::from_rel("a.md").unwrap(),
+            },
+        )
+        .unwrap() else {
+            panic!()
+        };
+        open_vault(&app, &v2);
+        let Reply::Opened { id: id_b, .. } = dispatch(
+            &app,
+            Cmd::Open {
+                path: VaultPath::from_rel("b.md").unwrap(),
+            },
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_ne!(id_a, id_b);
+        let error = dispatch(
+            &app,
+            Cmd::Save {
+                id: id_a,
+                version: 1,
+                text: "evil\n".into(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, UiErrorKind::NotFound);
+        assert_eq!(std::fs::read_to_string(v2.join("b.md")).unwrap(), "b\n");
     }
 }

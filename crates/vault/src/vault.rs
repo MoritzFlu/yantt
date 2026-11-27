@@ -6,7 +6,12 @@ use crate::fs::Fs;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use yantt_core_types::{ContentHash, DocId, DocMeta, VaultPath, detect};
+
+/// Process-wide document id counter: ids are never reused, not even by a new
+/// [`Vault`], so a stale id from an earlier folder cannot address another note.
+static NEXT_DOC_ID: AtomicU32 = AtomicU32::new(1);
 
 const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
@@ -47,7 +52,6 @@ pub struct Vault<F: Fs> {
     root: PathBuf,
     fs: F,
     docs: BTreeMap<DocId, Doc>,
-    next_id: u32,
     check_symlinks: bool,
 }
 
@@ -65,7 +69,6 @@ impl<F: Fs> Vault<F> {
             root,
             fs,
             docs: BTreeMap::new(),
-            next_id: 1,
             check_symlinks: true,
         }
     }
@@ -94,8 +97,8 @@ impl<F: Fs> Vault<F> {
         })
     }
 
-    /// Opens a note; the same path opened twice returns the existing [`DocId`]
-    /// with fresh text. Non-UTF-8 files are rejected with `NotUtf8`.
+    /// Opens a note under a fresh [`DocId`]. Opening the same path twice gives
+    /// two independent documents, each with its own base hash and version. Non-UTF-8 files are rejected with `NotUtf8`.
     pub fn open(&mut self, p: &VaultPath) -> Result<Opened, VaultError> {
         let abs = self.abs(p)?;
         let bytes = self.fs.read(&abs).map_err(|e| {
@@ -110,26 +113,14 @@ impl<F: Fs> Vault<F> {
         let text = String::from_utf8(body.to_vec())
             .map_err(|_| VaultError::NotUtf8(p.as_str().to_owned()))?;
         let hash = ContentHash::of(&bytes);
-        let existing = self
-            .docs
-            .iter()
-            .find(|(_, d)| &d.path == p)
-            .map(|(id, _)| *id);
-        let id = existing.unwrap_or_else(|| {
-            let id = DocId(self.next_id);
-            self.next_id += 1;
-            id
-        });
-        let last_version = existing
-            .and_then(|id| self.docs.get(&id))
-            .map_or(0, |d| d.last_version);
+        let id = DocId(NEXT_DOC_ID.fetch_add(1, Ordering::Relaxed));
         self.docs.insert(
             id,
             Doc {
                 path: p.clone(),
                 meta,
                 state: DiskState::Synced { base: hash },
-                last_version,
+                last_version: 0,
             },
         );
         Ok(Opened {
@@ -199,7 +190,7 @@ impl<F: Fs> Vault<F> {
         Ok(SaveOutcome::Saved { version, hash })
     }
 
-    /// Forgets a document.
+    /// Forgets the document `id` only.
     pub fn close(&mut self, id: DocId) {
         self.docs.remove(&id);
     }
@@ -241,5 +232,44 @@ mod tests {
             Ok(SaveOutcome::Saved { version: 1, .. })
         ));
         assert_eq!(v.fs().read(Path::new("/a.md")).unwrap(), b"new\n");
+    }
+
+    #[test]
+    fn ids_are_unique_across_vaults_and_foreign_id_is_not_found() {
+        let d1 = tempfile::tempdir().unwrap();
+        let d2 = tempfile::tempdir().unwrap();
+        std::fs::write(d1.path().join("a.md"), "a\n").unwrap();
+        std::fs::write(d2.path().join("b.md"), "b\n").unwrap();
+        let mut v1 = Vault::new(d1.path().canonicalize().unwrap(), crate::fs::RealFs);
+        let mut v2 = Vault::new(d2.path().canonicalize().unwrap(), crate::fs::RealFs);
+        let a = v1.open(&VaultPath::from_rel("a.md").unwrap()).unwrap();
+        let b = v2.open(&VaultPath::from_rel("b.md").unwrap()).unwrap();
+        assert_ne!(a.id, b.id);
+        assert!(matches!(
+            v2.save(a.id, 1, "evil\n"),
+            Err(VaultError::NotFound(_))
+        ));
+        assert_eq!(std::fs::read(d2.path().join("b.md")).unwrap(), b"b\n");
+        assert_eq!(std::fs::read(d1.path().join("a.md")).unwrap(), b"a\n");
+    }
+
+    #[test]
+    fn same_path_twice_gives_two_independent_docs() {
+        let fs = MemFs::new();
+        fs.write_atomic(Path::new("/a.md"), b"old\n").unwrap();
+        let mut v = Vault::new(PathBuf::from("/"), fs).without_symlink_check();
+        let p = VaultPath::from_rel("a.md").unwrap();
+        let first = v.open(&p).unwrap();
+        let second = v.open(&p).unwrap();
+        assert_ne!(first.id, second.id);
+        v.close(first.id);
+        assert!(matches!(
+            v.save(first.id, 1, "x\n"),
+            Err(VaultError::NotFound(_))
+        ));
+        assert!(matches!(
+            v.save(second.id, 1, "new\n"),
+            Ok(SaveOutcome::Saved { version: 1, .. })
+        ));
     }
 }
