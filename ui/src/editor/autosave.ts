@@ -1,3 +1,4 @@
+import type { UiError } from "../gen";
 export type SaveResult = { kind: "saved"; version: number; hash: string } | { kind: "conflict"; disk: string };
 
 export interface SaveTransport {
@@ -15,6 +16,10 @@ export interface AutoSaverOptions {
   clearTimer?: typeof clearTimeout;
 }
 
+function isStaleVersion(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as Partial<UiError>).kind === "staleVersion";
+}
+
 /** Debounced, coalescing autosave with at most one save in flight. */
 export class AutoSaver {
   private version = 0;
@@ -23,6 +28,7 @@ export class AutoSaver {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private state: SaveStatus = "clean";
   private disposed = false;
+  private halted = false;
   private readonly idleMs: number;
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
@@ -44,7 +50,7 @@ export class AutoSaver {
 
   edited(): void {
     this.version += 1;
-    if (this.disposed || this.state === "conflict") return;
+    if (this.disposed || this.halted || this.state === "conflict") return;
     if (this.state !== "saving") this.setStatus("dirty");
     this.schedule();
   }
@@ -68,7 +74,7 @@ export class AutoSaver {
   }
 
   private needsSave(): boolean {
-    return this.state !== "conflict" && this.version > this.savedVersion;
+    return this.state !== "conflict" && !this.halted && this.version > this.savedVersion;
   }
 
   private setStatus(s: SaveStatus): void {
@@ -117,8 +123,13 @@ export class AutoSaver {
         if (!this.disposed) this.schedule();
       }
     } catch (e) {
-      // Bump so that a retry sends a strictly greater version.
-      this.version += 1;
+      if (isStaleVersion(e)) {
+        // Retrying cannot succeed; stop like on a conflict.
+        this.halted = true;
+      } else {
+        // Bump so that a retry sends a strictly greater version.
+        this.version += 1;
+      }
       this.setStatus("error");
       this.opts.onError?.(e);
     }

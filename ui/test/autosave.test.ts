@@ -132,4 +132,20 @@ describe("AutoSaver", () => {
     expect(f.calls.length).toBe(2);
     expect(f.calls[1]!.version).toBeGreaterThan(f.calls[0]!.version);
   });
+
+  it("staleVersion error halts autosave and reports once", async () => {
+    const f = fake();
+    const onError = vi.fn();
+    const s = new AutoSaver(1, f.transport, () => "t", { idleMs: 10, onError });
+    s.edited();
+    await vi.advanceTimersByTimeAsync(10);
+    f.calls[0]!.reject({ kind: "staleVersion", message: "stale" });
+    await tick();
+    expect(s.status).toBe("error");
+    s.edited();
+    await vi.advanceTimersByTimeAsync(100);
+    await s.flush();
+    expect(f.calls.length).toBe(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
 });
