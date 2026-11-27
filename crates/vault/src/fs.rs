@@ -85,6 +85,28 @@ fn errno_err(e: rustix::io::Errno) -> io::Error {
     io::Error::from_raw_os_error(e.raw_os_error())
 }
 
+/// Whether `e` means the filesystem or kernel lacks the `renameat2` flag in use:
+/// `EINVAL`, `EOPNOTSUPP` (the same value as `ENOTSUP` on Linux) or `ENOSYS`.
+fn flag_unsupported(e: rustix::io::Errno) -> bool {
+    use rustix::io::Errno;
+    matches!(e, Errno::INVAL | Errno::OPNOTSUPP | Errno::NOSYS)
+}
+
+/// `RENAME_NOREPLACE` fallback: link the new name, then drop the old one. The link
+/// is what makes the move happen; if only the unlink fails, the target already
+/// holds the bytes and the leftover old name (a `TMP_PREFIX` file when it came from
+/// the save path) is harmless, so that is success.
+fn link_then_unlink(
+    link: impl FnOnce() -> io::Result<()>,
+    unlink: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    link()?;
+    if let Err(e) = unlink() {
+        eprintln!("yantt: renamed by link, but cannot remove the old name: {e}");
+    }
+    Ok(())
+}
+
 /// The real filesystem.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealFs;
@@ -137,10 +159,9 @@ impl Fs for RealFs {
 
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
-        use rustix::io::Errno;
         match renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE) {
             Ok(()) => {}
-            Err(Errno::INVAL) => {
+            Err(e) if flag_unsupported(e) => {
                 return Err(io::Error::new(
                     ErrorKind::Unsupported,
                     "RENAME_EXCHANGE not supported by this filesystem",
@@ -154,13 +175,12 @@ impl Fs for RealFs {
     fn rename(&self, from: &Path, to: &Path, no_replace: bool) -> io::Result<()> {
         if no_replace {
             use rustix::fs::{CWD, RenameFlags, renameat_with};
-            use rustix::io::Errno;
             match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
                 Ok(()) => {}
-                Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
-                    std::fs::hard_link(from, to)?;
-                    std::fs::remove_file(from)?;
-                }
+                Err(e) if flag_unsupported(e) => link_then_unlink(
+                    || std::fs::hard_link(from, to),
+                    || std::fs::remove_file(from),
+                )?,
                 Err(e) => return Err(errno_err(e)),
             }
         } else {
@@ -269,6 +289,8 @@ pub enum Fault {
     FailWrite,
     /// Simulated crash before the rename; old content is kept.
     FailBeforeRename,
+    /// Reading a `TMP_PREFIX` file fails (an error after the swap of a save).
+    FailTempRead,
 }
 
 /// Point at which a [`MemFs`] hook is called.
@@ -398,6 +420,12 @@ impl MemFs {
 
 impl Fs for MemFs {
     fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
+        let is_tmp = p
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(TMP_PREFIX));
+        if is_tmp && *self.fault.lock().unwrap() == Some(Fault::FailTempRead) {
+            return Err(io::Error::other("injected fault"));
+        }
         match self.nodes.lock().unwrap().get(p) {
             Some(Node::File(d, _)) => Ok(d.clone()),
             Some(Node::Dir) => Err(io::Error::other("is a directory")),
@@ -677,6 +705,25 @@ mod tests {
         m.write(Path::new("/a"), b"A");
         m.write(Path::new("/b"), b"B");
         exchange_contents(&m, Path::new("/a"), Path::new("/b"));
+    }
+
+    #[test]
+    fn unsupported_errno_set() {
+        use rustix::io::Errno;
+        for e in [Errno::INVAL, Errno::OPNOTSUPP, Errno::NOTSUP, Errno::NOSYS] {
+            assert!(flag_unsupported(e), "{e:?}");
+        }
+        for e in [Errno::NOENT, Errno::EXIST, Errno::ACCESS, Errno::XDEV] {
+            assert!(!flag_unsupported(e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn link_fallback_survives_failed_unlink() {
+        let e = || Err(io::Error::other("x"));
+        assert!(link_then_unlink(|| Ok(()), || Ok(())).is_ok());
+        assert!(link_then_unlink(|| Ok(()), e).is_ok());
+        assert!(link_then_unlink(e, || panic!("must not unlink")).is_err());
     }
 
     #[test]

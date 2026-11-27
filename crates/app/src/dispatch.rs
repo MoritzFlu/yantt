@@ -1,7 +1,7 @@
 //! Command dispatcher: maps [`Cmd`] to [`Reply`]. No Tauri types, so it is unit-testable.
 
-use crate::state::{AppState, Inner, store};
-use std::path::Path;
+use crate::state::{AppState, Inner, lock, store};
+use std::path::{Path, PathBuf};
 use yantt_core_types::{Cmd, DirEntry, Reply, ThemePayload, UiError, UiErrorKind, VaultPath};
 use yantt_vault::assets::{pasted_image_name, store_image};
 use yantt_vault::firstrun::init_vault;
@@ -18,12 +18,14 @@ fn err(kind: UiErrorKind, message: impl Into<String>) -> UiError {
 }
 
 fn map_vault(e: VaultError) -> UiError {
-    let kind = match e {
+    let kind = match e.inner() {
         VaultError::NotFound(_) => UiErrorKind::NotFound,
         VaultError::NotUtf8(_) => UiErrorKind::NotUtf8,
         VaultError::Path(_) => UiErrorKind::InvalidPath,
         VaultError::StaleVersion(..) => UiErrorKind::StaleVersion,
-        VaultError::Io { .. } | VaultError::Conflict(_) => UiErrorKind::Io,
+        VaultError::Io { .. } | VaultError::Conflict(_) | VaultError::WithDisplaced { .. } => {
+            UiErrorKind::Io
+        }
     };
     err(kind, e.to_string())
 }
@@ -57,7 +59,7 @@ fn open_root(path: &Path) -> Vault<RealFs> {
 pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     match cmd {
         Cmd::ReportMetric { name, value_ms } => {
-            lock_metrics(app).push((name, value_ms));
+            lock(&app.metrics).push((name, value_ms));
             return Ok(Reply::Ok);
         }
         Cmd::GetMetrics => {
@@ -70,7 +72,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 ("rss_self_mib".to_owned(), own as f64 / 1024.0),
                 ("rss_total_mib".to_owned(), total as f64 / 1024.0),
             ];
-            entries.extend(lock_metrics(app).iter().cloned());
+            entries.extend(lock(&app.metrics).iter().cloned());
             return Ok(Reply::Metrics { entries });
         }
         _ => {}
@@ -78,19 +80,13 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     // Read the clipboard before taking the lock: it can be slow and must not
     // block other commands.
     let clipboard = if matches!(cmd, Cmd::PasteImage { .. }) {
-        let root_before = app
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let root_before = lock(&app.inner)
             .vault
             .as_ref()
             .map(|v| v.root().to_path_buf())
             .ok_or_else(no_vault)?;
         let png = {
-            let read = *app
-                .clipboard
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let read = *lock(&app.clipboard);
             read()
         }
         .map_err(|m| err(UiErrorKind::Clipboard, m));
@@ -98,16 +94,46 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     } else {
         None
     };
-    let mut guard = app
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let inner = &mut *guard;
-    // Work to start once the lock is released.
-    let mut after: Option<crate::displaced::Job> = None;
-    let reply = match cmd {
+    let mut guard = lock(&app.inner);
+    let mut effects = Effects::default();
+    let reply = execute(app, &mut guard, cmd, clipboard, &mut effects);
+    drop(guard);
+    // The lock is released: starting a watcher or a thread may block on it.
+    if let Some(root) = effects.watch_root {
+        crate::watch::restart(app, &root);
+    }
+    if let Some(job) = effects.displaced {
+        drop(crate::displaced::spawn(
+            job,
+            app.conflicts_dir(),
+            app.emitter(),
+        ));
+    }
+    reply
+}
+
+/// Work a command leaves for after the state lock is released.
+#[derive(Default)]
+struct Effects {
+    /// A vault was opened: watch this root.
+    watch_root: Option<PathBuf>,
+    /// A displaced file to examine.
+    displaced: Option<crate::displaced::Job>,
+}
+
+type Clipboard = Option<(PathBuf, Result<Vec<u8>, UiError>)>;
+
+/// Runs `cmd` with the state lock held.
+fn execute(
+    app: &AppState,
+    inner: &mut Inner,
+    cmd: Cmd,
+    clipboard: Clipboard,
+    fx: &mut Effects,
+) -> Result<Reply, UiError> {
+    match cmd {
         Cmd::GetStartup => {
-            ensure_vault(app, inner);
+            ensure_vault(app, inner, fx);
             let dir = inner.persisted.vault.clone().filter(|p| p.is_dir());
             let id = inner.persisted.theme.as_deref().unwrap_or(DEFAULT_THEME);
             let theme = theme_payload(id)
@@ -132,7 +158,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             let root = vault.root().to_path_buf();
             inner.persisted.vault = Some(root.clone());
             inner.vault = Some(vault);
-            inner.pending_watch = Some(root.clone());
+            fx.watch_root = Some(root.clone());
             persist(app, inner);
             Ok(Reply::VaultOpened {
                 root: root.display().to_string(),
@@ -140,7 +166,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             })
         }
         Cmd::ListDir { dir } => {
-            ensure_vault(app, inner);
+            ensure_vault(app, inner, fx);
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let abs = match &dir {
                 Some(d) => d.resolve(vault.root()).map_err(|e| map_vault(e.into()))?,
@@ -171,7 +197,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::Dir { entries })
         }
         Cmd::Open { path } => {
-            ensure_vault(app, inner);
+            ensure_vault(app, inner, fx);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
             let opened = vault.open(&path).map_err(map_vault)?;
             Ok(Reply::Opened {
@@ -189,36 +215,53 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             force,
             text,
         } => {
-            ensure_vault(app, inner);
+            ensure_vault(app, inner, fx);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
             let label = vault
-                .path(id)
-                .map_or_else(String::new, |p| p.as_str().to_owned());
+                .doc(id)
+                .map_or_else(String::new, |d| d.path.as_str().to_owned());
             let req = SaveRequest {
                 version,
                 base,
                 text: &text,
                 force,
             };
-            match vault.save(id, req).map_err(map_vault)? {
-                SaveOutcome::Saved {
+            // A displaced file may come with any outcome, errors included: bytes of an
+            // external edit that must not be left unexamined.
+            let displaced_job = |path, unchanged| crate::displaced::Job {
+                path,
+                label: label.clone(),
+                unchanged,
+            };
+            match vault.save(id, req) {
+                Ok(SaveOutcome::Saved {
                     version,
                     hash,
                     displaced,
-                } => {
-                    after = displaced.map(|path| crate::displaced::Job {
-                        path,
-                        label,
-                        unchanged: Some(base),
-                    });
+                }) => {
+                    fx.displaced = displaced.map(|p| displaced_job(p, Some(base)));
                     Ok(Reply::Saved { id, version, hash })
                 }
-                SaveOutcome::Conflict { disk, disk_text } => Ok(Reply::Conflict {
-                    id,
+                Ok(SaveOutcome::Conflict {
                     disk,
                     disk_text,
-                }),
-                SaveOutcome::Missing => Ok(Reply::Missing { id }),
+                    displaced,
+                }) => {
+                    // An earlier external text: always kept as a conflict copy.
+                    fx.displaced = displaced.map(|p| displaced_job(p, None));
+                    Ok(Reply::Conflict {
+                        id,
+                        disk,
+                        disk_text,
+                    })
+                }
+                Ok(SaveOutcome::Missing) => Ok(Reply::Missing { id }),
+                Err(e) => {
+                    fx.displaced = e
+                        .displaced()
+                        .map(|p| displaced_job(p.to_path_buf(), Some(base)));
+                    Err(map_vault(e))
+                }
             }
         }
         Cmd::Close { id } => {
@@ -235,7 +278,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::Theme { theme })
         }
         Cmd::PasteImage { note } => {
-            ensure_vault(app, inner);
+            ensure_vault(app, inner, fx);
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let (root_before, png) =
                 clipboard.ok_or_else(|| err(UiErrorKind::Internal, "clipboard not read"))?;
@@ -253,31 +296,18 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             Ok(Reply::ImageSaved { path })
         }
         Cmd::ReportMetric { .. } | Cmd::GetMetrics => unreachable!("handled above"),
-    };
-    let watch_root = inner.pending_watch.take();
-    drop(guard);
-    if let Some(root) = watch_root {
-        crate::watch::restart(app, &root);
     }
-    if let Some(job) = after {
-        drop(crate::displaced::spawn(
-            job,
-            app.conflicts_dir(),
-            app.emitter(),
-        ));
-    }
-    reply
 }
 
 /// Opens the persisted notes folder on first use. Views restored from the
 /// saved layout may dispatch before `GetStartup`.
-fn ensure_vault(app: &AppState, inner: &mut Inner) {
+fn ensure_vault(app: &AppState, inner: &mut Inner, fx: &mut Effects) {
     if inner.vault.is_none()
         && let Some(d) = inner.persisted.vault.clone().filter(|p| p.is_dir())
     {
         let vault = open_root(&d);
         scan_leftovers(app, &vault);
-        inner.pending_watch = Some(vault.root().to_path_buf());
+        fx.watch_root = Some(vault.root().to_path_buf());
         inner.vault = Some(vault);
     }
 }
@@ -293,12 +323,6 @@ fn scan_leftovers(app: &AppState, vault: &Vault<RealFs>) {
 
 fn no_vault() -> UiError {
     err(UiErrorKind::NoVault, "no notes folder is open")
-}
-
-fn lock_metrics(app: &AppState) -> std::sync::MutexGuard<'_, Vec<(String, f64)>> {
-    app.metrics
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

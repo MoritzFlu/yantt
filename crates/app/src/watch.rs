@@ -7,7 +7,7 @@
 //! under the lock, settles the file outside, and applies the result under the lock
 //! only if no generation changed meanwhile (else it retries).
 
-use crate::state::AppState;
+use crate::state::{AppState, lock};
 use notify_debouncer_full::notify::event::{ModifyKind, RenameMode};
 use notify_debouncer_full::notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
@@ -18,7 +18,7 @@ use std::time::Duration;
 use yantt_core_types::{ContentHash, CoreEvent, DocId, VaultPath};
 use yantt_vault::DiskState;
 use yantt_vault::fs::{DISPLACED_PREFIX, RealFs, TMP_PREFIX};
-use yantt_vault::settle::{Clock, RealClock, Settled, settle};
+use yantt_vault::settle::{RealSleeper, Settled, Sleeper, settle};
 
 /// Debounce timeout of the watcher.
 const DEBOUNCE: Duration = Duration::from_millis(100);
@@ -86,14 +86,14 @@ pub fn start(
 ) -> Result<Watcher, notify_debouncer_full::notify::Error> {
     let weak: Weak<AppState> = Arc::downgrade(&app);
     drop(app);
-    let clock: Arc<dyn Clock> = Arc::new(RealClock);
+    let sleeper: Arc<dyn Sleeper> = Arc::new(RealSleeper);
     let mut debouncer = new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| {
         let Some(app) = weak.upgrade() else { return };
         match res {
             Ok(events) => {
                 let batch: Vec<WatchEvent> =
                     events.iter().flat_map(|e| convert(&e.event)).collect();
-                handle(&app, &clock, &batch);
+                handle(&app, &sleeper, &batch);
             }
             Err(errors) => {
                 for e in errors {
@@ -112,7 +112,9 @@ pub fn start(
 
 /// Replaces the watcher of `app` by one for `root`. Failures become a toast; the
 /// app keeps working without live updates. The old watcher is dropped after the
-/// slot lock is released. Must not be called while `app.inner` is held.
+/// slot lock is released. Must not be called while `app.inner` is held, and not
+/// from the debouncer callback thread either: dropping the old watcher joins that
+/// thread, which would then wait for itself.
 pub fn restart(app: &AppState, root: &Path) {
     let Some(me) = app.self_ref.upgrade() else {
         return;
@@ -126,13 +128,7 @@ pub fn restart(app: &AppState, root: &Path) {
             None
         }
     };
-    let old = std::mem::replace(
-        &mut *app
-            .watcher
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-        new,
-    );
+    let old = std::mem::replace(&mut *lock(&app.watcher), new);
     drop(old);
 }
 
@@ -147,20 +143,18 @@ fn rel(root: &Path, abs: &Path) -> Option<VaultPath> {
     VaultPath::from_abs(root, abs).ok().filter(|p| !ignored(p))
 }
 
-fn lock(app: &AppState) -> std::sync::MutexGuard<'_, crate::state::Inner> {
-    app.inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 fn text_of(bytes: &[u8]) -> Option<String> {
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(bytes);
     String::from_utf8(body.to_vec()).ok()
 }
 
 /// Handles one batch of events. Safe to call from any thread without locks held.
-pub fn handle(app: &AppState, clock: &Arc<dyn Clock>, events: &[WatchEvent]) {
-    let Some(root) = lock(app).vault.as_ref().map(|v| v.root().to_path_buf()) else {
+pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent]) {
+    let Some(root) = lock(&app.inner)
+        .vault
+        .as_ref()
+        .map(|v| v.root().to_path_buf())
+    else {
         return;
     };
     let mut check: BTreeSet<VaultPath> = BTreeSet::new();
@@ -199,7 +193,7 @@ pub fn handle(app: &AppState, clock: &Arc<dyn Clock>, events: &[WatchEvent]) {
     if !renames.is_empty() {
         let mut out = Vec::new();
         {
-            let mut g = lock(app);
+            let mut g = lock(&app.inner);
             if let Some(v) = g.vault.as_mut().filter(|v| v.root() == root) {
                 for (f, t) in &renames {
                     for id in v.docs_at(f) {
@@ -221,14 +215,14 @@ pub fn handle(app: &AppState, clock: &Arc<dyn Clock>, events: &[WatchEvent]) {
             check.insert(t);
         }
     }
-    if rescan && let Some(v) = lock(app).vault.as_ref().filter(|v| v.root() == root) {
+    if rescan && let Some(v) = lock(&app.inner).vault.as_ref().filter(|v| v.root() == root) {
         check.extend(v.open_paths());
     }
     if !created.is_empty() {
         // The debouncer reports a note that was created and renamed within one
         // window as a plain create of the new name: no event mentions the old one.
         // Look at open notes whose file vanished.
-        let open = lock(app)
+        let open = lock(&app.inner)
             .vault
             .as_ref()
             .filter(|v| v.root() == root)
@@ -241,7 +235,7 @@ pub fn handle(app: &AppState, clock: &Arc<dyn Clock>, events: &[WatchEvent]) {
         }
     }
     for p in &check {
-        process(app, clock, &root, p, &created);
+        process(app, sleeper, &root, p, &created);
     }
 }
 
@@ -250,21 +244,25 @@ struct DocSnap {
     generation: u64,
     disk: ContentHash,
     missing: bool,
+    /// The event path is the real file behind this symlinked note, not its path.
+    linked: bool,
 }
 
 fn snapshot(app: &AppState, root: &Path, p: &VaultPath) -> Vec<DocSnap> {
-    let g = lock(app);
+    let g = lock(&app.inner);
     let Some(v) = g.vault.as_ref().filter(|v| v.root() == root) else {
         return Vec::new();
     };
-    v.docs_at(p)
+    v.docs_touching(p)
         .into_iter()
         .filter_map(|id| {
+            let d = v.doc(id)?;
             Some(DocSnap {
                 id,
-                generation: v.generation(id)?,
-                disk: v.disk(id)?,
-                missing: matches!(v.state(id), Some(DiskState::Missing { .. })),
+                generation: d.generation,
+                disk: d.disk(),
+                missing: matches!(d.state, DiskState::Missing { .. }),
+                linked: d.path != *p,
             })
         })
         .collect()
@@ -273,7 +271,7 @@ fn snapshot(app: &AppState, root: &Path, p: &VaultPath) -> Vec<DocSnap> {
 /// Looks at the file at `p` and reports what happened to the documents open there.
 fn process(
     app: &AppState,
-    clock: &Arc<dyn Clock>,
+    sleeper: &Arc<dyn Sleeper>,
     root: &Path,
     p: &VaultPath,
     created: &[VaultPath],
@@ -286,14 +284,15 @@ fn process(
             return;
         }
         let base_nonempty = snap.iter().any(|d| d.disk != empty);
-        let mut settled = settle(&RealFs, &abs, clock.as_ref(), base_nonempty);
+        let settle_at = |file: &Path| settle(&RealFs, file, sleeper.as_ref(), base_nonempty);
+        let mut settled = settle_at(&abs);
         if settled == Settled::Gone {
             // Rename-over appears as remove + create: do not act on a lone remove.
-            clock.sleep(GONE_WAIT);
-            settled = settle(&RealFs, &abs, clock.as_ref(), base_nonempty);
+            sleeper.sleep(GONE_WAIT);
+            settled = settle_at(&abs);
         }
         if settled == Settled::Unsettled {
-            schedule_recheck(app, clock, p.clone());
+            schedule_recheck(app, sleeper, p.clone());
             return;
         }
         // A note that is still gone may have been moved: look for a new file with
@@ -304,10 +303,12 @@ fn process(
                 if tried >= MAX_CANDIDATES || moved.len() == snap.len() {
                     break;
                 }
-                if let Settled::Stable { hash, .. } =
-                    settle(&RealFs, &c.to_path(root), clock.as_ref(), base_nonempty)
-                {
-                    for d in snap.iter().filter(|d| !d.missing && d.disk == hash) {
+                if let Settled::Stable { hash, .. } = settle_at(&c.to_path(root)) {
+                    // (a symlinked note keeps its path: only its target went away)
+                    for d in snap
+                        .iter()
+                        .filter(|d| !d.missing && !d.linked && d.disk == hash)
+                    {
                         moved.entry(d.id).or_insert_with(|| c.clone());
                     }
                 }
@@ -315,13 +316,13 @@ fn process(
         }
         let mut out = Vec::new();
         {
-            let mut g = lock(app);
+            let mut g = lock(&app.inner);
             let Some(v) = g.vault.as_mut().filter(|v| v.root() == root) else {
                 return;
             };
             if snap
                 .iter()
-                .any(|d| v.generation(d.id) != Some(d.generation) || v.path(d.id) != Some(p))
+                .any(|d| v.doc(d.id).map(|x| x.generation) != Some(d.generation))
             {
                 continue; // something happened to a document meanwhile: look again
             }
@@ -359,43 +360,57 @@ fn process(
         }
         return;
     }
-    schedule_recheck(app, clock, p.clone());
+    schedule_recheck(app, sleeper, p.clone());
 }
 
 /// Looks at `p` again after [`RECHECK`] (one shot; it re-schedules itself if the
-/// file is still changing).
-fn schedule_recheck(app: &AppState, clock: &Arc<dyn Clock>, p: VaultPath) {
+/// file is still changing). At most one re-check is pending per path: further
+/// requests while one waits are dropped, since it will look at the file anyway.
+fn schedule_recheck(app: &AppState, sleeper: &Arc<dyn Sleeper>, p: VaultPath) {
     let Some(me) = app.self_ref.upgrade() else {
         return;
     };
-    let root = lock(app).vault.as_ref().map(|v| v.root().to_path_buf());
+    let root = lock(&app.inner)
+        .vault
+        .as_ref()
+        .map(|v| v.root().to_path_buf());
     let Some(root) = root else { return };
-    let clock = Arc::clone(clock);
+    if !lock(&app.rechecks).insert(p.clone()) {
+        return;
+    }
+    let sleeper = Arc::clone(sleeper);
     std::thread::spawn(move || {
-        clock.sleep(RECHECK);
-        handle(&me, &clock, &[WatchEvent::Changed(p.to_path(&root))]);
+        sleeper.sleep(RECHECK);
+        // Free the slot before looking, so that the look may schedule the next one.
+        lock(&me.rechecks).remove(&p);
+        handle(&me, &sleeper, &[WatchEvent::Changed(p.to_path(&root))]);
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dispatch::dispatch;
     use std::sync::Mutex;
-    use yantt_core_types::Cmd;
+    use yantt_core_types::{Cmd, Reply};
 
-    /// Clock that never sleeps.
+    fn vp(s: &str) -> VaultPath {
+        VaultPath::from_rel(s).unwrap()
+    }
+
+    /// Sleeper that never sleeps.
     struct NoSleep;
-    impl Clock for NoSleep {
+    impl Sleeper for NoSleep {
         fn sleep(&self, _: Duration) {}
     }
 
-    /// Clock that rewrites `file` on every sleep (a writer that never stops), for
+    /// Sleeper that rewrites `file` on every sleep (a writer that never stops), for
     /// the first `n` sleeps.
     struct Churn {
         file: PathBuf,
         left: Mutex<u32>,
     }
-    impl Clock for Churn {
+    impl Sleeper for Churn {
         fn sleep(&self, _: Duration) {
             let mut left = self.left.lock().unwrap();
             if *left > 0 {
@@ -457,8 +472,8 @@ mod tests {
             std::mem::take(&mut *self.log.lock().unwrap())
         }
         fn run(&self, evs: &[WatchEvent]) {
-            let clock: Arc<dyn Clock> = Arc::new(NoSleep);
-            handle(&self.app, &clock, evs);
+            let sleeper: Arc<dyn Sleeper> = Arc::new(NoSleep);
+            handle(&self.app, &sleeper, evs);
         }
     }
 
@@ -530,9 +545,10 @@ mod tests {
         let f = fx();
         f.open("a.md", "one\n");
         f.events();
-        std::fs::write(f.root.join(".yantt-tmp-x"), "t").unwrap();
+        let tmp = format!("{TMP_PREFIX}x");
+        std::fs::write(f.root.join(&tmp), "t").unwrap();
         f.run(&[
-            WatchEvent::Changed(f.root.join(".yantt-tmp-x")),
+            WatchEvent::Changed(f.root.join(&tmp)),
             WatchEvent::Removed(f.root.join(".yantt-displaced-a.md-0123456789ab")),
             WatchEvent::Changed(f.root.join(".git/index")),
             WatchEvent::Changed(PathBuf::from("/elsewhere/a.md")),
@@ -546,11 +562,146 @@ mod tests {
         f.open("a.md", "one\n");
         f.events();
         let p = f.root.join("a.md");
-        let clock: Arc<dyn Clock> = Arc::new(Churn {
+        let sleeper: Arc<dyn Sleeper> = Arc::new(Churn {
             file: p.clone(),
             left: Mutex::new(1000),
         });
-        handle(&f.app, &clock, &[WatchEvent::Changed(p)]);
+        handle(&f.app, &sleeper, &[WatchEvent::Changed(p)]);
+        assert!(f.events().is_empty());
+    }
+
+    /// Sleeper whose `RECHECK` sleeps block until released and are counted.
+    struct Gate {
+        rechecks: std::sync::atomic::AtomicUsize,
+        open: std::sync::atomic::AtomicBool,
+    }
+    impl Sleeper for Gate {
+        fn sleep(&self, d: Duration) {
+            use std::sync::atomic::Ordering::SeqCst;
+            if d == RECHECK {
+                self.rechecks.fetch_add(1, SeqCst);
+                while !self.open.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_most_one_recheck_is_pending_per_path() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let f = fx();
+        f.open("a.md", "one\n");
+        f.open("b.md", "one\n");
+        let gate = Arc::new(Gate {
+            rechecks: 0.into(),
+            open: false.into(),
+        });
+        let sleeper: Arc<dyn Sleeper> = gate.clone();
+        let (a, b) = (vp("a.md"), vp("b.md"));
+        for _ in 0..100 {
+            schedule_recheck(&f.app, &sleeper, a.clone());
+        }
+        schedule_recheck(&f.app, &sleeper, b.clone());
+        assert_eq!(lock(&f.app.rechecks).len(), 2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while gate.rechecks.load(SeqCst) < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(gate.rechecks.load(SeqCst), 2, "one thread per path");
+        gate.open.store(true, SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !lock(&f.app.rechecks).is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(lock(&f.app.rechecks).is_empty(), "slots are freed");
+    }
+
+    #[test]
+    fn continuously_written_file_keeps_one_recheck_thread() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let f = fx();
+        f.open("a.md", "one\n");
+        let p = f.root.join("a.md");
+        // Writes on every settle step: never settles; the re-check itself blocks.
+        struct Busy(PathBuf, Gate, Mutex<u32>);
+        impl Sleeper for Busy {
+            fn sleep(&self, d: Duration) {
+                if d == RECHECK {
+                    self.1.sleep(d);
+                } else {
+                    let mut n = self.2.lock().unwrap();
+                    *n += 1;
+                    std::fs::write(&self.0, format!("churn {n}\n")).unwrap();
+                }
+            }
+        }
+        let busy = Arc::new(Busy(
+            p.clone(),
+            Gate {
+                rechecks: 0.into(),
+                open: false.into(),
+            },
+            Mutex::new(0),
+        ));
+        let sleeper: Arc<dyn Sleeper> = busy.clone();
+        for _ in 0..20 {
+            handle(&f.app, &sleeper, &[WatchEvent::Changed(p.clone())]);
+        }
+        assert_eq!(lock(&f.app.rechecks).len(), 1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while busy.1.rechecks.load(SeqCst) < 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(busy.1.rechecks.load(SeqCst), 1);
+        // The gate stays closed: opening it would let the re-check chain run forever.
+        assert!(f.events().is_empty(), "unsettled content is never reported");
+    }
+
+    #[test]
+    fn symlinked_note_follows_its_target() {
+        let f = fx();
+        std::fs::create_dir(f.root.join("real")).unwrap();
+        std::fs::write(f.root.join("real/x.md"), "one\n").unwrap();
+        std::os::unix::fs::symlink("real/x.md", f.root.join("link.md")).unwrap();
+        let Reply::Opened { id, hash, .. } = dispatch(
+            &f.app,
+            Cmd::Open {
+                path: vp("link.md"),
+            },
+        )
+        .unwrap() else {
+            panic!()
+        };
+        f.events();
+        let real = f.root.join("real/x.md");
+        // An external edit of the real file reaches the note that links to it.
+        std::fs::write(&real, "two\n").unwrap();
+        f.run(&[WatchEvent::Changed(real.clone())]);
+        let evs = f.events();
+        assert!(
+            matches!(&evs[..], [CoreEvent::DocChanged { id: i, text, .. }]
+                if *i == id && text.as_deref() == Some("two\n")),
+            "{evs:?}"
+        );
+        // Our own save writes the real file: the event it causes is an echo.
+        let base = ContentHash::of(b"two\n");
+        let _ = hash;
+        let r = dispatch(
+            &f.app,
+            Cmd::Save {
+                id,
+                version: 1,
+                base,
+                force: false,
+                text: "mine\n".to_owned(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
+        f.run(&[WatchEvent::Changed(real)]);
         assert!(f.events().is_empty());
     }
 }

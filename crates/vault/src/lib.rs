@@ -10,4 +10,4 @@ pub mod vault;
 
 pub use doc::DiskState;
 pub use error::VaultError;
-pub use vault::{Opened, SaveOutcome, SaveRequest, Vault};
+pub use vault::{DocSnapshot, Opened, SaveOutcome, SaveRequest, Vault};

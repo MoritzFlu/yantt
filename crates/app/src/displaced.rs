@@ -3,6 +3,9 @@
 //! They may hold an external edit that slipped in just before our save. After
 //! the file settles, it is deleted if it equals the expected content, else its
 //! bytes are kept as a conflict copy in `$STATE/yantt/conflicts/`.
+//!
+//! This works on the real filesystem only (the startup scan walks the vault with
+//! `std::fs` as well), so there is no [`yantt_vault::fs::Fs`] parameter.
 
 use crate::clock::{Civil, now_utc};
 use crate::state::EmitFn;
@@ -10,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use yantt_core_types::{ContentHash, CoreEvent};
 use yantt_vault::fs::{DISPLACED_PREFIX, Fs, RealFs};
-use yantt_vault::settle::{Clock, RealClock, Settled, settle};
+use yantt_vault::settle::{RealSleeper, Settled, Sleeper, settle};
 
 /// One displaced file to examine.
 #[derive(Debug, Clone)]
@@ -32,15 +35,15 @@ pub fn conflicts_dir(state_file: &Path) -> PathBuf {
 }
 
 /// Examines the job's file; returns the toast to show, if any.
-pub fn run<F: Fs + ?Sized>(
-    fs: &F,
-    clock: &dyn Clock,
+pub(crate) fn run(
+    sleeper: &dyn Sleeper,
     conflicts: &Path,
     job: &Job,
     now: Civil,
 ) -> Option<CoreEvent> {
+    let fs = RealFs;
     let nonempty = job.unchanged != Some(ContentHash::of(b""));
-    match settle(fs, &job.path, clock, nonempty) {
+    match settle(&fs, &job.path, sleeper, nonempty) {
         Settled::Gone => None,
         Settled::Unsettled => Some(toast(format!(
             "An external edit to {} is still changing; it stays in {}",
@@ -93,10 +96,10 @@ fn toast(message: String) -> CoreEvent {
     CoreEvent::Toast { message }
 }
 
-/// Runs `job` on a new thread with the real clock and emits the toast.
+/// Runs `job` on a new thread with the real sleeper and emits the toast.
 pub fn spawn(job: Job, conflicts: PathBuf, emit: EmitFn) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        if let Some(ev) = run(&RealFs, &RealClock, &conflicts, &job, now_utc()) {
+        if let Some(ev) = run(&RealSleeper, &conflicts, &job, now_utc()) {
             emit(ev);
         }
     })
@@ -143,8 +146,7 @@ fn leftover_job(root: &Path, displaced: &Path) -> Job {
 
 const SKIP_DIRS: [&str; 2] = [".git", "node_modules"];
 
-/// Finds `.yantt-displaced-*` files below `root` (not entering hidden directories,
-/// `node_modules` or symlinks).
+/// Whether `p` was last renamed or changed (ctime) no later than `t`.
 fn renamed_before(p: &Path, t: std::time::SystemTime) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(m) = std::fs::symlink_metadata(p) else {
@@ -158,7 +160,9 @@ fn renamed_before(p: &Path, t: std::time::SystemTime) -> bool {
     ctime <= t
 }
 
-pub fn find_leftovers(root: &Path) -> Vec<PathBuf> {
+/// Finds `.yantt-displaced-*` files below `root` (not entering hidden directories,
+/// `node_modules` or symlinks).
+fn find_leftovers(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -193,7 +197,7 @@ pub fn spawn_startup_scan(root: PathBuf, conflicts: PathBuf, emit: EmitFn) -> Jo
             .filter(|p| renamed_before(p, started))
         {
             let job = leftover_job(&root, &p);
-            if let Some(ev) = run(&RealFs, &RealClock, &conflicts, &job, now_utc()) {
+            if let Some(ev) = run(&RealSleeper, &conflicts, &job, now_utc()) {
                 emit(ev);
             }
         }
@@ -291,7 +295,7 @@ mod tests {
     fn unsettled_keeps_file_and_toasts() {
         use std::sync::atomic::{AtomicU64, Ordering};
         struct Writer<'a>(&'a Path, AtomicU64);
-        impl Clock for Writer<'_> {
+        impl Sleeper for Writer<'_> {
             fn sleep(&self, _: std::time::Duration) {
                 let n = self.1.fetch_add(1, Ordering::SeqCst);
                 std::fs::write(self.0, format!("v{n}")).unwrap();
@@ -306,7 +310,6 @@ mod tests {
             unchanged: None,
         };
         let ev = run(
-            &RealFs,
             &Writer(&p, AtomicU64::new(0)),
             &d.path().join("c"),
             &job,
@@ -328,8 +331,7 @@ mod tests {
             unchanged: None,
         };
         run(
-            &RealFs,
-            &yantt_vault::settle::RealClock,
+            &yantt_vault::settle::RealSleeper,
             &d.path().join("c"),
             &job,
             (2026, 1, 2, 3, 4, 5),

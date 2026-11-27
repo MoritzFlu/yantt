@@ -117,13 +117,16 @@ fn external_change_conflicts() {
     let r = v.save(o.id, req(1, o.hash, "mine\n")).unwrap();
     let disk = ContentHash::of(b"external\n");
     assert!(
-        matches!(&r, SaveOutcome::Conflict { disk: d, disk_text: Some(t) } if *d == disk && t == "external\n")
+        matches!(&r, SaveOutcome::Conflict { disk: d, disk_text: Some(t), .. } if *d == disk && t == "external\n")
     );
-    assert_eq!(v.disk(o.id), Some(ContentHash::of(b"orig\n")));
+    assert_eq!(
+        v.doc(o.id).map(|d| d.disk()),
+        Some(ContentHash::of(b"orig\n"))
+    );
     assert_eq!(std::fs::read(d.path().join("a.md")).unwrap(), b"external\n");
     let r = v.save(o.id, req(2, o.hash, "mine2\n")).unwrap();
     assert!(
-        matches!(&r, SaveOutcome::Conflict { disk: d, disk_text: Some(t) } if *d == disk && t == "external\n")
+        matches!(&r, SaveOutcome::Conflict { disk: d, disk_text: Some(t), .. } if *d == disk && t == "external\n")
     );
     assert_eq!(std::fs::read(d.path().join("a.md")).unwrap(), b"external\n");
 }

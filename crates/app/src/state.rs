@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 use yantt_core_types::CoreEvent;
 use yantt_vault::Vault;
@@ -70,6 +70,12 @@ pub fn store(path: &Path, p: &Persisted) -> io::Result<()> {
     RealFs.write_atomic(path, &data)
 }
 
+/// Locks `m`, ignoring poisoning: a panic on another thread must not take every
+/// later command down with it (the data behind these locks stays consistent).
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Reads the clipboard image as PNG bytes.
 pub type ClipboardFn = fn() -> Result<Vec<u8>, String>;
 
@@ -82,9 +88,6 @@ pub struct Inner {
     pub persisted: Persisted,
     /// The open vault, if any.
     pub vault: Option<Vault<RealFs>>,
-    /// Set when a vault was opened; the dispatcher starts the watcher for this
-    /// root once it has released the lock.
-    pub pending_watch: Option<PathBuf>,
 }
 
 /// Shared application state.
@@ -111,6 +114,9 @@ pub struct AppState {
     /// only while `inner` is not held: the watcher thread locks `inner`, and
     /// dropping a watcher waits for that thread.
     pub watcher: Mutex<Option<crate::watch::Watcher>>,
+    /// Paths with a re-check thread pending (at most one per path, so a file that
+    /// is written all the time does not accumulate threads).
+    pub(crate) rechecks: Mutex<std::collections::BTreeSet<yantt_core_types::VaultPath>>,
     /// Weak self reference for background threads.
     pub self_ref: Weak<AppState>,
 }
@@ -124,32 +130,26 @@ impl AppState {
             inner: Mutex::new(Inner {
                 persisted,
                 vault: None,
-                pending_watch: None,
             }),
             metrics: Mutex::new(Vec::new()),
             started: Instant::now(),
             clipboard: Mutex::new(crate::clipboard::read_clipboard_png),
             emit: Mutex::new(Arc::new(|_| {})),
             watcher: Mutex::new(None),
+            rechecks: Mutex::new(std::collections::BTreeSet::new()),
             self_ref: me.clone(),
         })
     }
 
     /// Installs the event sink.
     pub fn set_emit(&self, f: EmitFn) {
-        *self
-            .emit
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = f;
+        *lock(&self.emit) = f;
     }
 
     /// The current event sink (a handle that stays valid after `set_emit`
     /// replaces it, for use on background threads).
     pub fn emitter(&self) -> EmitFn {
-        let slot = self
-            .emit
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = lock(&self.emit);
         Arc::clone(&slot)
     }
 

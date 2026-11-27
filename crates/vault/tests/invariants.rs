@@ -287,21 +287,27 @@ impl Model {
                     // Echo: observing the disk right after our save changes nothing.
                     let d = self.disk().expect("saved file exists");
                     assert_eq!(
-                        self.vault.disk(self.id),
+                        self.vault.doc(self.id).map(|d| d.disk()),
                         Some(h(&d)),
                         "own write would show as external"
                     );
                     assert_eq!(
-                        self.vault.state(self.id),
-                        Some(&DiskState::Present { disk: h(&d) })
+                        self.vault.doc(self.id).map(|d| d.state),
+                        Some(DiskState::Present { disk: h(&d) })
                     );
                 }
             }
             SaveOutcome::Conflict {
                 disk: dh,
                 disk_text,
+                displaced,
             } => {
                 let b = before.as_ref().expect("conflict needs a file");
+                // The external text that a newer one replaced is kept, not lost.
+                if let Some(d) = &displaced {
+                    assert_eq!(self.fs.read(d).ok().as_ref(), Some(b));
+                    assert!(fired && after);
+                }
                 // An external write identical to our bytes is taken for ours by the undo.
                 let expected: Vec<u8> = if fired && (!after || hooked_text_of(&self.ext) != ours_b)
                 {

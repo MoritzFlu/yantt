@@ -24,6 +24,9 @@ pub enum DiskState {
 #[derive(Debug)]
 pub(crate) struct Doc {
     pub(crate) path: VaultPath,
+    /// Canonical vault-relative path the note really lives at, if that differs
+    /// from `path` (the note or a directory above it is a symlink).
+    pub(crate) target: Option<VaultPath>,
     pub(crate) meta: DocMeta,
     pub(crate) state: DiskState,
     pub(crate) last_version: u64,

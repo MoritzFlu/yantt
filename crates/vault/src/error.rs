@@ -27,4 +27,33 @@ pub enum VaultError {
     /// File does not exist.
     #[error("{0}: not found")]
     NotFound(String),
+    /// A save failed after it had swapped the new bytes in, so the bytes it displaced
+    /// (possibly an external edit) were moved to `displaced`. The caller must look
+    /// at that file like at the `displaced` file of a successful save.
+    #[error("{source}; the replaced file content is kept in {}", displaced.display())]
+    WithDisplaced {
+        /// Sibling file holding the displaced bytes.
+        displaced: std::path::PathBuf,
+        /// The failure.
+        #[source]
+        source: Box<VaultError>,
+    },
+}
+
+impl VaultError {
+    /// The displaced file kept by a failed save, if any.
+    pub fn displaced(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::WithDisplaced { displaced, .. } => Some(displaced),
+            _ => None,
+        }
+    }
+
+    /// The underlying error without the `WithDisplaced` wrapper.
+    pub fn inner(&self) -> &Self {
+        match self {
+            Self::WithDisplaced { source, .. } => source.inner(),
+            e => e,
+        }
+    }
 }

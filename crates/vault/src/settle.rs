@@ -6,17 +6,17 @@ use std::path::Path;
 use std::time::Duration;
 use yantt_core_types::ContentHash;
 
-/// Time source for the settle loop (a seam so tests need not sleep).
-pub trait Clock: Send + Sync {
+/// Source of the delays of the settle loop (a seam so tests need not sleep).
+pub trait Sleeper: Send + Sync {
     /// Blocks for `d`.
     fn sleep(&self, d: Duration);
 }
 
-/// The real clock.
+/// The real sleeper.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct RealClock;
+pub struct RealSleeper;
 
-impl Clock for RealClock {
+impl Sleeper for RealSleeper {
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
     }
@@ -38,8 +38,10 @@ pub enum Settled {
     Unsettled,
 }
 
-const STEP: Duration = Duration::from_millis(50);
-const LIMIT: Duration = Duration::from_secs(2);
+/// Delay between two reads of the settle loop.
+pub const STEP: Duration = Duration::from_millis(50);
+/// Total time after which a file that keeps changing is called unsettled.
+pub const LIMIT: Duration = Duration::from_secs(2);
 
 /// One observation of the file. Errors other than "not found" (a half-renamed
 /// file, a permission blip) count as `Err`, which never agrees as stable.
@@ -63,17 +65,22 @@ fn sample<F: Fs + ?Sized>(fs: &F, p: &Path) -> (Sample, Vec<u8>) {
     }
 }
 
-/// Reads `p` until two reads 50 ms apart agree on hash, length and mtime, giving
-/// up after 2 s ([`Settled::Unsettled`]). A file that is missing on both reads is
+/// Reads `p` until two reads [`STEP`] apart agree on hash, length and mtime, giving
+/// up after [`LIMIT`] ([`Settled::Unsettled`]). A file that is missing on both reads is
 /// [`Settled::Gone`]. If the stable content is empty and `base_nonempty`, one
 /// more agreeing read is required (an in-place writer may have truncated the
 /// file and not yet written).
-pub fn settle<F: Fs + ?Sized>(fs: &F, p: &Path, clock: &dyn Clock, base_nonempty: bool) -> Settled {
+pub fn settle<F: Fs + ?Sized>(
+    fs: &F,
+    p: &Path,
+    sleeper: &dyn Sleeper,
+    base_nonempty: bool,
+) -> Settled {
     let (mut prev, _) = sample(fs, p);
     let mut agree = 1u32;
     let mut waited = Duration::ZERO;
     while waited < LIMIT {
-        clock.sleep(STEP);
+        sleeper.sleep(STEP);
         waited += STEP;
         let (cur, cur_bytes) = sample(fs, p);
         if cur == prev {
@@ -112,12 +119,12 @@ mod tests {
     type Script = Box<dyn FnMut(usize) + Send>;
 
     /// Records sleeps and runs a closure (with the 1-based sleep number) on each.
-    struct FakeClock {
+    struct FakeSleeper {
         slept: Mutex<Vec<Duration>>,
         script: Mutex<Script>,
     }
 
-    impl FakeClock {
+    impl FakeSleeper {
         fn new(script: impl FnMut(usize) + Send + 'static) -> Self {
             Self {
                 slept: Mutex::new(Vec::new()),
@@ -132,7 +139,7 @@ mod tests {
         }
     }
 
-    impl Clock for FakeClock {
+    impl Sleeper for FakeSleeper {
         fn sleep(&self, d: Duration) {
             let n = {
                 let mut s = self.slept.lock().unwrap();
@@ -156,7 +163,7 @@ mod tests {
     #[test]
     fn stable_immediately() {
         let m = mem(b"hello");
-        let c = FakeClock::new(|_| {});
+        let c = FakeSleeper::new(|_| {});
         assert_eq!(
             settle(&*m, &p(), &c, true),
             Settled::Stable {
@@ -171,7 +178,7 @@ mod tests {
     fn changing_twice_then_stable() {
         let m = mem(b"v0");
         let m2 = Arc::clone(&m);
-        let c = FakeClock::new(move |n| {
+        let c = FakeSleeper::new(move |n| {
             if n <= 2 {
                 m2.write(&p(), format!("v{n}").as_bytes());
             }
@@ -185,7 +192,7 @@ mod tests {
     fn always_changing_is_unsettled_within_two_seconds() {
         let m = mem(b"x");
         let m2 = Arc::clone(&m);
-        let c = FakeClock::new(move |n| m2.write(&p(), format!("v{n}").as_bytes()));
+        let c = FakeSleeper::new(move |n| m2.write(&p(), format!("v{n}").as_bytes()));
         assert_eq!(settle(&*m, &p(), &c, false), Settled::Unsettled);
         assert_eq!(c.total(), Duration::from_secs(2));
     }
@@ -193,20 +200,20 @@ mod tests {
     #[test]
     fn gone() {
         let m = MemFs::new();
-        let c = FakeClock::new(|_| {});
+        let c = FakeSleeper::new(|_| {});
         assert_eq!(settle(&m, &p(), &c, true), Settled::Gone);
     }
 
     #[test]
     fn empty_over_nonempty_needs_extra_read() {
         let m = mem(b"");
-        let c = FakeClock::new(|_| {});
+        let c = FakeSleeper::new(|_| {});
         assert!(matches!(
             settle(&*m, &p(), &c, false),
             Settled::Stable { .. }
         ));
         assert_eq!(c.count(), 1);
-        let c = FakeClock::new(|_| {});
+        let c = FakeSleeper::new(|_| {});
         assert!(matches!(
             settle(&*m, &p(), &c, true),
             Settled::Stable { .. }
@@ -214,7 +221,7 @@ mod tests {
         assert_eq!(c.count(), 2);
         // The writer fills the file during the extra wait: not accepted as empty.
         let m2 = Arc::clone(&m);
-        let c = FakeClock::new(move |n| {
+        let c = FakeSleeper::new(move |n| {
             if n == 2 {
                 m2.write(&p(), b"real");
             }
