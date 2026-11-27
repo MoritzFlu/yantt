@@ -2,6 +2,7 @@
 
 pub mod doc;
 pub mod error;
+pub mod firstrun;
 pub mod fs;
 pub mod vault;
 
