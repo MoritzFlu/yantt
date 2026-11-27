@@ -174,7 +174,7 @@ describe("images", () => {
     const doc = '![alt](a/b.png) x\n\n<img src="c.png" width="40" align="right">\n\nend';
     const v = mk(doc, doc.length);
     const r = ranges(v).filter((x) => x.widget);
-    expect(r.map((x) => [x.from, x.to])).toEqual([[0, 15], [19, 61]]);
+    expect(r.map((x) => [x.from, x.to])).toEqual([[0, 15]]); // the standalone HTML img is a block widget (block.ts)
     expect(v.dom.querySelectorAll(".y-img")).toHaveLength(2);
     expect(v.dom.querySelector(".y-img-right")).not.toBeNull();
     expect(v.dom.querySelector(".y-img-missing")?.textContent).toBe("alt");

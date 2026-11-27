@@ -10,7 +10,8 @@
 mod devhook;
 
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+use yantt_app::assets::ScopeOp;
 use yantt_app::{dispatch, state};
 use yantt_core_types::{Cmd, CoreEvent, Reply, UiError, UiErrorKind};
 
@@ -64,6 +65,20 @@ fn main() {
             let handle = app.handle().clone();
             for_setup.set_emit(Arc::new(move |ev| emit_core(&handle, &ev)));
             yantt_app::config_watch::install(&for_setup);
+            let scope_app = app.handle().clone();
+            yantt_app::assets::set_hook(
+                &for_setup,
+                Arc::new(move |op| {
+                    let scope = scope_app.asset_protocol_scope();
+                    let r = match &op {
+                        ScopeOp::Allow(p) => scope.allow_directory(p, true),
+                        ScopeOp::Forbid(p) => scope.forbid_directory(p, true),
+                    };
+                    if let Err(e) = r {
+                        eprintln!("yantt: cannot update the asset scope for {op:?}: {e}");
+                    }
+                }),
+            );
             Ok(())
         });
     // Dev-only automation hook for scripts/gui (never in release builds).

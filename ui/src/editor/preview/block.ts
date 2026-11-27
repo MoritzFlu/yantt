@@ -3,6 +3,7 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { Decoration, type DecorationSet, EditorView, type WidgetType } from "@codemirror/view";
 import type { SyntaxNodeRef } from "@lezer/common";
 import { revealed } from "./reveal";
+import { notePath } from "./note-path";
 
 /** Builds the block widget replacing a node, or null to leave the node as source. */
 export type BlockBuild = (node: SyntaxNodeRef, state: EditorState) => WidgetType | null;
@@ -125,6 +126,8 @@ function update(value: Value, tr: Transaction): Value {
     parsedTo = tr.changes.mapPos(parsedTo, -1);
     tr.changes.iterChangedRanges((_a, _b, from, to) => ranges.push({ from, to }));
   }
+  // Widgets depend on the note path (relative image sources): rebuild everything.
+  if (tr.startState.facet(notePath) !== state.facet(notePath)) ranges.push({ from: 0, to: state.doc.length });
   const len = treeLength(state);
   if (len > parsedTo) ranges.push({ from: parsedTo, to: len });
   parsedTo = len;

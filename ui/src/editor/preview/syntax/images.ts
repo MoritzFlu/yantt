@@ -1,8 +1,10 @@
 import { Decoration, WidgetType } from "@codemirror/view";
-import type { Range } from "@codemirror/state";
+import type { EditorState, Range } from "@codemirror/state";
+import type { SyntaxNodeRef } from "@lezer/common";
 import type { Syntax } from "../../../registry";
 import { appState } from "../../../app-state";
 import { noteDir } from "../note-path";
+import { registerBlock } from "../block";
 
 export interface ImageSpec {
   src: string;
@@ -44,6 +46,7 @@ export function resolveImagePath(src: string, dir: string): string | null {
   } catch {
     return null;
   }
+  if (/[\\\0]/.test(p)) return null;
   const out = dir ? dir.split("/") : [];
   for (const seg of p.split("/")) {
     if (seg === "" || seg === ".") continue;
@@ -60,11 +63,15 @@ export function absoluteImagePath(vaultRoot: string, rel: string): string {
   return vaultRoot.replace(/\/+$/, "") + "/" + rel;
 }
 
+/** True for http(s) sources: never loaded (the CSP allows no remote images), shown as a placeholder. */
+export function isRemoteImage(src: string): boolean {
+  return /^https?:\/\//i.test(src);
+}
+
 /**
  * Maps an absolute path to a URL the webview may load, or null when images
- * cannot be shown. The Tauri asset protocol is not enabled in tauri.conf.json
- * (it cannot be scoped to the vault statically), so the default is null and a
- * placeholder is rendered. Wire `convertFileSrc` in here once it is enabled.
+ * cannot be shown (tests, no backend). In the app this is `convertFileSrc`
+ * (see bridge.ts); the asset protocol scope only ever covers the open vault.
  */
 let urlFor: (absPath: string) => string | null = () => null;
 
@@ -81,16 +88,23 @@ class ImageWidget extends WidgetType {
     readonly spec: ImageSpec,
     readonly dir: string,
     readonly vault: string | null,
+    readonly block = false,
   ) {
     super();
   }
+  /** Height assumed for an unrendered block image: the width attribute (px) or 200. */
+  get estimatedHeight(): number {
+    if (!this.block) return -1;
+    const w = this.spec.width && /^\d+(px)?$/.test(this.spec.width) ? parseInt(this.spec.width, 10) : 0;
+    return w > 0 ? w : 200;
+  }
   eq(o: ImageWidget): boolean {
-    return o.spec.src === this.spec.src && o.spec.alt === this.spec.alt && o.spec.width === this.spec.width && o.spec.align === this.spec.align && o.dir === this.dir && o.vault === this.vault;
+    return o.spec.src === this.spec.src && o.spec.alt === this.spec.alt && o.spec.width === this.spec.width && o.spec.align === this.spec.align && o.dir === this.dir && o.vault === this.vault && o.block === this.block;
   }
   toDOM(): HTMLElement {
     const { src, alt, width, align } = this.spec;
-    const wrap = document.createElement("span");
-    wrap.className = "y-img" + (align ? ` y-img-${align}` : "");
+    const wrap = document.createElement(this.block ? "div" : "span");
+    wrap.className = "y-img" + (this.block ? " y-img-block" : "") + (align ? ` y-img-${align}` : "");
     const rel = resolveImagePath(src, this.dir);
     const url = rel && this.vault ? urlFor(absoluteImagePath(this.vault, rel)) : null;
     if (url) {
@@ -102,8 +116,10 @@ class ImageWidget extends WidgetType {
     } else {
       const box = document.createElement("span");
       box.className = "y-img-missing";
-      box.textContent = alt || src;
-      box.title = src;
+      const remote = isRemoteImage(src);
+      box.textContent = (alt || src) + (remote ? " (remote image)" : "");
+      box.title = remote ? `${src}\nRemote images are not loaded` : src;
+      if (remote) box.classList.add("y-img-remote");
       wrap.append(box);
     }
     return wrap;
@@ -113,8 +129,37 @@ class ImageWidget extends WidgetType {
   }
 }
 
-function widget(spec: ImageSpec, view: { dir: string }): ImageWidget {
-  return new ImageWidget(spec, view.dir, appState.vault);
+function widget(spec: ImageSpec, view: { dir: string }, block = false): ImageWidget {
+  return new ImageWidget(spec, view.dir, appState.vault, block);
+}
+
+/** The markdown `Image` node as an ImageSpec, or null if it has no URL. */
+function markdownImageSpec(n: SyntaxNodeRef, state: EditorState): ImageSpec | null {
+  const url = n.node.getChild("URL");
+  if (!url) return null;
+  const marks = n.node.getChildren("LinkMark");
+  const alt = marks.length >= 2 ? state.sliceDoc(marks[0].to, marks[1].from) : "";
+  return { src: state.sliceDoc(url.from, url.to), alt, width: null, align: null };
+}
+
+/** True if the image is the only content of its paragraph (it then becomes a block widget). */
+function aloneInParagraph(n: SyntaxNodeRef, state: EditorState): boolean {
+  const par = n.node.parent;
+  return !!par && par.name === "Paragraph" && state.sliceDoc(par.from, par.to).trim() === state.sliceDoc(n.from, n.to);
+}
+
+/** Registers the block widgets for images alone on their lines (and the HTML `<img>` block). */
+export function registerBlockImages(): void {
+  registerBlock("Paragraph", (node, state) => {
+    const img = node.node.firstChild;
+    if (!img || img.name !== "Image" || img.nextSibling || !aloneInParagraph(img, state)) return null;
+    const spec = markdownImageSpec(img, state);
+    return spec && widget(spec, { dir: noteDir(state) }, true);
+  });
+  registerBlock("HTMLBlock", (node, state) => {
+    const spec = parseImgTag(state.sliceDoc(node.from, node.to).trim());
+    return spec && widget(spec, { dir: noteDir(state) }, true);
+  });
 }
 
 function place(from: number, to: number, w: ImageWidget, revealed: boolean): Range<Decoration>[] {
@@ -127,12 +172,12 @@ export const imageSyntax: Syntax = {
   id: "image",
   nodes: ["Image"],
   decorate(n, ctx) {
-    const url = n.node.getChild("URL");
-    if (!url) return [];
-    const marks = n.node.getChildren("LinkMark");
-    const alt = marks.length >= 2 ? ctx.state.sliceDoc(marks[0].to, marks[1].from) : "";
-    const spec: ImageSpec = { src: ctx.state.sliceDoc(url.from, url.to), alt, width: null, align: null };
-    return place(n.from, n.to, widget(spec, { dir: noteDir(ctx.state) }), ctx.revealed(n.from, n.to));
+    const spec = markdownImageSpec(n, ctx.state);
+    if (!spec) return [];
+    const revealed = ctx.revealed(n.from, n.to);
+    // Alone on its lines and not revealed: the block widget (block.ts) shows it.
+    if (!revealed && aloneInParagraph(n, ctx.state)) return [];
+    return place(n.from, n.to, widget(spec, { dir: noteDir(ctx.state) }), revealed);
   },
 };
 
@@ -143,7 +188,10 @@ export const htmlImageSyntax: Syntax = {
   decorate(n, ctx) {
     const spec = parseImgTag(ctx.state.sliceDoc(n.from, n.to));
     if (!spec) return [];
-    return place(n.from, n.to, widget(spec, { dir: noteDir(ctx.state) }), ctx.revealed(n.from, n.to));
+    const revealed = ctx.revealed(n.from, n.to);
+    // A standalone HTML block is shown by the block widget unless revealed.
+    if (!revealed && n.name === "HTMLBlock") return [];
+    return place(n.from, n.to, widget(spec, { dir: noteDir(ctx.state) }), revealed);
   },
 };
 

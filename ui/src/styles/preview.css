@@ -45,3 +45,8 @@
 .y-text-blue { color: var(--y-text-blue); }
 .y-text-purple { color: var(--y-text-purple); }
 .y-text-gray { color: var(--y-text-gray); }
+.y-img-block { display: block; margin: 0.4em 0; }
+.y-img-block.y-img-left, .y-img-block.y-img-right { float: none; margin: 0.4em 0; }
+.y-img-block.y-img-right { width: fit-content; margin-left: auto; }
+.y-img-block.y-img-left { width: fit-content; }
+.y-img-remote { font-style: italic; }

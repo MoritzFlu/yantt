@@ -58,6 +58,7 @@ pub(crate) fn finish(
     mut reply: Result<Reply, UiError>,
 ) -> Result<Reply, UiError> {
     if let Some(root) = fx.watch_root {
+        crate::assets::switch_root(app, &root);
         crate::watch::restart(app, &root);
     }
     if let Some(job) = fx.displaced {

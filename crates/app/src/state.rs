@@ -115,6 +115,8 @@ pub struct AppState {
     /// only while `inner` is not held: the watcher thread locks `inner`, and
     /// dropping a watcher waits for that thread.
     pub watcher: Mutex<Option<crate::watch::Watcher>>,
+    /// Asset protocol scope bookkeeping.
+    pub asset_scope: Mutex<crate::assets::AssetScope>,
     /// Paths with a re-check thread pending (at most one per path, so a file that
     /// is written all the time does not accumulate threads).
     pub(crate) rechecks: Mutex<std::collections::BTreeSet<yantt_core_types::VaultPath>>,
@@ -161,6 +163,7 @@ impl AppState {
             clipboard: Mutex::new(crate::clipboard::read_clipboard_png),
             emit: Mutex::new(Arc::new(|_| {})),
             watcher: Mutex::new(None),
+            asset_scope: Mutex::new(crate::assets::AssetScope::default()),
             rechecks: Mutex::new(std::collections::BTreeSet::new()),
             config_dir,
             config: Mutex::new(config),
