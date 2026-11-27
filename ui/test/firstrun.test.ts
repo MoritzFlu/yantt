@@ -7,6 +7,16 @@ vi.mock("../src/views/explorer", () => ({ setExplorerVaultReady: (r: boolean) =>
 const toastFn = vi.fn();
 vi.mock("../src/shell/toast", () => ({ toast: (m: string) => toastFn(m) }));
 
+const order: string[] = [];
+vi.mock("../src/views/editor", () => ({
+  flushAll: vi.fn(async () => {
+    order.push("flush");
+  }),
+  closeAllEditors: vi.fn(() => {
+    order.push("close");
+  }),
+}));
+
 import { chooseVault, showWelcome, type VaultDeps } from "../src/firstrun";
 import { appState } from "../src/app-state";
 
@@ -37,6 +47,22 @@ describe("chooseVault", () => {
     expect(ready).toHaveBeenCalledWith(true);
     expect(toastFn).toHaveBeenCalledWith("Notes folder opened");
   });
+  it("flushes and closes editors before opening the vault", async () => {
+    order.length = 0;
+    const d = deps({
+      openVault: vi.fn(async () => {
+        order.push("open");
+        return { root: "/n", created: [] };
+      }),
+    });
+    await chooseVault(d);
+    expect(order).toEqual(["flush", "close", "open"]);
+  });
+  it("does not flush on cancel", async () => {
+    order.length = 0;
+    await chooseVault(deps({ pickFolder: async () => null }));
+    expect(order).toEqual([]);
+  });
   it("toasts on error", async () => {
     const d = deps({ openVault: vi.fn(async () => { throw new Error("boom"); }) });
     expect(await chooseVault(d)).toBe(false);
@@ -46,17 +72,17 @@ describe("chooseVault", () => {
 
 describe("showWelcome", () => {
   const click = async (): Promise<void> => {
-    document.querySelector<HTMLButtonElement>(".y-welcome-btn")!.click();
+    document.querySelector<HTMLButtonElement>(".y-modal-btn-primary")!.click();
     await new Promise((r) => setTimeout(r, 0));
   };
   it("removes overlay after success", async () => {
     showWelcome(document.body, deps());
     await click();
-    expect(document.querySelector(".y-welcome")).toBeNull();
+    expect(document.querySelector(".y-modal-backdrop")).toBeNull();
   });
   it("stays on cancel", async () => {
     showWelcome(document.body, deps({ pickFolder: async () => null }));
     await click();
-    expect(document.querySelector(".y-welcome")).not.toBeNull();
+    expect(document.querySelector(".y-modal-backdrop")).not.toBeNull();
   });
 });

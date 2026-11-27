@@ -40,7 +40,7 @@ export interface XtermTheme {
 
 let currentXterm: XtermTheme | null = null;
 
-export function setXtermTheme(t: XtermTheme): void {
+export function setXtermTheme(t: XtermTheme | null): void {
   currentXterm = t;
 }
 
@@ -50,4 +50,21 @@ export function xtermTheme(): XtermTheme | null {
 
 export function prefersDark(): boolean {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
+}
+
+const XTERM_KEYS = [
+  "foreground", "background", "cursor", "selectionBackground",
+  "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+  "brightBlack", "brightRed", "brightGreen", "brightYellow",
+  "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
+] as const;
+
+/** Validates the xterm palette of a theme payload; null (with a warning) if incomplete. */
+export function toXtermTheme(payload: Record<string, string>): XtermTheme | null {
+  const bad = XTERM_KEYS.filter((k) => typeof (payload as Record<string, unknown>)[k] !== "string");
+  if (bad.length > 0) {
+    console.warn(`ignoring xterm theme, bad keys: ${bad.join(", ")}`);
+    return null;
+  }
+  return payload as unknown as XtermTheme;
 }

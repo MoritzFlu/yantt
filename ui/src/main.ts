@@ -8,20 +8,23 @@ import { installKeybindings } from "./shell/keys";
 import { commands, statusItems } from "./registry";
 import { connectTauri } from "./bridge";
 import { dispatch, onCoreEvent } from "./ipc";
-import { applyTheme, prefersDark, setXtermTheme, type XtermTheme } from "./theme";
+import { applyTheme, prefersDark, setXtermTheme, toXtermTheme } from "./theme";
+import { toast } from "./shell/toast";
 import { appState } from "./app-state";
 import { registerVaultCommands, showWelcome, tauriVaultDeps } from "./firstrun";
-import { setExplorerVaultReady } from "./views/explorer";
-import { activeNotePath } from "./views/editor";
+import { registerExplorerView, setExplorerVaultReady } from "./views/explorer";
+import { activeNotePath, installCloseFlush, registerEditorView } from "./views/editor";
 import { registerPasteImageCommand } from "./commands/paste-image";
 import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
-import type { Reply, ThemePayload } from "./gen";
+import type { CoreEvent, Reply, ThemePayload } from "./gen";
 
 window.addEventListener("DOMContentLoaded", async () => {
   const root = document.getElementById("app");
   if (!root) return;
   const shell = buildShell(root);
   registerViews();
+  registerExplorerView();
+  registerEditorView();
   buildActivityBar(shell.activity);
   const dock = createDock(shell.dock, (side, visible) => {
     if (side === "left") setActiveItem(shell.activity, "explorer", visible);
@@ -55,7 +58,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
 function useTheme(t: ThemePayload): void {
   applyTheme(t.cssVars);
-  setXtermTheme(t.xterm as unknown as XtermTheme);
+  setXtermTheme(toXtermTheme(t.xterm));
 }
 
 async function setTheme(id: string): Promise<void> {
@@ -65,6 +68,7 @@ async function setTheme(id: string): Promise<void> {
 
 async function startBackend(): Promise<void> {
   if (!(await connectTauri())) return;
+  await installCloseFlush().catch((e) => console.warn("close flush unavailable", e));
   const r = await dispatch({ type: "getStartup" });
   if (r.type !== "startup") return;
   appState.vault = r.data.vault;
@@ -75,9 +79,15 @@ async function startBackend(): Promise<void> {
   registerPasteImageCommand(activeNotePath);
   if (typeof r.data.vault === "string") setExplorerVaultReady(true);
   else showWelcome(document.body, tauriVaultDeps);
-  onCoreEvent((ev) => {
-    const e = ev as { type?: string; data?: { theme?: ThemePayload } };
-    if (e.type === "themeChanged" && e.data?.theme) useTheme(e.data.theme);
+  onCoreEvent((e: CoreEvent) => {
+    switch (e.type) {
+      case "themeChanged":
+        useTheme(e.data.theme);
+        break;
+      case "toast":
+        toast(e.data.message);
+        break;
+    }
   });
   if (!prefersDark() && r.data.theme.id === "catppuccin-mocha") await setTheme("catppuccin-latte");
 }

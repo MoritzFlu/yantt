@@ -1,4 +1,4 @@
-import type { Cmd, Reply } from "./gen";
+import type { Cmd, CoreEvent, Reply } from "./gen";
 
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -14,7 +14,7 @@ export function dispatch(cmd: Cmd): Promise<Reply> {
   return invokeImpl("dispatch", { cmd }) as Promise<Reply>;
 }
 
-export type EventHandler = (payload: unknown) => void;
+export type EventHandler = (payload: CoreEvent) => void;
 
 const handlers = new Set<EventHandler>();
 
@@ -25,6 +25,6 @@ export function onCoreEvent(h: EventHandler): () => void {
   };
 }
 
-export function emitCoreEvent(payload: unknown): void {
+export function emitCoreEvent(payload: CoreEvent): void {
   for (const h of [...handlers]) h(payload);
 }

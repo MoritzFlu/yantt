@@ -1,10 +1,11 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import "./styles/firstrun.css";
 import { dispatch } from "./ipc";
 import { appState } from "./app-state";
 import { commands, runCommand } from "./registry";
+import { showModal } from "./shell/overlay";
 import { toast } from "./shell/toast";
 import { setExplorerVaultReady } from "./views/explorer";
+import { closeAllEditors, flushAll } from "./views/editor";
 
 export interface VaultDeps {
   pickFolder(): Promise<string | null>;
@@ -27,6 +28,8 @@ export async function chooseVault(deps: VaultDeps): Promise<boolean> {
   try {
     const path = await deps.pickFolder();
     if (path === null) return false;
+    await flushAll();
+    closeAllEditors();
     const { root, created } = await deps.openVault(path);
     appState.vault = root;
     setExplorerVaultReady(true);
@@ -48,28 +51,27 @@ export async function chooseVault(deps: VaultDeps): Promise<boolean> {
 }
 
 export function showWelcome(root: HTMLElement, deps: VaultDeps): () => void {
-  const overlay = document.createElement("div");
-  overlay.className = "y-welcome";
-  const card = document.createElement("div");
-  card.className = "y-welcome-card";
-  const h = document.createElement("h2");
-  h.textContent = "Welcome to YANTT";
   const p = document.createElement("p");
   p.textContent =
     "Pick a folder for your notes. Existing files are never changed; missing templates are added.";
-  const btn = document.createElement("button");
-  btn.className = "y-welcome-btn";
-  btn.textContent = "Choose folder…";
-  const remove = (): void => overlay.remove();
-  btn.addEventListener("click", async () => {
-    btn.disabled = true;
-    if (await chooseVault(deps)) remove();
-    else btn.disabled = false;
-  });
-  card.append(h, p, btn);
-  overlay.append(card);
-  root.append(overlay);
-  return remove;
+  return showModal(
+    {
+      title: "Welcome to YANTT",
+      body: p,
+      actions: [
+        {
+          label: "Choose folder…",
+          primary: true,
+          run: async (close, button) => {
+            button.disabled = true;
+            if (await chooseVault(deps)) close();
+            else button.disabled = false;
+          },
+        },
+      ],
+    },
+    root,
+  );
 }
 
 export function registerVaultCommands(deps: VaultDeps = tauriVaultDeps): void {

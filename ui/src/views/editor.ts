@@ -4,7 +4,8 @@ import { dispatch } from "../ipc";
 import { statusItems, views, type View } from "../registry";
 import { AutoSaver, type SaveStatus, type SaveTransport } from "../editor/autosave";
 import { createEditor } from "../editor/editor-view";
-import { openInCenter } from "../shell/dock";
+import { closePanelsWithPrefix, openInCenter } from "../shell/api";
+import { mutedMessage } from "../shell/dom";
 import { refreshStatusBar } from "../shell/statusbar";
 import { toast } from "../shell/toast";
 import { openRequests } from "./explorer";
@@ -44,10 +45,44 @@ function errorKind(e: unknown): string | undefined {
 }
 
 function message(text: string): HTMLElement {
-  const d = document.createElement("div");
-  d.className = "y-muted y-centered";
-  d.textContent = text;
+  const d = mutedMessage(text);
+  d.classList.add("y-centered");
   return d;
+}
+
+const FLUSH_TIMEOUT_MS = 3000;
+
+/** Flushes every open editor; resolves after at most 3 s even if a save hangs. */
+export async function flushAll(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<void> {
+  const all = Promise.allSettled([...savers].map((s) => s.flush()));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((r) => {
+    timer = setTimeout(r, timeoutMs);
+  });
+  try {
+    await Promise.race([all, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Closes (disposes) all editor panels; each panel flushes before closing its document. */
+export function closeAllEditors(): void {
+  closePanelsWithPrefix("editor:");
+}
+
+/** Intercepts window close so that pending edits are saved first (Tauri only). */
+export async function installCloseFlush(): Promise<void> {
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const win = getCurrentWindow();
+  await win.onCloseRequested(async (event) => {
+    event.preventDefault();
+    try {
+      await flushAll();
+    } finally {
+      await win.destroy();
+    }
+  });
 }
 
 class EditorPanel implements View {

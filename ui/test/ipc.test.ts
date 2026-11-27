@@ -15,10 +15,11 @@ describe("ipc", () => {
 
   it("delivers events and supports unsubscribe", () => {
     const got: unknown[] = [];
+    const ev = (message: string) => ({ type: "toast", data: { message } }) as const;
     const off = onCoreEvent((p) => got.push(p));
-    emitCoreEvent(1);
+    emitCoreEvent(ev("a"));
     off();
-    emitCoreEvent(2);
-    expect(got).toEqual([1]);
+    emitCoreEvent(ev("b"));
+    expect(got).toEqual([ev("a")]);
   });
 });

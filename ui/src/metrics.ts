@@ -1,7 +1,11 @@
 import { dispatch } from "./ipc";
 import { commands } from "./registry";
 import { createEditor } from "./editor/editor-view";
+import { showModal } from "./shell/overlay";
 import { toast } from "./shell/toast";
+import type { Reply } from "./gen";
+
+type MetricEntries = Extract<Reply, { type: "metrics" }>["data"]["entries"];
 
 export function percentiles(xs: number[]): { p50: number; p95: number; max: number } {
   if (xs.length === 0) return { p50: 0, p95: 0, max: 0 };
@@ -66,45 +70,36 @@ export async function keystrokeBenchmark(
   }
 }
 
-function markdownTable(entries: [string, number][]): string {
+function markdownTable(entries: MetricEntries): string {
   const rows = entries.map(([k, v]) => `| ${k} | ${v.toFixed(1)} |`);
   return ["| metric | value |", "|---|---|", ...rows].join("\n");
 }
 
-function showModal(entries: [string, number][]): void {
-  const panel = document.createElement("div");
-  panel.style.cssText =
-    "position:fixed;top:15%;left:50%;transform:translateX(-50%);z-index:1000;min-width:320px;" +
-    "background:var(--y-ui-bg-inset);color:var(--y-ui-fg);border:1px solid var(--y-ui-border);" +
-    "border-radius:6px;padding:12px 16px";
-  const h = document.createElement("div");
-  h.textContent = "Metrics";
-  h.style.fontWeight = "bold";
+function showMetrics(entries: MetricEntries): void {
   const table = document.createElement("table");
+  table.className = "y-metrics-table";
   for (const [k, v] of entries) {
     const tr = table.insertRow();
     tr.insertCell().textContent = k;
     const c = tr.insertCell();
+    c.className = "y-metrics-value";
     c.textContent = v.toFixed(1);
-    c.style.textAlign = "right";
-    c.style.paddingLeft = "16px";
   }
-  const copy = document.createElement("button");
-  copy.textContent = "Copy";
-  copy.onclick = () => {
-    navigator.clipboard.writeText(markdownTable(entries)).then(
-      () => toast("Copied"),
-      () => toast("Copy failed"),
-    );
-  };
-  const close = document.createElement("button");
-  close.textContent = "Close";
-  close.onclick = () => panel.remove();
-  const bar = document.createElement("div");
-  bar.style.cssText = "margin-top:8px;display:flex;gap:8px;justify-content:flex-end";
-  bar.append(copy, close);
-  panel.append(h, table, bar);
-  document.body.appendChild(panel);
+  showModal({
+    title: "Metrics",
+    body: table,
+    actions: [
+      {
+        label: "Copy",
+        run: () =>
+          navigator.clipboard.writeText(markdownTable(entries)).then(
+            () => toast("Copied"),
+            () => toast("Copy failed"),
+          ),
+      },
+      { label: "Close", primary: true, run: (close) => close() },
+    ],
+  });
 }
 
 export function registerMetricsCommands(): void {
@@ -118,7 +113,7 @@ export function registerMetricsCommands(): void {
       await report("keystroke_p95_ms", p.p95);
       await report("keystroke_max_ms", p.max);
       const r = await dispatch({ type: "getMetrics" });
-      if (r.type === "metrics") showModal(r.data.entries as [string, number][]);
+      if (r.type === "metrics") showMetrics(r.data.entries);
     },
   });
 }

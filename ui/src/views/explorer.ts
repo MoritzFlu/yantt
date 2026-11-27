@@ -2,6 +2,7 @@ import "../styles/explorer.css";
 import type { DirEntry } from "../gen";
 import { dispatch } from "../ipc";
 import { commands, runCommand, views, type View } from "../registry";
+import { mutedMessage } from "../shell/dom";
 import { toast } from "../shell/toast";
 
 export interface ExplorerDeps {
@@ -27,10 +28,9 @@ const CHEVRON =
   '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
 
 function msg(text: string, level: number): HTMLElement {
-  const d = document.createElement("div");
-  d.className = "y-tree-msg";
+  const d = mutedMessage(text);
+  d.classList.add("y-tree-msg");
   d.style.paddingLeft = `${level * 12 + 22}px`;
-  d.textContent = text;
   return d;
 }
 
