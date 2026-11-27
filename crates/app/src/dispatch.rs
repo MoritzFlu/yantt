@@ -78,16 +78,16 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     // Read the clipboard before taking the lock: it can be slow and must not
     // block other commands.
     let clipboard = if matches!(cmd, Cmd::PasteImage { .. }) {
-        let has_vault = app
+        let root_before = app
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .vault
-            .is_some();
-        if !has_vault {
-            return Err(no_vault());
-        }
-        Some((app.clipboard)().map_err(|m| err(UiErrorKind::Clipboard, m)))
+            .as_ref()
+            .map(|v| v.root().to_path_buf())
+            .ok_or_else(no_vault)?;
+        let png = (app.clipboard)().map_err(|m| err(UiErrorKind::Clipboard, m));
+        Some((root_before, png))
     } else {
         None
     };
@@ -195,8 +195,17 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         }
         Cmd::PasteImage { note } => {
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
-            let png =
-                clipboard.ok_or_else(|| err(UiErrorKind::Internal, "clipboard not read"))??;
+            let (root_before, png) =
+                clipboard.ok_or_else(|| err(UiErrorKind::Internal, "clipboard not read"))?;
+            // The lock was released while reading the clipboard; refuse to
+            // write into a different vault than the one the paste started in.
+            if vault.root() != root_before {
+                return Err(err(
+                    UiErrorKind::Internal,
+                    "Notes folder changed while pasting; nothing was saved",
+                ));
+            }
+            let png = png?;
             let name = pasted_image_name(&note, crate::clock::now_utc());
             let path = store_image(vault.fs(), vault.root(), &name, &png).map_err(map_vault)?;
             Ok(Reply::ImageSaved { path })
