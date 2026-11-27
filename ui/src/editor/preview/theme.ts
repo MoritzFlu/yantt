@@ -13,7 +13,6 @@ export const previewHighlight = HighlightStyle.define([
   { tag: tags.monospace, color: "var(--y-syn-code)", backgroundColor: "var(--y-syn-code-bg)" },
   { tag: markTag, backgroundColor: "var(--y-syn-mark-bg)" },
   { tag: tags.quote, color: "var(--y-syn-quote)" },
-  { tag: tags.list, color: "var(--y-syn-list-marker)" },
   { tag: [tags.processingInstruction, tags.contentSeparator, tags.meta], color: "var(--y-syn-meta)" },
   { tag: [tags.keyword, tags.operatorKeyword, tags.modifier, tags.controlKeyword], color: "var(--y-syn-keyword)" },
   { tag: [tags.string, tags.special(tags.string), tags.regexp], color: "var(--y-syn-string)" },
