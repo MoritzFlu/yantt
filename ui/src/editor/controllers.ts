@@ -7,6 +7,8 @@ import type { EditorController } from "./controller";
 export interface Tracked {
   readonly path: string;
   readonly saver: AutoSaver;
+  /** Writes the swap journal now if the document is dirty. */
+  journalNow?(): Promise<void>;
 }
 
 const tracked = new Set<Tracked>();

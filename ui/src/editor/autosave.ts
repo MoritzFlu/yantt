@@ -7,6 +7,10 @@ export type SaveResult =
 export interface SaveTransport {
   /** `base` is the hash of the disk content the text derives from. */
   save(id: number, version: number, base: string, force: boolean, text: string): Promise<SaveResult>;
+  /** Writes the swap journal of an unsaved document. */
+  journal?(id: number, base: string, text: string): Promise<void>;
+  /** Deletes the swap journal of a note. */
+  discardRecovery?(path: string): Promise<void>;
 }
 
 /** What the disk held when a save was refused. */

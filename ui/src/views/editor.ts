@@ -28,6 +28,12 @@ export const defaultTransport: SaveTransport = {
     if (r.type === "missing") return { kind: "missing" };
     throw new Error(`unexpected reply: ${r.type}`);
   },
+  async journal(id, base, text) {
+    await dispatch({ type: "journal", data: { id, base, text } });
+  },
+  async discardRecovery(path) {
+    await dispatch({ type: "discardRecovery", data: { path } });
+  },
 };
 
 export { trackSaver } from "../editor/controllers";
@@ -77,6 +83,8 @@ export async function flushAll(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<vo
   } finally {
     clearTimeout(timer);
   }
+  // Whatever could not be saved goes to the swap journal right away.
+  await Promise.allSettled(allTracked().filter((t) => t.saver.status !== "clean").map((t) => t.journalNow?.()));
 }
 
 /** Closes (disposes) all editor panels; each panel flushes before closing its document. */
@@ -219,7 +227,7 @@ class EditorPanel implements View {
       root.appendChild(message("Could not open file."));
       return;
     }
-    const { id, text, meta, hash } = reply.data;
+    const { id, text, meta, hash, recovery, seenText } = reply.data;
     this.docId = id;
     if (this.disposed) {
       void dispatch({ type: "close", data: { id } }).catch(() => {});
@@ -233,6 +241,8 @@ class EditorPanel implements View {
       text,
       meta,
       transport: this.transport,
+      recovery,
+      seenText,
       panelId: this.panelId,
       onStatus: () => refreshStatusBar(),
       onError: (e) => toast(`Save failed: ${errorText(e)}`),
