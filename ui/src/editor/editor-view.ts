@@ -6,8 +6,10 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting } from "@codemirror/language";
 import { MarkExtension } from "./preview/syntax";
+import { MathExtension } from "./preview/math-syntax";
 import { livePreview } from "./preview";
 import { previewHighlight } from "./preview/theme";
+import { notePath } from "./preview/note-path";
 import { externalChange, externalMarks } from "./marks";
 
 export function separatorFor(eol: Eol): string {
@@ -44,7 +46,7 @@ const theme = EditorView.theme({
   ".cm-activeLine": { backgroundColor: "var(--y-editor-line-hl)" },
 });
 
-export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, onChange: () => void): EditorView {
+export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, onChange: () => void, path = ""): EditorView {
   const state = EditorState.create({
     doc: text,
     extensions: [
@@ -59,8 +61,9 @@ export function createEditor(parent: HTMLElement, text: string, meta: DocMeta, o
         // External (disk) changes are not user edits: they must not schedule a save.
         if (u.docChanged && !u.transactions.some((t) => t.annotation(externalChange))) onChange();
       }),
-      markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [MarkExtension] }),
+      markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [MarkExtension, MathExtension] }),
       syntaxHighlighting(previewHighlight),
+      notePath.of(path),
       livePreview(),
       externalMarks(),
       theme,

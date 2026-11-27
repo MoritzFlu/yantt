@@ -1,0 +1,7 @@
+.y-math-src { font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 0.92em; color: var(--y-syn-code); }
+.y-math-inline { display: inline-block; vertical-align: baseline; }
+.y-math-display { display: block; text-align: center; padding: 0.4em 0; overflow-x: auto; overflow-y: hidden; }
+.y-math .katex { color: inherit; font-size: 1.1em; }
+.y-math .katex-display { margin: 0; }
+.y-math .katex-error { color: var(--y-diag-error); }
+.y-math-error { color: var(--y-diag-error); font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 0.92em; white-space: pre-wrap; text-align: left; }

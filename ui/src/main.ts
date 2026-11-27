@@ -1,6 +1,8 @@
 import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/preview.css";
+import "katex/dist/katex.css";
+import "./styles/math.css";
 import { buildShell } from "./shell/layout";
 import { buildActivityBar, setActiveItem } from "./shell/activitybar";
 import { createDock, registerShellCommands, registerViews } from "./shell/dock";
@@ -17,6 +19,7 @@ import { registerVaultCommands, showWelcome, tauriVaultDeps } from "./firstrun";
 import { registerExplorerView, setExplorerVaultReady } from "./views/explorer";
 import { activeNotePath, installCloseFlush, registerEditorView } from "./views/editor";
 import { registerPasteImageCommand } from "./commands/paste-image";
+import { registerFormatCommands } from "./commands/format";
 import { loadConfig, applyConfig, registerPreferenceCommands } from "./config";
 import { handleCommandFinished, registerCommandOutputView } from "./commands/user-commands";
 import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
@@ -76,6 +79,7 @@ async function startBackend(): Promise<void> {
   reportStartupMetrics();
   registerVaultCommands();
   registerPasteImageCommand(activeNotePath);
+  registerFormatCommands();
   registerPreferenceCommands();
   await loadConfig({ setTheme }).catch((e) => console.warn("cannot load config", e));
   if (typeof r.data.vault === "string") setExplorerVaultReady(true);
