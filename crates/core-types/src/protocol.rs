@@ -317,6 +317,11 @@ pub enum CoreEvent {
         id: DocId,
         path: VaultPath,
     },
+    /// The listing of a directory may have changed on disk (`None`: the vault
+    /// root). Debounced: at most once per directory and watcher batch.
+    DirChanged {
+        dir: Option<VaultPath>,
+    },
     /// The user configuration was reloaded.
     ConfigChanged {
         config: ConfigPayload,
@@ -430,6 +435,11 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
             json!({"type":"docMissing","data":{"id":1}})
+        );
+        let e = CoreEvent::DirChanged { dir: None };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            json!({"type":"dirChanged","data":{"dir":null}})
         );
         let e = CoreEvent::DocMoved {
             id: DocId(1),

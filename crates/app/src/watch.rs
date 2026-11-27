@@ -148,6 +148,35 @@ fn text_of(bytes: &[u8]) -> Option<String> {
     String::from_utf8(body.to_vec()).ok()
 }
 
+/// Emits `DirChanged` once per directory whose listing may have changed in this
+/// batch: the parent of every created, removed, renamed or modified path that
+/// is not internal (`None` is the vault root). A rescan reports the root.
+fn emit_dir_changes(app: &AppState, root: &Path, events: &[WatchEvent], rescan: bool) {
+    let mut dirs: BTreeSet<Option<VaultPath>> = BTreeSet::new();
+    let mut add = |p: &Path| {
+        if let Some(v) = rel(root, p) {
+            dirs.insert(v.parent());
+        }
+    };
+    for ev in events {
+        match ev {
+            WatchEvent::Changed(p) | WatchEvent::Removed(p) => add(p),
+            WatchEvent::Renamed { from, to } => {
+                add(from);
+                add(to);
+            }
+            WatchEvent::Rescan => {}
+        }
+    }
+    if rescan {
+        dirs.insert(None);
+    }
+    let emit = app.emitter();
+    for dir in dirs {
+        emit(CoreEvent::DirChanged { dir });
+    }
+}
+
 /// Handles one batch of events. Safe to call from any thread without locks held.
 pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent]) {
     let Some(root) = lock(&app.inner)
@@ -188,6 +217,7 @@ pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent])
             WatchEvent::Rescan => rescan = true,
         }
     }
+    emit_dir_changes(app, &root, events, rescan);
 
     // Renames: follow the note, then look at the new path (content may differ).
     if !renames.is_empty() {
@@ -487,8 +517,16 @@ mod tests {
             };
             id
         }
-        fn events(&self) -> Vec<CoreEvent> {
+        /// Everything emitted so far.
+        fn all(&self) -> Vec<CoreEvent> {
             std::mem::take(&mut *self.log.lock().unwrap())
+        }
+        /// Emitted document events (directory events are checked separately).
+        fn events(&self) -> Vec<CoreEvent> {
+            self.all()
+                .into_iter()
+                .filter(|e| !matches!(e, CoreEvent::DirChanged { .. }))
+                .collect()
         }
         fn run(&self, evs: &[WatchEvent]) {
             let sleeper: Arc<dyn Sleeper> = Arc::new(NoSleep);
@@ -592,6 +630,43 @@ mod tests {
         std::fs::write(f.root.join("b.md"), "one\n").unwrap();
         f.run(&[WatchEvent::Changed(f.root.join("b.md"))]);
         assert!(matches!(&f.events()[..], [CoreEvent::DocChanged { id: i, .. }] if *i == id));
+    }
+
+    fn dirs_of(evs: Vec<CoreEvent>) -> Vec<Option<String>> {
+        evs.into_iter()
+            .filter_map(|e| match e {
+                CoreEvent::DirChanged { dir } => Some(dir.map(|d| d.as_str().to_owned())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dir_changed_reports_each_parent_once_and_skips_internal_paths() {
+        let f = fx();
+        std::fs::create_dir_all(f.root.join("a/b")).unwrap();
+        f.events();
+        let tmp = format!("{TMP_PREFIX}x");
+        f.run(&[
+            WatchEvent::Changed(f.root.join("n.md")),
+            WatchEvent::Changed(f.root.join("m.md")),
+            WatchEvent::Removed(f.root.join("a/x.md")),
+            WatchEvent::Renamed {
+                from: f.root.join("a/b/y.md"),
+                to: f.root.join("a/z.md"),
+            },
+            WatchEvent::Changed(f.root.join(&tmp)),
+            WatchEvent::Changed(f.root.join(".git/index")),
+            WatchEvent::Changed(PathBuf::from("/elsewhere/a.md")),
+        ]);
+        assert_eq!(
+            dirs_of(f.all()),
+            vec![None, Some("a".to_owned()), Some("a/b".to_owned())]
+        );
+        f.run(&[WatchEvent::Changed(f.root.join(&tmp))]);
+        assert!(dirs_of(f.all()).is_empty());
+        f.run(&[WatchEvent::Rescan]);
+        assert_eq!(dirs_of(f.all()), vec![None]);
     }
 
     #[test]

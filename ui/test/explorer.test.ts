@@ -88,3 +88,44 @@ describe("ExplorerTree", () => {
     expect(l.slice(1).every((b) => b.disabled && b.title === "Coming later")).toBe(true);
   });
 });
+
+describe("ExplorerTree.refreshDir", () => {
+  it("re-reads an expanded directory and re-renders only on change", async () => {
+    const fs: Record<string, DirEntry[]> = { "": [e("a", true), e("n.md")], a: [e("a/x.md")] };
+    const list = vi.fn(async (d: string | null) => fs[d ?? ""] ?? []);
+    const { root, tree } = mk({ list });
+    await tree.load();
+    rows(root)[0]!.click();
+    await tick();
+    expect(names(root)).toEqual(["a", "x", "n"]);
+    const calls = list.mock.calls.length;
+    await tree.refreshDir("a");
+    expect(list.mock.calls.length).toBe(calls + 1);
+    const before = rows(root)[1]!;
+    expect(rows(root)[1]).toBe(before); // unchanged listing: DOM kept
+    fs.a = [e("a/x.md"), e("a/y.md")];
+    await tree.refreshDir("a");
+    expect(names(root)).toEqual(["a", "x", "y", "n"]);
+  });
+
+  it("forgets the cache of a collapsed directory and refreshes the root", async () => {
+    const fs: Record<string, DirEntry[]> = { "": [e("a", true)], a: [e("a/x.md")] };
+    const list = vi.fn(async (d: string | null) => fs[d ?? ""] ?? []);
+    const { root, tree } = mk({ list });
+    await tree.load();
+    rows(root)[0]!.click();
+    await tick();
+    rows(root)[0]!.click(); // collapse
+    await tick();
+    fs.a = [e("a/z.md")];
+    await tree.refreshDir("a");
+    const n = list.mock.calls.filter((c) => c[0] === "a").length;
+    rows(root)[0]!.click();
+    await tick();
+    expect(list.mock.calls.filter((c) => c[0] === "a").length).toBe(n + 1);
+    expect(names(root)).toEqual(["a", "z"]);
+    fs[""] = [e("a", true), e("new.md")];
+    await tree.refreshDir(null);
+    expect(names(root)).toContain("new");
+  });
+});

@@ -1,6 +1,6 @@
 import "../styles/explorer.css";
 import type { DirEntry } from "../gen";
-import { dispatch } from "../ipc";
+import { dispatch, onCoreEvent } from "../ipc";
 import { commands, runCommand, views, type View } from "../registry";
 import { mutedMessage } from "../shell/dom";
 import { toast } from "../shell/toast";
@@ -34,10 +34,15 @@ function msg(text: string, level: number): HTMLElement {
   return d;
 }
 
+function sameEntries(a: DirEntry[], b: DirEntry[]): boolean {
+  return a.length === b.length && a.every((x, i) => x.path === b[i]!.path && x.isDir === b[i]!.isDir);
+}
+
 export class ExplorerTree {
   private readonly tree: HTMLElement;
   private readonly cache = new Map<string, DirEntry[]>();
   private readonly expanded = new Set<string>();
+  private rootEntries: DirEntry[] | null = null;
   private selected: HTMLElement | null = null;
 
   constructor(
@@ -72,6 +77,7 @@ export class ExplorerTree {
     this.tree.replaceChildren();
     this.selected = null;
     const entries = await this.fetch(null);
+    this.rootEntries = entries;
     if (entries === null) {
       this.tree.appendChild(msg("Could not read folder", 0));
       return;
@@ -86,6 +92,45 @@ export class ExplorerTree {
   async refresh(): Promise<void> {
     this.cache.clear();
     await this.load();
+  }
+
+  /**
+   * The listing of `dir` (null: root) changed on disk. Re-reads it if it is shown
+   * and re-renders only when it differs; otherwise just forgets the cached listing.
+   */
+  async refreshDir(dir: string | null): Promise<void> {
+    if (dir === null) {
+      const before = this.rootEntries;
+      let entries: DirEntry[];
+      try {
+        entries = await this.deps.list(null);
+      } catch {
+        return;
+      }
+      if (before !== null && sameEntries(before, entries)) return;
+      await this.load();
+      return;
+    }
+    const row = this.visible().find((r) => r.dataset.path === dir && r.dataset.dir);
+    if (!row || row.getAttribute("aria-expanded") !== "true") {
+      this.cache.delete(dir);
+      return;
+    }
+    let entries: DirEntry[];
+    try {
+      entries = await this.deps.list(dir);
+    } catch {
+      return;
+    }
+    const before = this.cache.get(dir);
+    if (before && sameEntries(before, entries)) return;
+    this.cache.set(dir, entries);
+    if (row.getAttribute("aria-expanded") !== "true") return;
+    const g = this.groupOf(row);
+    g.replaceChildren();
+    const level = Number(row.getAttribute("aria-level"));
+    if (entries.length === 0) g.appendChild(msg("Empty", level));
+    else await this.renderEntries(g, entries, level + 1);
   }
 
   dispose(): void {
@@ -242,6 +287,7 @@ export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
   views.register("explorer", () => {
     let root: HTMLElement | null = null;
     let update: (() => void) | null = null;
+    let offEvents: (() => void) | null = null;
     return {
       id: "explorer",
       mount(el) {
@@ -274,8 +320,12 @@ export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
         };
         mounted.add(update);
         update();
+        offEvents = onCoreEvent((e) => {
+          if (e.type === "dirChanged") void tree?.refreshDir(e.data.dir);
+        });
       },
       dispose() {
+        offEvents?.();
         if (update) mounted.delete(update);
         root?.remove();
       },
