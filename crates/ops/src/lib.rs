@@ -1,0 +1,388 @@
+//! Agent operations over the notes folder: pure functions over a [`Vault`] and an
+//! [`Index`], with serde request and response types (`PROTO` 1).
+//!
+//! Every write is a compare-and-swap on the hash of the whole file
+//! ([`Vault::write_path`]): a stale hash is refused with the current one and nothing
+//! is written. Writes never go through an open editor document, so the watcher
+//! reports them as external changes.
+
+mod capture;
+mod clock;
+mod doc;
+mod edit;
+mod error;
+mod meta;
+mod mv;
+mod read;
+
+pub use clock::{Civil, now_utc};
+pub use error::OpsError;
+pub use meta::MetaValue;
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use yantt_core_types::{ContentHash, VaultPath};
+use yantt_index::Index;
+use yantt_vault::fs::Fs;
+use yantt_vault::settle::{RealSleeper, Settled, settle};
+use yantt_vault::{Vault, WriteOutcome};
+
+/// Protocol version of [`Request`] and [`Response`].
+pub const PROTO: u32 = 1;
+
+/// Everything an operation needs.
+pub struct OpsCtx<'a, F: Fs> {
+    /// The notes folder (only `&self` methods are used; open documents are untouched).
+    pub vault: &'a Vault<F>,
+    /// The index of the same folder.
+    pub index: &'a Index,
+    now: fn() -> Civil,
+}
+
+impl<'a, F: Fs> OpsCtx<'a, F> {
+    /// A context using UTC time for templates.
+    pub fn new(vault: &'a Vault<F>, index: &'a Index) -> Self {
+        Self {
+            vault,
+            index,
+            now: now_utc,
+        }
+    }
+
+    /// Replaces the clock used for `{{date}}` and friends (e.g. with local time).
+    pub fn with_clock(mut self, now: fn() -> Civil) -> Self {
+        self.now = now;
+        self
+    }
+}
+
+/// One operation request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    /// Search the index.
+    Search {
+        /// Query string (see the index query syntax).
+        query: String,
+        /// Maximum hits (default 20).
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    /// Headings of a note.
+    Outline {
+        /// Note.
+        path: VaultPath,
+    },
+    /// Read a note, a section or a line range.
+    Get {
+        /// `path`, `path#heading` (slug or text, case-insensitive) or `path:a-b`
+        /// (1-based inclusive lines).
+        target: String,
+    },
+    /// Replace a line range or the whole file.
+    Replace {
+        /// Note.
+        path: VaultPath,
+        /// Hash of the whole file the edit is based on.
+        expect: ContentHash,
+        /// First line to replace (1-based); both lines or neither.
+        #[serde(default)]
+        from_line: Option<u32>,
+        /// Last line to replace (inclusive).
+        #[serde(default)]
+        to_line: Option<u32>,
+        /// New text.
+        text: String,
+    },
+    /// Append text to the end of a heading's section.
+    AppendSection {
+        /// Note.
+        path: VaultPath,
+        /// Hash of the whole file the edit is based on.
+        expect: ContentHash,
+        /// Heading text or slug; `## Text` also sets the level of a new heading.
+        heading: String,
+        /// Text to add.
+        text: String,
+    },
+    /// Set, replace or delete one frontmatter key.
+    SetMeta {
+        /// Note.
+        path: VaultPath,
+        /// Hash of the whole file the edit is based on.
+        expect: ContentHash,
+        /// Top-level key.
+        key: String,
+        /// New value; `null` or absent deletes the key.
+        #[serde(default)]
+        value: Option<MetaValue>,
+    },
+    /// Rename a note and fix the links to it.
+    Move {
+        /// Current path.
+        from: VaultPath,
+        /// New path (must not exist).
+        to: VaultPath,
+        /// Hash the note must have.
+        #[serde(default)]
+        expect: Option<ContentHash>,
+    },
+    /// Notes linking to a note.
+    Backlinks {
+        /// Note.
+        path: VaultPath,
+    },
+    /// Create an inbox note from a template.
+    Capture {
+        /// Title.
+        title: String,
+        /// Frontmatter `type` (also selects `templates/<type>.md` if it exists).
+        #[serde(default, rename = "type")]
+        type_: Option<String>,
+        /// Frontmatter `topics`.
+        #[serde(default)]
+        topics: Option<Vec<String>>,
+        /// Body text, put at the template's cursor or appended.
+        #[serde(default)]
+        body: Option<String>,
+    },
+    /// Render a template.
+    Template {
+        /// Name of `templates/<name>.md`.
+        name: String,
+        /// Value of `{{title}}`.
+        #[serde(default)]
+        title: Option<String>,
+    },
+}
+
+/// A search hit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HitInfo {
+    /// Note.
+    pub path: VaultPath,
+    /// Title.
+    pub title: String,
+    /// Frontmatter type.
+    #[serde(rename = "type")]
+    pub type_: Option<String>,
+    /// Frontmatter topics.
+    pub topics: Vec<String>,
+    /// 1-based line of the first match, 0 if none.
+    pub line: u32,
+    /// Context of the match.
+    pub snippet: String,
+}
+
+/// A heading.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadingInfo {
+    /// 1-6.
+    pub level: u8,
+    /// Text as written.
+    pub text: String,
+    /// Anchor.
+    pub slug: String,
+    /// First line (1-based).
+    pub from_line: u32,
+    /// Last line of the section (1-based, inclusive).
+    pub to_line: u32,
+}
+
+/// Kind of a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkKind {
+    /// `[[wiki-link]]`.
+    Wiki,
+    /// `[text](relative.md)`.
+    Link,
+}
+
+/// One link to a note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BacklinkInfo {
+    /// Linking note.
+    pub path: VaultPath,
+    /// 1-based line.
+    pub line: u32,
+    /// Link kind.
+    pub kind: LinkKind,
+}
+
+/// The old and new path of a moved note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    /// Old path.
+    pub from: VaultPath,
+    /// New path.
+    pub to: VaultPath,
+}
+
+/// A note whose links could not be fixed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skipped {
+    /// The note.
+    pub path: VaultPath,
+    /// Why.
+    pub reason: String,
+}
+
+/// One operation response.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Response {
+    /// Result of `search`.
+    Search {
+        /// Best hits.
+        hits: Vec<HitInfo>,
+        /// Number of matching notes.
+        total: usize,
+        /// The search hit its time cap.
+        partial: bool,
+    },
+    /// Result of `outline`.
+    Outline {
+        /// Hash of the file.
+        hash: ContentHash,
+        /// Headings in document order.
+        headings: Vec<HeadingInfo>,
+    },
+    /// Result of `get`.
+    Get {
+        /// Hash of the whole file (use as `expect`).
+        hash: ContentHash,
+        /// The text, with `\n` line endings, without BOM.
+        text: String,
+        /// First line returned (1-based).
+        from_line: u32,
+        /// Last line returned.
+        to_line: u32,
+    },
+    /// Result of `replace`, `append_section` and `set_meta`.
+    Written {
+        /// Note.
+        path: VaultPath,
+        /// Hash of the file now.
+        hash: ContentHash,
+        /// `false` if the edit left the bytes unchanged (nothing written).
+        changed: bool,
+    },
+    /// Result of `move`.
+    Move {
+        /// What moved.
+        moved: Moved,
+        /// Notes whose links were rewritten.
+        updated: Vec<VaultPath>,
+        /// Notes that could not be fixed.
+        skipped: Vec<Skipped>,
+    },
+    /// Result of `backlinks`.
+    Backlinks {
+        /// Links to the note.
+        backlinks: Vec<BacklinkInfo>,
+    },
+    /// Result of `capture`.
+    Capture {
+        /// The new note.
+        path: VaultPath,
+        /// Hash of the new file.
+        hash: ContentHash,
+    },
+    /// Result of `template`.
+    Template {
+        /// Rendered text.
+        text: String,
+        /// Byte offset of `{{cursor}}` in `text`, if the template has one.
+        cursor: Option<usize>,
+    },
+}
+
+/// Runs one request.
+pub fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Response, OpsError> {
+    match req {
+        Request::Search { query, limit } => read::search(ctx, &query, limit.unwrap_or(20)),
+        Request::Outline { path } => read::outline(ctx, &path),
+        Request::Get { target } => read::get(ctx, &target),
+        Request::Replace {
+            path,
+            expect,
+            from_line,
+            to_line,
+            text,
+        } => edit::replace(ctx, &path, expect, from_line, to_line, &text),
+        Request::AppendSection {
+            path,
+            expect,
+            heading,
+            text,
+        } => edit::append_section(ctx, &path, expect, &heading, &text),
+        Request::SetMeta {
+            path,
+            expect,
+            key,
+            value,
+        } => meta::set_meta(ctx, &path, expect, &key, value.as_ref()),
+        Request::Move { from, to, expect } => mv::move_note(ctx, &from, &to, expect),
+        Request::Backlinks { path } => read::backlinks(ctx, &path),
+        Request::Capture {
+            title,
+            type_,
+            topics,
+            body,
+        } => capture::capture(
+            ctx,
+            &title,
+            type_.as_deref(),
+            topics.as_deref(),
+            body.as_deref(),
+        ),
+        Request::Template { name, title } => capture::template(ctx, &name, title.as_deref()),
+    }
+}
+
+/// Displaced files of the writes of one operation, to be settled at its end.
+#[derive(Default)]
+pub(crate) struct Writes {
+    displaced: Vec<(PathBuf, Option<ContentHash>)>,
+}
+
+impl Writes {
+    /// CAS write through [`Vault::write_path`]. `Stale` becomes [`OpsError::Stale`].
+    pub(crate) fn write<F: Fs>(
+        &mut self,
+        ctx: &OpsCtx<'_, F>,
+        path: &VaultPath,
+        expect: Option<ContentHash>,
+        bytes: &[u8],
+    ) -> Result<ContentHash, OpsError> {
+        match ctx.vault.write_path(path, expect, bytes)? {
+            WriteOutcome::Written { hash, displaced } => {
+                if let Some(d) = displaced {
+                    self.displaced.push((d, expect));
+                }
+                Ok(hash)
+            }
+            WriteOutcome::Stale { current, displaced } => {
+                // An earlier external text replaced by a newer one while we undid our
+                // swap: it stays next to the note as a displaced file.
+                drop(displaced);
+                Err(OpsError::Stale { current })
+            }
+        }
+    }
+
+    /// Deletes displaced files that still hold exactly the bytes the write was based
+    /// on (the write verified that when it swapped). A file that differs (a writer
+    /// with the old file still open wrote into it) is left for the user.
+    pub(crate) fn settle<F: Fs>(self, ctx: &OpsCtx<'_, F>) {
+        let fs = ctx.vault.fs();
+        for (d, expect) in self.displaced {
+            if let Settled::Stable { hash, .. } = settle(fs, &d, &RealSleeper, false)
+                && Some(hash) == expect
+            {
+                let _ = fs.remove(&d);
+            }
+        }
+    }
+}

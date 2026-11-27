@@ -1,0 +1,19 @@
+[package]
+name = "yantt-ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+yantt-core-types = { path = "../core-types" }
+yantt-vault = { path = "../vault" }
+yantt-index = { path = "../index" }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }

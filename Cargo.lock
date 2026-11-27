@@ -5518,6 +5518,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantt-ops"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "yantt-core-types",
+ "yantt-index",
+ "yantt-vault",
+]
+
+[[package]]
 name = "yantt-theme"
 version = "0.1.0"
 dependencies = [
