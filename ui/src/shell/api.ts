@@ -7,6 +7,10 @@ export function setDockApi(api: DockviewApi | undefined): void {
   dockApi = api;
 }
 
+export function getDockApi(): DockviewApi | undefined {
+  return dockApi;
+}
+
 /** Opens (or focuses) a panel in the centre group; closes the welcome panel if it is alone there. */
 export function openInCenter(id: string, component: string, title: string, params: Record<string, unknown>): void {
   const api = dockApi;

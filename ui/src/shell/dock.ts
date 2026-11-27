@@ -4,6 +4,7 @@ import { commands, views, type View } from "../registry";
 import { parse, serialise, type StoredLayout } from "./persist";
 import { toast } from "./toast";
 import { setDockApi } from "./api";
+import { registerGroupCommands } from "./editor-groups";
 
 export const STORAGE_KEY = "yantt.layout.v1";
 type Side = keyof StoredLayout["hidden"];
@@ -176,4 +177,5 @@ export function registerShellCommands(dock: Dock): void {
   commands.register("view.toggle.search", { id: "view.toggle.search", title: "View: Toggle Search", run: soon });
   commands.register("view.toggle.git", { id: "view.toggle.git", title: "View: Toggle Git", run: soon });
   commands.register("layout.reset", { id: "layout.reset", title: "View: Reset Layout", run: () => dock.reset() });
+  registerGroupCommands();
 }
