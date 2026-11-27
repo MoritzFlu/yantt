@@ -7,6 +7,8 @@
 
 mod clipboard;
 mod clock;
+#[cfg(all(feature = "devhook", debug_assertions))]
+mod devhook;
 mod dispatch;
 mod metrics;
 mod state;
@@ -57,10 +59,20 @@ fn main() {
         std::env::var_os("YANTT_STATE_FILE")
             .map_or_else(state::default_state_file, std::path::PathBuf::from),
     ));
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(app_state)
-        .invoke_handler(tauri::generate_handler![commands::dispatch])
+        .manage(app_state);
+    // Dev-only automation hook for scripts/gui (never in release builds).
+    #[cfg(all(feature = "devhook", debug_assertions))]
+    let builder = builder
+        .plugin(devhook::plugin())
+        .invoke_handler(tauri::generate_handler![
+            commands::dispatch,
+            devhook::devhook_result
+        ]);
+    #[cfg(not(all(feature = "devhook", debug_assertions)))]
+    let builder = builder.invoke_handler(tauri::generate_handler![commands::dispatch]);
+    builder
         .run(tauri::generate_context!())
         .expect("error while running YANTT");
 }

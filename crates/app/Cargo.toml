@@ -12,6 +12,10 @@ workspace = true
 name = "yantt"
 path = "src/main.rs"
 
+[features]
+# Dev-only automation socket for scripts/gui; ignored in release builds.
+devhook = []
+
 [build-dependencies]
 tauri-build = { version = "2.7.6", features = [] }
 
