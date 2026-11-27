@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 667f5647838745f91495ad5e90d9de2d360a56f72318db09e1a7e5d73a25498d # shrinks to ops = [Write(2, 0, 0), Flush, DirRename(2, 2)], keys = [0]
+cc 0a2f1e5e37ee722d49efb3346feae43fee92dfe2a2db829838d2344ed91b65e6 # shrinks to ops = [Write(0, 1, 0), Rename((0, 1), (1, 0)), DirRename(1, 1), BeginScan, DirRename(2, 2)], keys = [0]

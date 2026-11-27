@@ -2,7 +2,7 @@
 
 use crate::extract::{Cite, Heading, Link, NoteFacts, Task, WikiLink};
 use crate::frontmatter::{Date, Meta};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
@@ -112,8 +112,67 @@ impl std::hash::Hasher for FxHasher {
 /// Hasher state for [`TermDict`].
 pub type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
 
-/// Interned terms: word to id. Grows only.
-pub type TermDict = HashMap<Box<str>, u32, FxBuild>;
+const DICT_SHARDS: usize = 64;
+
+type DictShard = HashMap<Box<str>, u32, FxBuild>;
+
+/// Interned terms: word to id. Grows only. Sharded behind `Arc`s so that adding a word
+/// to a copy shares all untouched shards with the snapshots still in use.
+#[derive(Clone)]
+pub struct TermDict {
+    shards: Vec<Arc<DictShard>>,
+    len: usize,
+}
+
+impl Default for TermDict {
+    fn default() -> Self {
+        Self {
+            shards: (0..DICT_SHARDS).map(|_| Arc::default()).collect(),
+            len: 0,
+        }
+    }
+}
+
+impl TermDict {
+    fn shard_of(w: &str) -> usize {
+        use std::hash::Hasher as _;
+        let mut h = FxHasher::default();
+        h.write(w.as_bytes());
+        h.finish() as usize % DICT_SHARDS
+    }
+
+    /// Id of a word.
+    pub fn get(&self, w: &str) -> Option<&u32> {
+        self.shards[Self::shard_of(w)].get(w)
+    }
+
+    /// Number of words.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there are no words.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// All words with their ids.
+    pub fn iter(&self) -> impl Iterator<Item = (&Box<str>, &u32)> {
+        self.shards.iter().flat_map(|s| s.iter())
+    }
+
+    /// Id of `w`, interning it when new.
+    fn get_or_insert(&mut self, w: &str) -> u32 {
+        let s = Self::shard_of(w);
+        if let Some(&i) = self.shards[s].get(w) {
+            return i;
+        }
+        let n = self.len as u32;
+        Arc::make_mut(&mut self.shards[s]).insert(w.into(), n);
+        self.len += 1;
+        n
+    }
+}
 
 /// Word occurrences of a freshly built entry, before they are interned.
 pub struct Tokens {
@@ -210,15 +269,7 @@ pub(crate) fn intern_batch(
     let d = Arc::make_mut(dict);
     let remaps: Vec<Vec<u32>> = local
         .iter()
-        .map(|(words, _)| {
-            words
-                .iter()
-                .map(|w| {
-                    let n = d.len() as u32;
-                    *d.entry(w.clone()).or_insert(n)
-                })
-                .collect()
-        })
+        .map(|(words, _)| words.iter().map(|w| d.get_or_insert(w)).collect())
         .collect();
     // Rewrite to global ids.
     local
@@ -259,25 +310,201 @@ pub struct Backlink {
 }
 
 /// Immutable view of the whole index.
+///
+/// The derived maps are shared between consecutive snapshots wherever a change did not
+/// touch them (`Arc`s per note and per term), so an incremental update costs about
+/// the number of changed notes, not the size of the vault.
 pub struct IndexSnap {
     /// Notes sorted by path.
     pub notes: Vec<Arc<NoteEntry>>,
     /// Path to id.
-    pub by_path: HashMap<VaultPath, NoteId>,
+    pub by_path: Arc<HashMap<VaultPath, NoteId>>,
     /// Facet postings, ids ascending. Values are [`norm`]alised.
     pub facets: HashMap<(FacetKey, String), Vec<NoteId>>,
     /// `(created, id)` sorted, for date ranges.
     pub by_created: Vec<(Date, NoteId)>,
     /// Term ids.
     pub dict: Arc<TermDict>,
-    /// Postings of all terms back to back (ids ascending within a term); see `post_off`.
-    pub post_data: Vec<NoteId>,
-    /// `post_data[post_off[t]..post_off[t + 1]]` are the notes with term id `t`.
-    pub post_off: Vec<u32>,
+    /// Per term id: the notes with the term, ids ascending.
+    post: Postings,
     /// Per note, per wiki-link: resolution (computed per snapshot, never stored in entries).
-    pub resolved: Vec<Vec<Resolution>>,
+    pub resolved: Vec<Arc<[Resolution]>>,
     /// Per note: who links to it, ordered by linking note.
-    pub backlinks: Vec<Vec<Backlink>>,
+    pub backlinks: Vec<Arc<[Backlink]>>,
+}
+
+/// Lookup tables the incremental update needs besides the snapshot. Not published.
+#[derive(Default)]
+pub(crate) struct LinkAux {
+    /// Normalised file stem to notes.
+    by_stem: HashMap<String, Vec<NoteId>>,
+    /// Normalised frontmatter title to notes.
+    by_title: HashMap<String, Vec<NoteId>>,
+    /// Link key (see [`link_key`]) to the notes with a wiki-link to it.
+    by_target: HashMap<String, Vec<NoteId>>,
+}
+
+const POST_SHARD: usize = 16;
+
+/// Postings per term id, in shards of [`POST_SHARD`] terms behind `Arc`s: copying the
+/// table and patching a few hundred terms touches a few thousand pointers, not one per term.
+#[derive(Clone, Default)]
+struct Postings {
+    shards: Vec<Arc<Vec<Arc<Vec<NoteId>>>>>,
+    len: usize,
+}
+
+impl Postings {
+    fn from_lists(lists: impl Iterator<Item = Vec<NoteId>>) -> Self {
+        let mut p = Self::default();
+        for l in lists {
+            p.push(Arc::new(l));
+        }
+        p
+    }
+
+    fn push(&mut self, l: Arc<Vec<NoteId>>) {
+        if self.len.is_multiple_of(POST_SHARD) {
+            self.shards.push(Arc::new(Vec::with_capacity(POST_SHARD)));
+        }
+        let last = self.shards.last_mut().expect("shard was just added");
+        Arc::make_mut(last).push(l);
+        self.len += 1;
+    }
+
+    /// Adds empty lists up to `n` terms.
+    fn grow(&mut self, n: usize) {
+        let empty: Arc<Vec<NoteId>> = Arc::default();
+        while self.len < n {
+            self.push(empty.clone());
+        }
+    }
+
+    fn get(&self, t: u32) -> &[NoteId] {
+        let t = t as usize;
+        self.shards
+            .get(t / POST_SHARD)
+            .and_then(|s| s.get(t % POST_SHARD))
+            .map_or(&[], |l| l.as_slice())
+    }
+
+    fn set(&mut self, t: u32, list: Vec<NoteId>) {
+        let t = t as usize;
+        Arc::make_mut(&mut self.shards[t / POST_SHARD])[t % POST_SHARD] = Arc::new(list);
+    }
+}
+
+/// Facet values of one note, sorted and unique.
+fn facet_keys(n: &NoteEntry) -> Vec<(FacetKey, String)> {
+    let mut v = Vec::new();
+    if let Some(t) = &n.meta.type_ {
+        v.push((FacetKey::Type, norm(t)));
+    }
+    for t in &n.meta.topics {
+        v.push((FacetKey::Topic, norm(t)));
+    }
+    let mut dir = n.path.parent();
+    while let Some(d) = dir {
+        v.push((FacetKey::Folder, norm(d.as_str())));
+        dir = d.parent();
+    }
+    if !n.tasks.is_empty() {
+        v.push((FacetKey::Has, "tasks".to_owned()));
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Link keys of the non-empty wiki-link targets of a note, sorted and unique.
+fn target_keys(n: &NoteEntry) -> Vec<String> {
+    let mut v: Vec<String> = n
+        .wikilinks
+        .iter()
+        .filter(|w| !w.target.is_empty())
+        .map(|w| link_key(&w.target))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Elements only in `old` and only in `new` (both sorted, unique).
+fn diff<'a, T: Ord>(old: &'a [T], new: &'a [T]) -> (Vec<&'a T>, Vec<&'a T>) {
+    let (mut rem, mut add) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        match (old.get(i), new.get(j)) {
+            (Some(a), Some(b)) if a == b => {
+                i += 1;
+                j += 1;
+            }
+            (Some(a), Some(b)) if a < b => {
+                rem.push(a);
+                i += 1;
+            }
+            (Some(_), Some(b)) => {
+                add.push(b);
+                j += 1;
+            }
+            (Some(a), None) => {
+                rem.push(a);
+                i += 1;
+            }
+            (None, Some(b)) => {
+                add.push(b);
+                j += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    (rem, add)
+}
+
+/// `old` without `rem` and with `add` (all sorted; `add` disjoint from `old`). Copies the
+/// stretches in between with `memcpy`, so a few changes in a long list are cheap.
+fn list_patch(old: &[NoteId], rem: &[NoteId], add: &[NoteId]) -> Vec<NoteId> {
+    let mut out = Vec::with_capacity((old.len() + add.len()).saturating_sub(rem.len()));
+    let mut cur = 0;
+    let (mut r, mut a) = (0, 0);
+    loop {
+        match (rem.get(r), add.get(a)) {
+            (None, None) => break,
+            (Some(&x), y) if y.is_none_or(|&y| x < y) => {
+                let pos = cur + old[cur..].partition_point(|&v| v < x);
+                out.extend_from_slice(&old[cur..pos]);
+                cur = pos + usize::from(old.get(pos) == Some(&x));
+                r += 1;
+            }
+            (_, Some(&y)) => {
+                let pos = cur + old[cur..].partition_point(|&v| v < y);
+                out.extend_from_slice(&old[cur..pos]);
+                out.push(y);
+                cur = pos;
+                a += 1;
+            }
+            (Some(_), None) => unreachable!("handled by the first arm"),
+        }
+    }
+    out.extend_from_slice(&old[cur..]);
+    out
+}
+
+fn sorted_insert(v: &mut Vec<NoteId>, id: NoteId) {
+    if let Err(p) = v.binary_search(&id) {
+        v.insert(p, id);
+    }
+}
+
+fn sorted_remove(map: &mut HashMap<String, Vec<NoteId>>, key: &str, id: NoteId) {
+    if let Some(v) = map.get_mut(key) {
+        if let Ok(p) = v.binary_search(&id) {
+            v.remove(p);
+        }
+        if v.is_empty() {
+            map.remove(key);
+        }
+    }
 }
 
 impl IndexSnap {
@@ -292,8 +519,7 @@ impl IndexSnap {
     }
 
     fn postings(&self, term_id: u32) -> &[NoteId] {
-        let t = term_id as usize;
-        &self.post_data[self.post_off[t] as usize..self.post_off[t + 1] as usize]
+        self.post.get(term_id)
     }
 
     /// Notes with a facet value (value is normalised here).
@@ -310,6 +536,14 @@ impl IndexSnap {
 
     /// Builds all derived maps from `notes` (sorted by path).
     pub fn derive(notes: Vec<Arc<NoteEntry>>, dict: Arc<TermDict>) -> Self {
+        Self::derive_with_aux(notes, dict).0
+    }
+
+    /// [`IndexSnap::derive`] plus the tables for [`IndexSnap::update`].
+    pub(crate) fn derive_with_aux(
+        notes: Vec<Arc<NoteEntry>>,
+        dict: Arc<TermDict>,
+    ) -> (Self, LinkAux) {
         let by_path: HashMap<VaultPath, NoteId> = notes
             .iter()
             .enumerate()
@@ -321,25 +555,8 @@ impl IndexSnap {
         let mut post_off = vec![0u32; dict.len() + 1];
         for (i, n) in notes.iter().enumerate() {
             let id = i as NoteId;
-            let mut add = |k: FacetKey, v: String| {
-                let l = facets.entry((k, v)).or_default();
-                if l.last() != Some(&id) {
-                    l.push(id);
-                }
-            };
-            if let Some(t) = &n.meta.type_ {
-                add(FacetKey::Type, norm(t));
-            }
-            for t in &n.meta.topics {
-                add(FacetKey::Topic, norm(t));
-            }
-            let mut dir = n.path.parent();
-            while let Some(d) = dir {
-                add(FacetKey::Folder, norm(d.as_str()));
-                dir = d.parent();
-            }
-            if !n.tasks.is_empty() {
-                add(FacetKey::Has, "tasks".to_owned());
+            for k in facet_keys(n) {
+                facets.entry(k).or_default().push(id);
             }
             if let Some(d) = n.meta.created {
                 by_created.push((d, id));
@@ -360,16 +577,183 @@ impl IndexSnap {
                 fill[t as usize] += 1;
             }
         }
+        let post = Postings::from_lists(
+            (0..dict.len())
+                .map(|t| post_data[post_off[t] as usize..post_off[t + 1] as usize].to_vec()),
+        );
 
-        let (resolved, backlinks) = resolve_links(&notes, &by_path);
-        Self {
+        let mut aux = LinkAux::default();
+        for (i, n) in notes.iter().enumerate() {
+            let id = i as NoteId;
+            aux.by_stem.entry(norm(stem(&n.path))).or_default().push(id);
+            if let Some(t) = &n.meta.title {
+                aux.by_title.entry(norm(t)).or_default().push(id);
+            }
+            for k in target_keys(n) {
+                aux.by_target.entry(k).or_default().push(id);
+            }
+        }
+        let mut resolved = Vec::with_capacity(notes.len());
+        let mut backlinks: Vec<Vec<Backlink>> = vec![Vec::new(); notes.len()];
+        for (i, n) in notes.iter().enumerate() {
+            let from = i as NoteId;
+            let rs = resolve_note(from, n, &aux, &notes);
+            for (t, b) in contributions(from, n, &rs, &by_path) {
+                backlinks[t as usize].push(b);
+            }
+            resolved.push(Arc::from(rs));
+        }
+        let snap = Self {
             notes,
-            by_path,
+            by_path: Arc::new(by_path),
             facets,
             by_created,
             dict,
-            post_data,
-            post_off,
+            post,
+            resolved,
+            backlinks: backlinks.into_iter().map(Arc::from).collect(),
+        };
+        (snap, aux)
+    }
+
+    /// Replaces the entries at the given ids (ascending, unique; same paths, so ids and
+    /// the order of notes stay) and patches every derived map for them only. The result
+    /// equals [`IndexSnap::derive`] of the new note list.
+    pub(crate) fn update(
+        &self,
+        aux: &mut LinkAux,
+        dict: Arc<TermDict>,
+        changes: &[(NoteId, Arc<NoteEntry>)],
+    ) -> Self {
+        let mut notes = self.notes.clone();
+        let mut term_ch: BTreeMap<u32, (Vec<NoteId>, Vec<NoteId>)> = BTreeMap::new();
+        let mut facet_ch: BTreeMap<(FacetKey, String), (Vec<NoteId>, Vec<NoteId>)> =
+            BTreeMap::new();
+        let mut created_ch: Vec<(NoteId, Option<Date>, Option<Date>)> = Vec::new();
+        let mut title_keys: BTreeSet<String> = BTreeSet::new();
+        for (id, new) in changes {
+            let id = *id;
+            let old = &self.notes[id as usize];
+            let (rem, add) = diff(&old.terms, &new.terms);
+            for t in rem {
+                term_ch.entry(*t).or_default().0.push(id);
+            }
+            for t in add {
+                term_ch.entry(*t).or_default().1.push(id);
+            }
+            let (ok, nk) = (facet_keys(old), facet_keys(new));
+            let (rem, add) = diff(&ok, &nk);
+            for k in rem {
+                facet_ch.entry(k.clone()).or_default().0.push(id);
+            }
+            for k in add {
+                facet_ch.entry(k.clone()).or_default().1.push(id);
+            }
+            if old.meta.created != new.meta.created {
+                created_ch.push((id, old.meta.created, new.meta.created));
+            }
+            let (ot, nt) = (
+                old.meta.title.as_deref().map(norm),
+                new.meta.title.as_deref().map(norm),
+            );
+            if ot != nt {
+                if let Some(k) = ot {
+                    sorted_remove(&mut aux.by_title, &k, id);
+                    title_keys.insert(k);
+                }
+                if let Some(k) = nt {
+                    sorted_insert(aux.by_title.entry(k.clone()).or_default(), id);
+                    title_keys.insert(k);
+                }
+            }
+            let (ok, nk) = (target_keys(old), target_keys(new));
+            let (rem, add) = diff(&ok, &nk);
+            for k in rem {
+                sorted_remove(&mut aux.by_target, k, id);
+            }
+            for k in add {
+                sorted_insert(aux.by_target.entry(k.clone()).or_default(), id);
+            }
+            notes[id as usize] = new.clone();
+        }
+
+        let mut post = self.post.clone();
+        post.grow(dict.len());
+        for (t, (rem, add)) in term_ch {
+            let list = list_patch(post.get(t), &rem, &add);
+            post.set(t, list);
+        }
+
+        let mut facets = self.facets.clone();
+        for (k, (rem, add)) in facet_ch {
+            let old = facets.remove(&k).unwrap_or_default();
+            let list = list_patch(&old, &rem, &add);
+            if !list.is_empty() {
+                facets.insert(k, list);
+            }
+        }
+
+        let mut by_created = self.by_created.clone();
+        for (id, old, new) in created_ch {
+            if let Some(d) = old
+                && let Ok(p) = by_created.binary_search(&(d, id))
+            {
+                by_created.remove(p);
+            }
+            if let Some(d) = new
+                && let Err(p) = by_created.binary_search(&(d, id))
+            {
+                by_created.insert(p, (d, id));
+            }
+        }
+
+        // Notes whose outgoing links must be resolved again: the changed ones and
+        // those with a wiki-link to a title that appeared or disappeared.
+        let mut redo: BTreeSet<NoteId> = changes.iter().map(|(i, _)| *i).collect();
+        for k in &title_keys {
+            redo.extend(aux.by_target.get(k).into_iter().flatten());
+        }
+        let mut resolved = self.resolved.clone();
+        let mut backlinks = self.backlinks.clone();
+        let mut old_c: Vec<(NoteId, Backlink)> = Vec::new();
+        let mut new_c: BTreeMap<NoteId, Vec<Backlink>> = BTreeMap::new();
+        for &r in &redo {
+            let i = r as usize;
+            old_c.extend(contributions(
+                r,
+                &self.notes[i],
+                &self.resolved[i],
+                &self.by_path,
+            ));
+            let rs = resolve_note(r, &notes[i], aux, &notes);
+            for (t, b) in contributions(r, &notes[i], &rs, &self.by_path) {
+                new_c.entry(t).or_default().push(b);
+            }
+            resolved[i] = Arc::from(rs);
+        }
+        let targets: BTreeSet<NoteId> = old_c
+            .iter()
+            .map(|(t, _)| *t)
+            .chain(new_c.keys().copied())
+            .collect();
+        for t in targets {
+            let mut v: Vec<Backlink> = backlinks[t as usize]
+                .iter()
+                .filter(|b| !redo.contains(&b.from))
+                .copied()
+                .collect();
+            v.extend(new_c.remove(&t).unwrap_or_default());
+            v.sort_by_key(|b| b.from); // stable: keeps the order within one note
+            backlinks[t as usize] = Arc::from(v);
+        }
+
+        Self {
+            notes,
+            by_path: self.by_path.clone(),
+            facets,
+            by_created,
+            dict,
+            post,
             resolved,
             backlinks,
         }
@@ -428,77 +812,86 @@ fn stem(p: &VaultPath) -> &str {
     }
 }
 
-type LinkMaps = (Vec<Vec<Resolution>>, Vec<Vec<Backlink>>);
-
-/// D19: a wiki-link target is a file stem (case-insensitive, NFC), also a frontmatter
-/// title; a target with `/` must match the end of the path. Ambiguity picks the
-/// shortest path (then the first in path order) and is flagged.
-fn resolve_links(notes: &[Arc<NoteEntry>], by_path: &HashMap<VaultPath, NoteId>) -> LinkMaps {
-    let mut by_stem: HashMap<String, Vec<NoteId>> = HashMap::new();
-    let mut by_title: HashMap<String, Vec<NoteId>> = HashMap::new();
-    for (i, n) in notes.iter().enumerate() {
-        by_stem
-            .entry(norm(stem(&n.path)))
-            .or_default()
-            .push(i as NoteId);
-        if let Some(t) = &n.meta.title {
-            by_title.entry(norm(t)).or_default().push(i as NoteId);
-        }
+/// Normalised form of a wiki-link target: NFC lowercase, no `.md`.
+fn link_key(target: &str) -> String {
+    let t = norm(target.trim());
+    match t.strip_suffix(".md") {
+        Some(s) => s.to_owned(),
+        None => t,
     }
-    let mut resolved = Vec::with_capacity(notes.len());
-    let mut backlinks: Vec<Vec<Backlink>> = vec![Vec::new(); notes.len()];
-    for (i, n) in notes.iter().enumerate() {
-        let from = i as NoteId;
-        let mut rs = Vec::with_capacity(n.wikilinks.len());
-        for w in &n.wikilinks {
-            let r = if w.target.is_empty() {
+}
+
+/// Resolutions of the wiki-links of note `from`. An empty target is the note itself.
+fn resolve_note(
+    from: NoteId,
+    n: &NoteEntry,
+    aux: &LinkAux,
+    notes: &[Arc<NoteEntry>],
+) -> Vec<Resolution> {
+    n.wikilinks
+        .iter()
+        .map(|w| {
+            if w.target.is_empty() {
                 Resolution {
                     target: Some(from),
                     ambiguous: false,
                 }
             } else {
-                resolve_one(notes, &by_stem, &by_title, &w.target)
-            };
-            if let Some(t) = r.target
-                && t != from
-            {
-                backlinks[t as usize].push(Backlink {
+                resolve_key(notes, aux, &link_key(&w.target))
+            }
+        })
+        .collect()
+}
+
+/// The backlinks note `from` contributes, as (target, backlink): wiki-links first,
+/// then inline links, each in document order. Self-links are not backlinks.
+fn contributions(
+    from: NoteId,
+    n: &NoteEntry,
+    res: &[Resolution],
+    by_path: &HashMap<VaultPath, NoteId>,
+) -> Vec<(NoteId, Backlink)> {
+    let mut out = Vec::new();
+    for (w, r) in n.wikilinks.iter().zip(res) {
+        if let Some(t) = r.target
+            && t != from
+        {
+            out.push((
+                t,
+                Backlink {
                     from,
                     line: w.line,
                     wiki: true,
-                });
-            }
-            rs.push(r);
+                },
+            ));
         }
-        for l in &n.links {
-            if let Some(&t) = l.resolved.as_ref().and_then(|p| by_path.get(p))
-                && t != from
-            {
-                backlinks[t as usize].push(Backlink {
+    }
+    for l in &n.links {
+        if let Some(&t) = l.resolved.as_ref().and_then(|p| by_path.get(p))
+            && t != from
+        {
+            out.push((
+                t,
+                Backlink {
                     from,
                     line: l.line,
                     wiki: false,
-                });
-            }
+                },
+            ));
         }
-        resolved.push(rs);
     }
-    (resolved, backlinks)
+    out
 }
 
-fn resolve_one(
-    notes: &[Arc<NoteEntry>],
-    by_stem: &HashMap<String, Vec<NoteId>>,
-    by_title: &HashMap<String, Vec<NoteId>>,
-    target: &str,
-) -> Resolution {
-    let t = norm(target.trim());
-    let t = t.strip_suffix(".md").unwrap_or(&t);
+/// D19: a wiki-link target is a file stem (case-insensitive, NFC), also a frontmatter
+/// title; a target with `/` must match the end of the path. Ambiguity picks the
+/// shortest path (then the first in path order) and is flagged.
+fn resolve_key(notes: &[Arc<NoteEntry>], aux: &LinkAux, t: &str) -> Resolution {
     let last = t.rsplit('/').next().unwrap_or(t);
     let mut cands: Vec<NoteId> = Vec::new();
     if t.contains('/') {
         let suffix = format!("/{t}");
-        for &c in by_stem.get(last).map_or(&[][..], Vec::as_slice) {
+        for &c in aux.by_stem.get(last).map_or(&[][..], Vec::as_slice) {
             let p = norm(notes[c as usize].path.as_str());
             let p = p.strip_suffix(".md").unwrap_or(&p);
             if p == t || p.ends_with(&suffix) {
@@ -506,8 +899,8 @@ fn resolve_one(
             }
         }
     } else {
-        cands.extend(by_stem.get(t).into_iter().flatten());
-        for c in by_title.get(t).into_iter().flatten() {
+        cands.extend(aux.by_stem.get(t).into_iter().flatten());
+        for c in aux.by_title.get(t).into_iter().flatten() {
             if !cands.contains(c) {
                 cands.push(*c);
             }

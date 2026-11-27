@@ -9,13 +9,16 @@ use yantt_vault::fs::RealFs;
 
 const DIRS: [&str; 4] = ["", "a", "b", "a/c"];
 const NAMES: [&str; 4] = ["n0.md", "n1.md", "Ärger.md", "x.txt"];
-const CONTENTS: [&[u8]; 6] = [
+const CONTENTS: [&[u8]; 9] = [
     b"# Title\nbody word [[n1]]\n",
     b"---\ntype: t\ntopics: [x]\ncreated: 2026-01-01\n---\n- [ ] task @cite\n[l](n1.md)\n",
     b"",
     b"---\ntitle: N2\n---\n\xc3\xbcber Stra\xc3\x9fe [[N2]]\n",
     b"A\xcc\x88rger [[\xc3\x84rger]] [[a/n0]]\n",
     b"\xff\xfe not utf8 \xff",
+    b"---\ntitle: n1\ntype: T\ntopics: [x, yes]\n---\n[[N0]] [[\xc3\x84rger]] [x](a/n0.md)\n",
+    b"---\ntitle: \xc3\x84rger\ncreated: 2025-05-05\n---\n[[n1]] [[n1]] - [ ] t\n",
+    b"[[]] [[#h]] [[a/c/n1]] [[b/n0.md]] word word\n",
 ];
 
 #[derive(Clone, Debug)]

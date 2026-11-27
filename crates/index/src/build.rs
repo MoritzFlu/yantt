@@ -2,7 +2,9 @@
 //! generation-guarded rescans.
 
 use crate::extract::Extractors;
-use crate::store::{IndexSnap, NoteEntry, NoteId, TermDict, Tokens, intern_batch, make_entry};
+use crate::store::{
+    IndexSnap, LinkAux, NoteEntry, NoteId, TermDict, Tokens, intern_batch, make_entry,
+};
 use arc_swap::ArcSwap;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -157,6 +159,12 @@ struct State {
     scans_in_flight: usize,
     /// Generation of removals made while a rescan was running.
     tombstones: HashMap<VaultPath, u64>,
+    /// Link tables matching the published snapshot (`None` before the first one).
+    aux: Option<LinkAux>,
+    /// Entries replaced since the last snapshot (same path, new content).
+    touched: Vec<VaultPath>,
+    /// Paths were added or removed since the last snapshot.
+    structural: bool,
 }
 
 impl State {
@@ -178,16 +186,72 @@ impl State {
             .collect()
     }
 
+    /// Sets the entry of `p`, remembering what kind of change it is.
+    fn put(&mut self, p: VaultPath, e: Arc<NoteEntry>) {
+        if self.entries.insert(p.clone(), e).is_some() {
+            self.touched.push(p);
+        } else {
+            self.structural = true;
+        }
+    }
+
+    /// Whether `p` or a folder above it was hinted or removed after generation `start`.
+    fn tombstoned(&self, p: &VaultPath, start: u64) -> bool {
+        if self.tombstones.is_empty() {
+            return false;
+        }
+        let mut cur = Some(p.clone());
+        while let Some(c) = cur {
+            if self.tombstones.get(&c).is_some_and(|&g| g > start) {
+                return true;
+            }
+            cur = c.parent();
+        }
+        false
+    }
+
+    /// Drops the entry of `p` (no tombstone).
+    fn remove_entry(&mut self, p: &VaultPath) -> bool {
+        let had = self.entries.remove(p).is_some();
+        self.structural |= had;
+        had
+    }
+
     fn remove(&mut self, p: &VaultPath) -> bool {
         let had = self.entries.remove(p).is_some();
+        self.structural |= had;
         if self.scans_in_flight > 0 {
             self.tombstones.insert(p.clone(), self.generation);
         }
         had
     }
 
-    fn snapshot(&self) -> IndexSnap {
-        IndexSnap::derive(self.entries.values().cloned().collect(), self.dict.clone())
+    /// The snapshot for the current entries: `prev` patched for the touched entries when
+    /// only contents changed, otherwise derived from scratch.
+    fn snapshot(&mut self, prev: &IndexSnap) -> IndexSnap {
+        let mut touched = std::mem::take(&mut self.touched);
+        let structural = std::mem::take(&mut self.structural);
+        if !structural
+            && self.entries.len() == prev.notes.len()
+            && touched.len() * 4 <= prev.notes.len()
+            && let Some(aux) = self.aux.as_mut()
+        {
+            touched.sort();
+            touched.dedup();
+            let changes: Option<Vec<(NoteId, Arc<NoteEntry>)>> = touched
+                .iter()
+                .map(|p| Some((*prev.by_path.get(p)?, self.entries.get(p)?.clone())))
+                .collect();
+            if let Some(mut changes) = changes {
+                changes.sort_by_key(|(i, _)| *i);
+                changes.retain(|(i, e)| !Arc::ptr_eq(&prev.notes[*i as usize], e));
+                return prev.update(aux, self.dict.clone(), &changes);
+            }
+        }
+        let (snap, aux) =
+            IndexSnap::derive_with_aux(self.entries.values().cloned().collect(), self.dict.clone());
+        self.aux = Some(aux);
+        snap
     }
 
     /// Existing entries at or below `prefix`.
@@ -282,9 +346,17 @@ impl Index {
         if !paths.is_empty() {
             let mut st = self.state.lock().unwrap();
             st.generation += 1;
+            if st.scans_in_flight > 0 {
+                // A running scan may have seen the state before this event, also for
+                // paths the index does not hold (yet): the hint outranks it.
+                let g = st.generation;
+                for p in &paths {
+                    st.tombstones.insert(p.clone(), g);
+                }
+            }
             changed = self.reconcile(&mut st, &paths);
             if changed {
-                self.snap.store(Arc::new(st.snapshot()));
+                self.publish(&mut st);
             }
         }
         if rescan {
@@ -332,7 +404,7 @@ impl Index {
                         && old.mtime_ns != mtime
                     {
                         let e = Arc::new(clone_with(old, mtime, st.generation));
-                        st.entries.insert(p, e);
+                        st.put(p, e);
                         changed = true;
                     }
                 }
@@ -340,10 +412,21 @@ impl Index {
             }
         }
         for (p, e) in st.intern(fresh) {
-            st.entries.insert(p, e);
+            st.put(p, e);
             changed = true;
         }
         changed
+    }
+
+    /// Publishes the snapshot for the entries in `st` (call with the lock held).
+    fn publish(&self, st: &mut State) {
+        let prev = self.snap.load_full();
+        let snap = st.snapshot(&prev);
+        drop(self.snap.swap(Arc::new(snap)));
+        // Freeing the old snapshot (tens of thousands of `Arc`s) is not the writer's job.
+        if Arc::strong_count(&prev) == 1 {
+            rayon::spawn(move || drop(prev));
+        }
     }
 
     /// Starts a rescan: records the generation so that results of the walk never
@@ -389,15 +472,13 @@ impl Index {
         for (p, s) in res.found {
             seen.insert(p.clone());
             let existing = st.entries.get(&p);
-            if existing.is_some_and(|e| e.generation > start)
-                || st.tombstones.get(&p).is_some_and(|&g| g > start)
-            {
+            if existing.is_some_and(|e| e.generation > start) || st.tombstoned(&p, start) {
                 continue;
             }
             match s {
                 Scanned::Same(e) => {
                     if existing.is_none_or(|x| x.hash != e.hash || x.mtime_ns != e.mtime_ns) {
-                        st.entries.insert(p, e);
+                        st.put(p, e);
                         changed = true;
                     }
                 }
@@ -405,7 +486,7 @@ impl Index {
             }
         }
         for (p, e) in st.intern(fresh) {
-            st.entries.insert(p, e);
+            st.put(p, e);
             changed = true;
         }
         let stale: Vec<VaultPath> = st
@@ -415,14 +496,14 @@ impl Index {
             .map(|(p, _)| p.clone())
             .collect();
         for p in stale {
-            changed |= st.entries.remove(&p).is_some();
+            changed |= st.remove_entry(&p);
         }
         st.scans_in_flight -= 1;
         if st.scans_in_flight == 0 {
             st.tombstones.clear();
         }
         if changed || self.snap.load().notes.is_empty() {
-            self.snap.store(Arc::new(st.snapshot()));
+            self.publish(&mut st);
         }
         changed
     }
@@ -649,5 +730,66 @@ mod tests {
         let s = i.snapshot();
         assert!(s.term("alpha").is_empty());
         assert_eq!(s.term("gamma"), [0]);
+    }
+
+    fn fresh_dump(fs: &Arc<MemFs>) -> String {
+        Index::build("/v", fs.clone()).snapshot().dump()
+    }
+
+    #[test]
+    fn content_updates_patch_the_snapshot_like_a_rebuild() {
+        let (fs, i) = setup(&[
+            ("a.md", "[[b]] [[Fancy]] alpha"),
+            ("b.md", "---\ntitle: Fancy\ntype: t\n---\n[[a]] beta"),
+            ("d/c.md", "[[fancy]] [[d/c]] gamma [x](../a.md)"),
+        ]);
+        assert_eq!(i.snapshot().dump(), fresh_dump(&fs));
+        let steps = [
+            // Title vanishes: links to it re-resolve in notes that did not change.
+            ("b.md", "[[a]] beta"),
+            // Title appears elsewhere.
+            (
+                "d/c.md",
+                "---\ntitle: Fancy\ntopics: [x]\ncreated: 2026-02-03\n---\n[[b]]",
+            ),
+            ("a.md", "[[b]] [[Fancy]] [[nothing]] delta"),
+            ("d/c.md", "---\ntitle: Other\n---\n"),
+            ("b.md", "---\ntitle: Fancy\n---\n- [ ] t"),
+            ("a.md", ""),
+        ];
+        for (p, t) in steps {
+            let before = i.snapshot();
+            put(&fs, p, t);
+            assert!(i.apply(vec![IndexEvent::Changed(vp(p))]));
+            let after = i.snapshot();
+            assert_eq!(after.dump(), fresh_dump(&fs), "after {p}");
+            // Untouched notes stay shared.
+            let shared = after
+                .notes
+                .iter()
+                .zip(&before.notes)
+                .filter(|(a, b)| Arc::ptr_eq(a, b))
+                .count();
+            assert_eq!(shared, after.notes.len() - 1);
+        }
+    }
+
+    #[test]
+    fn mtime_only_change_and_batches_patch_too() {
+        let (fs, i) = setup(&[("a.md", "x [[b]]"), ("b.md", "y"), ("c.md", "z")]);
+        put(&fs, "a.md", "x [[b]]"); // same bytes, new mtime
+        i.apply(vec![IndexEvent::Changed(vp("a.md"))]);
+        assert_eq!(i.snapshot().dump(), fresh_dump(&fs));
+        put(&fs, "a.md", "new [[c]]");
+        put(&fs, "b.md", "[[a]] [[c]]");
+        put(&fs, "c.md", "---\ntitle: A\n---\n[[a]]");
+        i.apply(vec![
+            IndexEvent::Changed(vp("a.md")),
+            IndexEvent::Changed(vp("b.md")),
+            IndexEvent::Changed(vp("c.md")),
+        ]);
+        let s = i.snapshot();
+        assert_eq!(s.dump(), fresh_dump(&fs));
+        assert_eq!(s.term("new"), [0]);
     }
 }

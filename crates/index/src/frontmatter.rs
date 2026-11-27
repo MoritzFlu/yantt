@@ -1,9 +1,8 @@
 //! YAML frontmatter parsing with budgets. Never panics; invalid YAML yields default
 //! metadata plus an error message.
 
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_saphyr::options::{DuplicateKeyPolicy, Options};
-use std::collections::BTreeMap;
+use serde_saphyr::granit_parser::{Event, Parser, ScalarStyle, ScanError, Span};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::ops::Range;
 
@@ -87,7 +86,9 @@ pub struct Frontmatter {
     pub error: Option<String>,
 }
 
-/// Generic YAML value, scalars flattened to strings.
+/// Generic YAML value. Scalars keep their source text: the schema is never applied, so
+/// `yes`, `1.0`, `null` and `0x10` stay exactly as written (and `y`/`n` stay keys).
+#[derive(Clone)]
 enum Yv {
     Null,
     Scalar(String),
@@ -95,85 +96,139 @@ enum Yv {
     Map(Vec<(String, Yv)>),
 }
 
-struct YvVisitor;
-
-impl<'de> Visitor<'de> for YvVisitor {
-    type Value = Yv;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("any YAML value")
-    }
-    fn visit_unit<E>(self) -> Result<Yv, E> {
-        Ok(Yv::Null)
-    }
-    fn visit_none<E>(self) -> Result<Yv, E> {
-        Ok(Yv::Null)
-    }
-    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Yv, D::Error> {
-        d.deserialize_any(YvVisitor)
-    }
-    fn visit_bool<E>(self, v: bool) -> Result<Yv, E> {
-        Ok(Yv::Scalar(v.to_string()))
-    }
-    fn visit_i64<E>(self, v: i64) -> Result<Yv, E> {
-        Ok(Yv::Scalar(v.to_string()))
-    }
-    fn visit_u64<E>(self, v: u64) -> Result<Yv, E> {
-        Ok(Yv::Scalar(v.to_string()))
-    }
-    fn visit_i128<E>(self, v: i128) -> Result<Yv, E> {
-        Ok(Yv::Scalar(v.to_string()))
-    }
-    fn visit_u128<E>(self, v: u128) -> Result<Yv, E> {
-        Ok(Yv::Scalar(v.to_string()))
-    }
-    fn visit_f64<E>(self, v: f64) -> Result<Yv, E> {
-        Ok(Yv::Scalar(v.to_string()))
-    }
-    fn visit_str<E>(self, v: &str) -> Result<Yv, E> {
-        Ok(Yv::Scalar(v.to_owned()))
-    }
-    fn visit_string<E>(self, v: String) -> Result<Yv, E> {
-        Ok(Yv::Scalar(v))
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Yv, A::Error> {
-        let mut v = Vec::new();
-        while let Some(x) = a.next_element::<Yv>()? {
-            v.push(x);
+impl Yv {
+    fn size(&self) -> usize {
+        match self {
+            Yv::Null | Yv::Scalar(_) => 1,
+            Yv::Seq(v) => 1 + v.iter().map(Yv::size).sum::<usize>(),
+            Yv::Map(v) => 1 + v.iter().map(|(_, x)| 1 + x.size()).sum::<usize>(),
         }
-        Ok(Yv::Seq(v))
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Yv, A::Error> {
-        let mut v = Vec::new();
-        while let Some((k, x)) = a.next_entry::<Yv, Yv>()? {
-            let key = match k {
-                Yv::Scalar(s) => s,
-                _ => continue,
-            };
-            v.push((key, x));
-        }
-        Ok(Yv::Map(v))
     }
 }
 
-impl<'de> Deserialize<'de> for Yv {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Yv, D::Error> {
-        d.deserialize_any(YvVisitor)
+const MAX_DEPTH: usize = 16;
+const MAX_EVENTS: usize = 20_000;
+const MAX_NODES: usize = 10_000;
+
+/// Builds a [`Yv`] tree from parser events with depth, event and (alias-expanded) node
+/// budgets.
+struct Builder<'a, I> {
+    events: I,
+    seen: usize,
+    /// The last event had an empty source span (an omitted value).
+    empty: bool,
+    nodes: usize,
+    anchors: HashMap<usize, Yv>,
+    _p: std::marker::PhantomData<&'a ()>,
+}
+
+type Ev<'a> = (Event<'a>, Span);
+
+impl<'a, I: Iterator<Item = Result<Ev<'a>, ScanError>>> Builder<'a, I> {
+    fn next(&mut self) -> Result<Event<'a>, String> {
+        self.seen += 1;
+        if self.seen > MAX_EVENTS {
+            return Err("frontmatter has too many YAML events".into());
+        }
+        match self.events.next() {
+            Some(Ok((e, sp))) => {
+                self.empty = sp.is_empty();
+                Ok(e)
+            }
+            Some(Err(e)) => Err(first_line(&e.to_string())),
+            None => Err("unexpected end of YAML".into()),
+        }
+    }
+
+    fn count(&mut self, n: usize) -> Result<(), String> {
+        self.nodes += n;
+        if self.nodes > MAX_NODES {
+            Err("frontmatter has too many YAML nodes".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn value(&mut self, ev: Event<'a>, depth: usize) -> Result<Yv, String> {
+        if depth > MAX_DEPTH {
+            return Err("frontmatter is nested too deeply".into());
+        }
+        let (v, anchor) = match ev {
+            Event::Scalar(text, style, anchor, _) => {
+                self.count(1)?;
+                let v = if style == ScalarStyle::Plain && self.empty {
+                    Yv::Null
+                } else {
+                    Yv::Scalar(text.into_owned())
+                };
+                (v, anchor)
+            }
+            Event::SequenceStart(_, anchor, _) => {
+                self.count(1)?;
+                let mut items = Vec::new();
+                loop {
+                    match self.next()? {
+                        Event::SequenceEnd => break,
+                        e => items.push(self.value(e, depth + 1)?),
+                    }
+                }
+                (Yv::Seq(items), anchor)
+            }
+            Event::MappingStart(_, anchor, _) => {
+                self.count(1)?;
+                let mut items = Vec::new();
+                loop {
+                    let k = match self.next()? {
+                        Event::MappingEnd => break,
+                        e => self.value(e, depth + 1)?,
+                    };
+                    let e = self.next()?;
+                    let x = self.value(e, depth + 1)?;
+                    // Only scalar keys are kept.
+                    if let Yv::Scalar(key) = k {
+                        items.push((key, x));
+                    }
+                }
+                (Yv::Map(items), anchor)
+            }
+            Event::Alias(id) => {
+                let v = self
+                    .anchors
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| String::from("unknown YAML alias"))?;
+                self.count(v.size())?;
+                return Ok(v);
+            }
+            _ => return Err("unexpected YAML event".into()),
+        };
+        if anchor != 0 {
+            self.anchors.insert(anchor, v.clone());
+        }
+        Ok(v)
     }
 }
 
-fn options() -> Options {
-    let mut o = Options::default();
-    if let Some(b) = o.budget.as_mut() {
-        b.max_depth = 16;
-        b.max_aliases = 100;
-        b.max_anchors = 100;
-        b.max_events = 20_000;
-        b.max_nodes = 10_000;
-        b.max_total_scalar_bytes = MAX_BYTES;
-        b.flow_nesting_limit = 16;
+/// Parses the first YAML document of `yaml`.
+fn parse_yaml(yaml: &str) -> Result<Yv, String> {
+    let mut b = Builder {
+        events: Parser::new_from_str(yaml),
+        seen: 0,
+        empty: false,
+        nodes: 0,
+        anchors: HashMap::new(),
+        _p: std::marker::PhantomData,
+    };
+    loop {
+        match b.next()? {
+            Event::StreamStart => {}
+            Event::DocumentStart(..) => break,
+            Event::StreamEnd => return Ok(Yv::Null),
+            _ => return Err("unexpected YAML event".into()),
+        }
     }
-    o.duplicate_keys = DuplicateKeyPolicy::LastWins;
-    o
+    let first = b.next()?;
+    b.value(first, 0)
 }
 
 /// Splits off the first line of `s` at byte offset `at`; returns (line without
@@ -226,12 +281,9 @@ pub fn parse(text: &str) -> Frontmatter {
     if yaml.trim().is_empty() {
         return fm;
     }
-    match serde_saphyr::from_str_with_options::<Yv>(yaml, options()) {
-        Ok(v) => match meta_from(v) {
-            Ok(m) => fm.meta = m,
-            Err(e) => fm.error = Some(e),
-        },
-        Err(e) => fm.error = Some(first_line(&e.to_string())),
+    match parse_yaml(yaml).and_then(meta_from) {
+        Ok(m) => fm.meta = m,
+        Err(e) => fm.error = Some(e),
     }
     fm
 }
@@ -392,6 +444,42 @@ mod tests {
         assert!(t("---\ntopics: {a: b}\n---\n").is_empty());
         assert!(t("---\ntopics:\n---\n").is_empty());
         assert!(t("---\ntopics: \"\"\n---\n").is_empty());
+    }
+
+    #[test]
+    fn scalars_keep_their_source_text() {
+        let f = p("---\ntopics: [yes, no, 1.0, null, ~, 0x10, 1e3, True, 007, 'on', Off]\n---\n");
+        assert!(f.error.is_none());
+        assert_eq!(
+            f.meta.topics,
+            [
+                "yes", "no", "1.0", "null", "~", "0x10", "1e3", "True", "007", "on", "Off"
+            ]
+        );
+        let f = p("---\ntitle: 1.50\ntype: yes\ncreated: 2026-01-01\nflag: no\nn: 1_000\n---\n");
+        assert_eq!(f.meta.title.as_deref(), Some("1.50"));
+        assert_eq!(f.meta.type_.as_deref(), Some("yes"));
+        assert_eq!(f.meta.extra.get("flag").map(String::as_str), Some("no"));
+        assert_eq!(f.meta.extra.get("n").map(String::as_str), Some("1_000"));
+        assert_eq!(f.meta.created.map(|d| d.y), Some(2026));
+        let f = p("---\ntopics: 1.0\n---\n");
+        assert_eq!(f.meta.topics, ["1.0"]);
+    }
+
+    #[test]
+    fn y_and_n_stay_keys() {
+        let f = p("---\ny: 1\nn: 2\nyes: a\ntrue: b\n1: c\n---\n");
+        assert!(f.error.is_none());
+        let keys: Vec<_> = f.meta.extra.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["1", "n", "true", "y", "yes"]);
+        assert_eq!(f.meta.extra["y"], "1");
+    }
+
+    #[test]
+    fn aliases_resolve_and_bombs_are_refused() {
+        let f = p("---\nbase: &b [x, y]\ntopics: *b\n---\n");
+        assert_eq!(f.meta.topics, ["x", "y"]);
+        assert!(p("---\ntopics: *missing\n---\n").error.is_some());
     }
 
     #[test]

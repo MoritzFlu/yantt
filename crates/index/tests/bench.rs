@@ -272,15 +272,55 @@ fn bench_10k() {
         bytes >> 20,
         snap.dict.len()
     );
-    // Cost of one incremental update (derived maps are rebuilt on each swap).
-    let p = snap.notes[5000].path.clone();
-    let abs = p.to_path(tmp.path());
-    std::fs::write(&abs, "# changed\nnew words here\n").unwrap();
-    let t = Instant::now();
-    idx.apply(vec![yantt_index::IndexEvent::Changed(p)]);
-    println!(
-        "single-file update (apply + snapshot rebuild): {:?}",
+    // Incremental updates. An edit appends a line to a note (a link, a few words); a
+    // rewrite replaces the whole note, which retires all of its ~400 terms.
+    let edit = |k: usize, rewrite: bool| {
+        let p = idx.snapshot().notes[(k * 241 + 17) % 10_000].path.clone();
+        let abs = p.to_path(tmp.path());
+        let text = if rewrite {
+            format!("# changed {k}\nnew words here [[n{}]] {}\n", k * 7, c.mid)
+        } else {
+            let mut t = std::fs::read_to_string(&abs).unwrap();
+            let _ = write!(t, "\nedited {k} [[n{}]] {}\n", k * 7, c.mid);
+            t
+        };
+        std::fs::write(&abs, text).unwrap();
+        let t = Instant::now();
+        idx.apply(vec![yantt_index::IndexEvent::Changed(p)]);
         t.elapsed()
+    };
+    let edits: Vec<_> = (0..40).map(|k| edit(k, false)).collect();
+    let first = edits[0];
+    let update = p95(edits);
+    println!("single-file edit 10k: p95 {update:?} (first {first:?})");
+    let rewrites: Vec<_> = (100..140).map(|k| edit(k, true)).collect();
+    let rewrite = p95(rewrites);
+    println!("single-file rewrite 10k: p95 {rewrite:?}");
+    let paths: Vec<_> = (0..100usize)
+        .map(|k| idx.snapshot().notes[(k * 97 + 3) % 10_000].path.clone())
+        .collect();
+    for (k, p) in paths.iter().enumerate() {
+        std::fs::write(
+            p.to_path(tmp.path()),
+            format!("# batch {k}\nother words {} [[n{}]]\n", c.rare, k * 11),
+        )
+        .unwrap();
+    }
+    let t = Instant::now();
+    idx.apply(
+        paths
+            .into_iter()
+            .map(yantt_index::IndexEvent::Changed)
+            .collect(),
+    );
+    println!("batch of 100 changed files 10k: {:?}", t.elapsed());
+    assert!(
+        update < Duration::from_millis(5),
+        "single-file edit p95 {update:?}"
+    );
+    assert!(
+        rewrite < Duration::from_millis(10),
+        "single-file rewrite p95 {rewrite:?}"
     );
 
     let res = run_queries(&idx, &c, 40);
