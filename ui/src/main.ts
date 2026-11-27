@@ -1,0 +1,2 @@
+export {};
+document.getElementById("app");
