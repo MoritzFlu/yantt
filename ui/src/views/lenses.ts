@@ -3,6 +3,7 @@ import { dispatch } from "../ipc";
 import { invalidateNotes, listFacets, listNotes, type FacetList, type NoteList } from "../notes/cache";
 import { openQuickInput, type Item } from "../shell/quickinput";
 import { BASE_TYPES } from "../commands/capture";
+import { anchorOf, isMenuKey } from "../shell/contextmenu";
 import { toast } from "../shell/toast";
 import { relativeTime } from "../util/time";
 
@@ -52,7 +53,7 @@ export const UNTAGGED = "untagged";
 const TRIAGE_KEYS: Record<string, string> = { t: "Set type", "#": "Add topic", m: "Move to folder" };
 type Triage = "t" | "#" | "m";
 
-function errText(e: unknown): string {
+export function errText(e: unknown): string {
   return e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e);
 }
 
@@ -101,6 +102,7 @@ export class LensPanel {
     parent: HTMLElement,
     private readonly deps: LensDeps,
     private readonly open: (path: string) => void,
+    private readonly onMenu: (row: HTMLElement, at: { x: number; y: number }) => void = () => {},
   ) {
     this.el = document.createElement("div");
     this.el.className = "y-lens-panel";
@@ -126,6 +128,13 @@ export class LensPanel {
       if (row) void this.activate(row);
     });
     this.tree.addEventListener("keydown", (e) => void this.onKey(e));
+    this.tree.addEventListener("contextmenu", (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
+      if (!row?.dataset.path) return;
+      e.preventDefault();
+      this.select(row);
+      this.onMenu(row, { x: e.clientX, y: e.clientY });
+    });
   }
 
   get current(): NoteLens {
@@ -404,6 +413,11 @@ export class LensPanel {
     if (this.lens === "Inbox" && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() in TRIAGE_KEYS && cur?.dataset.path) {
       e.preventDefault();
       await this.triage(e.key.toLowerCase() as Triage);
+      return;
+    }
+    if (isMenuKey(e) && cur?.dataset.path) {
+      e.preventDefault();
+      this.onMenu(cur, anchorOf(cur));
       return;
     }
     switch (e.key) {

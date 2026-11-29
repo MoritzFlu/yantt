@@ -13,6 +13,7 @@ mod journal;
 mod layouts;
 mod metrics;
 mod post_lock;
+mod reveal;
 pub mod socket;
 pub mod state;
 pub mod usercmd;

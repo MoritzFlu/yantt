@@ -5,13 +5,20 @@ import { commands, runCommand, views, type View } from "../registry";
 import { mutedMessage } from "../shell/dom";
 import { toast } from "../shell/toast";
 import { listFacets, onNotesChange } from "../notes/cache";
-import { LENS_NAMES, LensPanel, defaultLensDeps, type Lens, type LensDeps } from "./lenses";
+import { anchorOf, isMenuKey } from "../shell/contextmenu";
+import { createNameField } from "../shell/namefield";
+import { validateNoteName } from "../shell/newnote";
+import { defaultFileOps, showFileMenu, type FileOps } from "./filemenu";
+import { openFieldPopover } from "../shell/namefield";
+import { LENS_NAMES, LensPanel, errText, defaultLensDeps, type Lens, type LensDeps } from "./lenses";
 
 export interface ExplorerDeps {
   list(dir: string | null): Promise<DirEntry[]>;
   open(path: string): void;
   /** Index data for the Topics / Types / Inbox / Recent lenses. */
   lens?: LensDeps;
+  /** Side effects of the context menu (rename, move, file manager, clipboard). */
+  ops?: FileOps;
 }
 
 export const openRequests = new EventTarget();
@@ -73,7 +80,7 @@ export class ExplorerTree {
     this.tree.setAttribute("role", "tree");
     this.tree.className = "y-tree";
     root.append(strip, this.tree);
-    this.lensPanel = new LensPanel(root, deps.lens ?? defaultLensDeps, (p) => deps.open(p));
+    this.lensPanel = new LensPanel(root, deps.lens ?? defaultLensDeps, (p) => deps.open(p), (row, at) => this.lensMenu(row, at));
     this.offNotes = onNotesChange(() => {
       void this.updateInboxBadge();
       if (this.lens !== "Folders") void this.lensPanel.refresh();
@@ -84,6 +91,84 @@ export class ExplorerTree {
       if (row) void this.activate(row);
     });
     this.tree.addEventListener("keydown", (e) => void this.onKey(e));
+    this.tree.addEventListener("contextmenu", (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
+      if (!row) return;
+      e.preventDefault();
+      this.select(row);
+      this.menu(row, { x: e.clientX, y: e.clientY });
+    });
+  }
+
+  /** The folder of the selected row (the row itself for a folder), or null for none / the root. */
+  selectedFolder(): string | null {
+    const row = this.selected;
+    if (!row || !row.isConnected) return null;
+    const p = row.dataset.path!;
+    if (row.dataset.dir) return p;
+    return p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : null;
+  }
+
+  private ops(): FileOps {
+    return this.deps.ops ?? defaultFileOps;
+  }
+
+  private menu(row: HTMLElement, at: { x: number; y: number }): void {
+    showFileMenu({ path: row.dataset.path!, isDir: !!row.dataset.dir }, at, { rename: () => this.startRename(row), returnFocus: row }, this.ops());
+  }
+
+  private lensMenu(row: HTMLElement, at: { x: number; y: number }): void {
+    const path = row.dataset.path!;
+    showFileMenu(
+      { path, isDir: false },
+      at,
+      {
+        returnFocus: row,
+        rename: () => {
+          const file = path.slice(path.lastIndexOf("/") + 1);
+          openFieldPopover({ placeholder: "New name", initial: file.replace(/\.md$/i, ""), submit: (raw) => this.renameTo(path, raw) }, at);
+        },
+      },
+      this.ops(),
+    );
+  }
+
+  /** Renames the note at `path` to `raw` (same folder); returns an error message or null. */
+  private async renameTo(path: string, raw: string): Promise<string | null> {
+    const v = validateNoteName(raw);
+    if (!v.ok) return v.error;
+    const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
+    const to = dir + v.name;
+    if (to === path) return null;
+    try {
+      await this.ops().move(path, to);
+    } catch (e) {
+      const m = errText(e);
+      return /exists|conflict/i.test(m) ? `${v.name} already exists here` : m;
+    }
+    void this.refresh();
+    return null;
+  }
+
+  private startRename(row: HTMLElement): void {
+    const nameEl = row.querySelector<HTMLElement>(".y-tree-name");
+    if (!nameEl || row.dataset.dir) return;
+    const path = row.dataset.path!;
+    const field = createNameField({
+      placeholder: "New name",
+      initial: nameEl.textContent ?? "",
+      submit: (raw) => this.renameTo(path, raw),
+      onClose: () => {
+        field.el.remove();
+        nameEl.hidden = false;
+        if (row.isConnected) row.focus();
+      },
+    });
+    field.el.addEventListener("click", (e) => e.stopPropagation());
+    nameEl.hidden = true;
+    nameEl.after(field.el);
+    field.focus();
+    field.input.select();
   }
 
   async load(): Promise<void> {
@@ -276,6 +361,11 @@ export class ExplorerTree {
     const rows = this.visible();
     if (rows.length === 0) return;
     const cur = this.selected && rows.includes(this.selected) ? this.selected : null;
+    if (isMenuKey(e) && cur) {
+      e.preventDefault();
+      this.menu(cur, anchorOf(cur));
+      return;
+    }
     const i = cur ? rows.indexOf(cur) : -1;
     const go = (n: number) => {
       e.preventDefault();
@@ -321,6 +411,11 @@ export function setExplorerVaultReady(ready: boolean): void {
 }
 
 let current: ExplorerTree | null = null;
+
+/** The Explorer's selected folder (see `ExplorerTree.selectedFolder`); null without a tree. */
+export function explorerSelectedFolder(): string | null {
+  return current?.selectedFolder() ?? null;
+}
 
 export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
   views.register("explorer", () => {

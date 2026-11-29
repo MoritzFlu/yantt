@@ -108,6 +108,8 @@ pub struct AppState {
     pub started: Instant,
     /// Reads the clipboard image as PNG bytes (replaceable in tests).
     pub clipboard: Mutex<ClipboardFn>,
+    /// Launches the file manager for "Show in File Manager" (replaceable in tests).
+    pub(crate) opener: Mutex<Arc<dyn crate::reveal::Runner>>,
     /// Event sink; a no-op until `main` installs the Tauri emitter. Behind a lock
     /// because Tauri's handle only exists once the app is being set up.
     emit: Mutex<EmitFn>,
@@ -169,6 +171,7 @@ impl AppState {
             metrics: Mutex::new(Vec::new()),
             started: Instant::now(),
             clipboard: Mutex::new(crate::clipboard::read_clipboard_png),
+            opener: Mutex::new(Arc::new(crate::reveal::RealRunner)),
             emit: Mutex::new(Arc::new(|_| {})),
             watcher: Mutex::new(None),
             index: Mutex::new(None),

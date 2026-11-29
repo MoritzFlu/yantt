@@ -77,6 +77,9 @@ pub enum Cmd {
     /// Make sure a configuration file exists (writing a commented default) and
     /// return its absolute path.
     OpenConfigFile { which: ConfigFileKind },
+    /// Show a file or folder of the vault in the system file manager (D-Bus
+    /// `FileManager1`, then `xdg-open` of the parent folder). Replies `ok`.
+    ShowInFileManager { path: VaultPath },
     /// Run the user command `name` without a shell. `file` is the active note,
     /// `selection` the selected text; both fill `{file}` and `{selection}`.
     /// Replies `Ok` at once; the result arrives as `commandFinished`.

@@ -91,6 +91,11 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             file,
             selection,
         } => return crate::usercmd::run_user_command(app, &name, file, selection),
+        Cmd::ShowInFileManager { path } => {
+            ensure_open(app);
+            crate::reveal::handle(app, &path)?;
+            return Ok(Reply::Ok);
+        }
         Cmd::GetMetrics => {
             let (own, total) = crate::metrics::total_rss_kib();
             let mut entries = vec![
@@ -401,6 +406,7 @@ fn execute(
         | Cmd::GetConfig
         | Cmd::ListThemes
         | Cmd::OpenConfigFile { .. }
+        | Cmd::ShowInFileManager { .. }
         | Cmd::RunUserCommand { .. }
         | Cmd::Search { .. }
         | Cmd::ListNotes

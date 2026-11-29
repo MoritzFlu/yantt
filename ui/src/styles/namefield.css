@@ -1,0 +1,111 @@
+.y-namefield {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.y-namefield-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 3px 8px;
+  background: var(--y-ui-bg-inset);
+  color: var(--y-ui-fg);
+  border: 1px solid var(--y-ui-border);
+  border-radius: 4px;
+  font: 13px Inter, system-ui, sans-serif;
+  outline: none;
+}
+.y-namefield-input:focus-visible {
+  border-color: var(--y-accent);
+}
+.y-namefield-input[aria-invalid="true"] {
+  border-color: var(--y-diag-error);
+}
+.y-namefield-error {
+  color: var(--y-diag-error);
+  font-size: 12px;
+  padding: 2px 8px;
+}
+.y-popover {
+  position: fixed;
+  z-index: 1000;
+  width: 300px;
+  padding: 6px;
+  background: var(--y-ui-bg);
+  border: 1px solid var(--y-ui-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--y-ui-fg) 25%, transparent);
+}
+.y-newnote-actions {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 6px;
+  gap: 4px;
+}
+.y-newnote-actions[hidden] {
+  display: none;
+}
+.y-newnote-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--y-ui-fg-muted);
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  font: 16px/1 Inter, system-ui, sans-serif;
+}
+.y-newnote-btn:hover,
+.y-newnote-btn:focus-visible {
+  background: var(--y-ui-bg-inset);
+  color: var(--y-ui-fg);
+}
+.y-newnote-actions .y-namefield {
+  width: 200px;
+}
+.y-newnote-actions .y-namefield-error {
+  position: absolute;
+  top: 100%;
+  right: 4px;
+  z-index: 50;
+  background: var(--y-ui-bg);
+  border: 1px solid var(--y-diag-error);
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.y-newnote-actions {
+  position: relative;
+}
+.y-welcome {
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.y-welcome .y-namefield {
+  width: min(320px, 80%);
+}
+.y-tree-row .y-namefield {
+  flex: 1;
+  position: relative;
+  margin-right: 6px;
+}
+.y-tree-row .y-namefield-input {
+  padding: 1px 6px;
+}
+.y-tree-row .y-namefield-error {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 50;
+  background: var(--y-ui-bg);
+  border: 1px solid var(--y-diag-error);
+  border-radius: 4px;
+  white-space: nowrap;
+}
