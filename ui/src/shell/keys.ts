@@ -59,6 +59,23 @@ export function bindingFor(id: string): string | undefined {
   return undefined;
 }
 
+/** Whether the focus is inside a terminal (an xterm container marked `.y-term`). */
+export function inTerminal(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(".y-term") !== null;
+}
+
+/**
+ * D49 key policy for a focused terminal: the terminal gets every key (readline's
+ * Alt+B/F/D, Ctrl+K, Ctrl+W, ...) except Ctrl+Shift+* chords (Ctrl+Shift+C/V are
+ * copy and paste of the terminal itself) and the keys of commands flagged `global`
+ * (the palette and quick open).
+ */
+export function terminalKeyPolicy(e: KeyboardEvent): "app" | "terminal" {
+  if (e.ctrlKey && e.shiftKey && !e.altKey && !MODIFIER_KEYS.has(e.key)) return "app";
+  const id = keyTable().get(normalise(e));
+  return id !== undefined && commands.get(id)?.global === true ? "app" : "terminal";
+}
+
 /** How long the first stroke of a chord (Ctrl+K) waits for the second. */
 export const CHORD_TIMEOUT_MS = 1500;
 const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph"]);
@@ -88,6 +105,7 @@ export function disarmChord(): void {
 export function handleKey(e: KeyboardEvent): boolean {
   if (e.isComposing || e.keyCode === 229) return false;
   if (MODIFIER_KEYS.has(e.key)) return false;
+  if (inTerminal(e.target) && terminalKeyPolicy(e) === "terminal") return false;
   const stroke = normalise(e);
   const table = keyTable();
   if (armed) {

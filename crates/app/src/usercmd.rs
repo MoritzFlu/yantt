@@ -7,6 +7,15 @@
 //! literally. The process is started with `std::process::Command` directly, in
 //! its own process group, and the whole group is killed on timeout.
 //!
+//! `output = "terminal"` only changes where the captured output is shown: a
+//! read-only tab (xterm with stdin disabled) in the terminal panel. No PTY is
+//! involved, so this is not the integrated terminal and nothing can be typed to
+//! the command. Shell boundary (invariant 20): YANTT never builds a shell command
+//! line. The integrated terminal (`terminal.rs`) is an interactive shell the user
+//! drives; YANTT writes no Enter or other control input into it, only sanitised
+//! pastes (for "Claude: Send Selection"), and starts programs such as `claude` as
+//! the PTY's own argument vector.
+//!
 //! A selection that starts with `-` would be read as an option by most programs;
 //! it is refused as the start of an argument unless the template has `--` before it.
 
