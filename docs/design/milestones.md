@@ -18,6 +18,7 @@ vcs (git CLI subprocess, repo map), ops (shared operations for CLI/socket/MCP), 
 - M1 (L) external edits: watcher, DiskState incl. Markers, Moved, settle check, journal, seen marks, palette, keymap, user commands, user.css, tabs/split, named layouts. Exit: state-machine property tests; agent edit highlighted < 1 s; race tests no loss.
 - M2 (M) live preview, outline, KaTeX/code highlighting, focus mode, reflow command. Exit: < 16 ms keystroke on 5k lines; reflow corpus.
 - M3 (L) index + agent ops: Extractors (links, tasks, citekeys), faceted + date search, ops + CLI, socket, capture/inbox, templates (#1), quick-open, wiki-links + [[ autocomplete + backlinks + rename fix-ups. Exit: 10k search < 100 ms; CLI golden tests; stale-hash refusal.
+- Planned: user feedback round 1 (fb1, branch fb1-feedback on m3-index-ops, before/alongside M4): F1 reopen closed side panels, F4 Explorer context menu incl. show in file manager, F2 new-note field in the editor, F3 distinct visual identity (not 1:1 VS Code).
 - M4 (L) git + Overleaf. Exit: nested-repo integration tests; conflicting pull → Markers, nothing lost; shared never auto-pushed; Overleaf round-trip.
 - M5 (M) terminal, send selection to Claude, Zotero @ + hover + literature note.
 - M6 (M) runner; plots, lint, exports (.bib, Pandoc/LaTeX → Overleaf folder), task rollup, image paste/resize.
