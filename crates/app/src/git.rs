@@ -150,6 +150,8 @@ pub struct GitHost {
     next_flush: AtomicU64,
     flush_timeout: Mutex<Duration>,
     factory: Mutex<Option<GitFactory>>,
+    /// Test override of the Overleaf options (helper, URL allowlist).
+    overleaf: Mutex<Option<yantt_vcs::overleaf::Opts>>,
     activity: Mutex<Option<Instant>>,
     epoch: AtomicU64,
     status_pending: AtomicBool,
@@ -165,6 +167,7 @@ impl Default for GitHost {
             next_flush: AtomicU64::new(1),
             flush_timeout: Mutex::new(FLUSH_TIMEOUT),
             factory: Mutex::default(),
+            overleaf: Mutex::default(),
             activity: Mutex::default(),
             epoch: AtomicU64::new(0),
             status_pending: AtomicBool::new(false),
@@ -183,6 +186,25 @@ impl GitHost {
     #[cfg(test)]
     pub(crate) fn set_flush_timeout(&self, d: Duration) {
         *lock(&self.flush_timeout) = d;
+    }
+
+    /// Replaces the Overleaf options (tests: file:// remote, store helper).
+    #[cfg(test)]
+    pub(crate) fn set_overleaf_opts(&self, o: Option<yantt_vcs::overleaf::Opts>) {
+        *lock(&self.overleaf) = o;
+    }
+
+    fn overleaf_opts(&self) -> yantt_vcs::overleaf::Opts {
+        if let Some(o) = lock(&self.overleaf).clone() {
+            return o;
+        }
+        let git: GitFactory = lock(&self.factory)
+            .clone()
+            .unwrap_or_else(|| Arc::new(|p: &Path| Git::new(p)));
+        yantt_vcs::overleaf::Opts {
+            git,
+            ..Default::default()
+        }
     }
 
     fn runner(&self, path: &Path) -> Git {
@@ -925,6 +947,66 @@ fn do_abort(app: &AppState, key: &str) -> Result<String, UiError> {
     })
 }
 
+/// Clones an Overleaf project. The token is handed to the credential helper and
+/// appears in no event, error or log.
+fn do_overleaf_add(
+    app: &AppState,
+    url: &str,
+    name: &str,
+    token: &yantt_core_types::Secret,
+) -> Result<String, UiError> {
+    let root =
+        vault_root(app).ok_or_else(|| err(UiErrorKind::NoVault, "no notes folder is open"))?;
+    if lock(&app.git.st).disabled {
+        return Err(err(
+            UiErrorKind::Git,
+            "git is not available (missing or too old)",
+        ));
+    }
+    let _guard = match app.git.op_lock.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(busy_error()),
+    };
+    let opts = app.git.overleaf_opts();
+    let added = yantt_vcs::overleaf::add(&root, url, name, token.expose(), &opts)
+        .map_err(|e| ui_error(&e))?;
+    reload_map(app);
+    refresh_status(app);
+    if let Some(message) = added.warning {
+        (app.emitter())(CoreEvent::Toast { message });
+    }
+    Ok(format!("added {}", added.path))
+}
+
+fn do_overleaf_push(app: &AppState, key: &str, message: &str) -> Result<String, UiError> {
+    if message.trim().is_empty() {
+        return Err(err(UiErrorKind::Git, "the commit message is empty"));
+    }
+    match repo_of(app, key) {
+        Some((_, spec, _)) if spec.kind != yantt_vcs::Kind::Overleaf => {
+            return Err(err(
+                UiErrorKind::Git,
+                format!("{key} is not an Overleaf repository"),
+            ));
+        }
+        _ => {}
+    }
+    run_op(app, key, true, "export", |r, _, op| {
+        match yantt_vcs::overleaf::push_export(r, &[], message) {
+            Ok(Some(sha)) => Ok(format!("pushed {}", &sha[..sha.len().min(10)])),
+            Ok(None) => Ok("pushed".to_owned()),
+            Err(e) => {
+                if matches!(e, VcsError::Unresolved(_)) {
+                    // The merge stays: the markers are shown like after a pull.
+                    op.set("merge");
+                }
+                Err(e)
+            }
+        }
+    })
+}
+
 fn enable_backup(app: &AppState) -> Result<(), UiError> {
     let root =
         vault_root(app).ok_or_else(|| err(UiErrorKind::NoVault, "no notes folder is open"))?;
@@ -983,6 +1065,12 @@ pub(crate) fn handle_cmd(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         Cmd::GitMarkResolved { root, path } => drop(do_mark(app, &norm(&root), &path)?),
         Cmd::GitCompleteMerge { root, message } => drop(do_complete(app, &norm(&root), &message)?),
         Cmd::GitAbortMerge { root } => drop(do_abort(app, &norm(&root))?),
+        Cmd::OverleafAdd { url, name, token } => {
+            drop(do_overleaf_add(app, &url, &name, &token)?);
+        }
+        Cmd::OverleafPush { root, message } => {
+            drop(do_overleaf_push(app, &norm(&root), &message)?);
+        }
         _ => return Err(err(UiErrorKind::Internal, "not a git command")),
     }
     Ok(Reply::GitStatus {
@@ -1060,6 +1148,37 @@ pub(crate) fn handle_request(
         R::GitPush { repo } => {
             let k = pick_repo(app, repo.as_deref())?;
             do_push(app, &k).map_err(|e| ops_err(&e))?
+        }
+        R::OverleafAdd { url, name, token } => {
+            do_overleaf_add(app, &url, name.as_deref().unwrap_or(""), &token)
+                .map_err(|e| ops_err(&e))?
+        }
+        R::OverleafPush { repo, message } => {
+            let k = match repo.as_deref() {
+                Some(r) => pick_repo(app, Some(r))?,
+                None => {
+                    let st = lock(&app.git.st);
+                    let mut ks = st
+                        .repos
+                        .iter()
+                        .filter(|(_, r)| r.spec.kind == yantt_vcs::Kind::Overleaf)
+                        .map(|(k, _)| k.clone());
+                    match (ks.next(), ks.next()) {
+                        (Some(k), None) => k,
+                        (None, _) => {
+                            return Err(OpsError::Invalid {
+                                msg: "this vault has no Overleaf repository".into(),
+                            });
+                        }
+                        _ => {
+                            return Err(OpsError::Invalid {
+                                msg: "several Overleaf repositories: use --repo".into(),
+                            });
+                        }
+                    }
+                }
+            };
+            do_overleaf_push(app, &k, &message).map_err(|e| ops_err(&e))?
         }
         _ => {
             return Err(OpsError::Invalid {

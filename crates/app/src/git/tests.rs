@@ -665,3 +665,101 @@ fn user_commit_and_push_on_a_shared_style_request() {
     assert_eq!(e.kind, UiErrorKind::NotFound);
     let _ = &fx.remote;
 }
+
+#[test]
+fn overleaf_add_and_push_keep_the_token_out_of_everything() {
+    use yantt_core_types::Secret;
+    use yantt_vcs::cred::Helper;
+    const TOKEN: &str = "olp_APP_SECRET_token_42";
+    let (fx, _) = Fx::backup(true);
+    // A bare repository stands in for Overleaf.
+    let ol = fx.sb.bare("ol.git");
+    let seed = fx.sb.clone_of(&ol, "olseed");
+    commit_push(&seed, "main.tex", "hello\n", "init");
+    let store = fx.sb.dir.path().join("state/yantt/git-credentials");
+    let sb = Arc::clone(&fx.sb);
+    fx.app
+        .git
+        .set_overleaf_opts(Some(yantt_vcs::overleaf::Opts {
+            git: Arc::new(move |p: &Path| sb.git(p)),
+            helper: Some(Helper::Store(store.clone())),
+            extra_url_prefixes: vec!["file://".into()],
+        }));
+
+    // The real URL form is enforced by the command; the error holds no token.
+    let e = fx
+        .dispatch(Cmd::OverleafAdd {
+            url: "https://example.org/x".into(),
+            name: "x".into(),
+            token: Secret::new(TOKEN),
+        })
+        .unwrap_err();
+    assert!(!format!("{e:?}").contains(TOKEN));
+
+    let cmd = Cmd::OverleafAdd {
+        url: ol.clone(),
+        name: "Paper One".into(),
+        token: Secret::new(TOKEN),
+    };
+    assert!(!format!("{cmd:?}").contains(TOKEN), "Debug must redact");
+    let reply = fx.dispatch(cmd).unwrap();
+    let repos = match reply {
+        Reply::GitStatus { repos } => repos,
+        r => panic!("{r:?}"),
+    };
+    let st = repos
+        .iter()
+        .find(|r| r.root == "overleaf/paper-one")
+        .expect("registered");
+    assert_eq!(st.mode, yantt_core_types::GitMode::Shared);
+    assert_eq!(st.kind, yantt_core_types::GitKind::Overleaf);
+    assert!(fx.vault.join("overleaf/paper-one/main.tex").is_file());
+    // The plaintext warning is a toast.
+    assert!(
+        fx.events()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::Toast { message } if message.contains("plain text")))
+    );
+
+    // Export: user message, pulled and pushed.
+    let clone = Repo::new(fx.sb.git(&fx.vault.join("overleaf/paper-one")));
+    for (k, v) in [("user.name", "T"), ("user.email", "t@example.com")] {
+        clone.git().run(&["config", k, v], K::Local, None).unwrap();
+    }
+    std::fs::write(
+        fx.vault.join("overleaf/paper-one/main.tex"),
+        "hello\nmore\n",
+    )
+    .unwrap();
+    fx.dispatch(Cmd::OverleafPush {
+        root: "overleaf/paper-one".into(),
+        message: "export from yantt".into(),
+    })
+    .unwrap();
+    let log = fx
+        .sb
+        .git(&fx.sb.dir.path().join("ol.git"))
+        .run_text(&["log", "-1", "--format=%s"], K::Local)
+        .unwrap();
+    assert_eq!(log, "export from yantt");
+
+    // A plain repo is not an Overleaf repo.
+    assert!(
+        fx.dispatch(Cmd::OverleafPush {
+            root: ".".into(),
+            message: "x".into()
+        })
+        .is_err()
+    );
+
+    // No event, config or note file holds the token (the 0600 store file does).
+    assert!(!format!("{:?}", fx.events()).contains(TOKEN));
+    for f in [
+        fx.vault.join(".notes.toml"),
+        fx.vault.join(".git/config"),
+        fx.vault.join("overleaf/paper-one/.git/config"),
+    ] {
+        assert!(!read(&f).contains(TOKEN), "{}", f.display());
+    }
+    assert!(read(&store).contains(TOKEN));
+}

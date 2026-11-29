@@ -201,6 +201,24 @@ pub enum Request {
         #[serde(default)]
         repo: Option<String>,
     },
+    /// Clone an Overleaf project into `overleaf/<name>` (shared repository).
+    OverleafAdd {
+        /// `https://git.overleaf.com/<project id>`.
+        url: String,
+        /// Directory name (default: the project id).
+        #[serde(default)]
+        name: Option<String>,
+        /// Overleaf git authentication token.
+        token: yantt_core_types::Secret,
+    },
+    /// Pull, commit all changes of an Overleaf repository and push.
+    OverleafPush {
+        /// Repository (absent: the only Overleaf repository).
+        #[serde(default)]
+        repo: Option<String>,
+        /// Commit message.
+        message: String,
+    },
 }
 
 impl Request {
@@ -208,7 +226,12 @@ impl Request {
     pub fn is_git(&self) -> bool {
         matches!(
             self,
-            Self::GitStatus | Self::GitCommit { .. } | Self::GitPull { .. } | Self::GitPush { .. }
+            Self::GitStatus
+                | Self::GitCommit { .. }
+                | Self::GitPull { .. }
+                | Self::GitPush { .. }
+                | Self::OverleafAdd { .. }
+                | Self::OverleafPush { .. }
         )
     }
 }

@@ -5,12 +5,12 @@ mod transport;
 
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
-use std::io::{IsTerminal, Read, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use transport::{Transport, TransportError};
-use yantt_core_types::{ContentHash, VaultPath};
+use yantt_core_types::{ContentHash, Secret, VaultPath};
 use yantt_index::Index;
 use yantt_ops::{MetaValue, OpsCtx, OpsError, Request, Response, handle};
 use yantt_vault::Vault;
@@ -160,6 +160,32 @@ enum Cmd {
         #[arg(long, global = true, value_name = "PATH")]
         repo: Option<String>,
     },
+    /// Overleaf projects as shared git repositories (needs Overleaf's git integration).
+    Overleaf {
+        #[command(subcommand)]
+        cmd: OverleafCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum OverleafCmd {
+    /// Clone an Overleaf project into overleaf/<name>. The authentication token
+    /// is read from stdin, or asked for without echo on a terminal.
+    Add {
+        /// https://git.overleaf.com/<project id>
+        url: String,
+        /// Directory name (default: the project id).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Pull, commit all changes of an Overleaf repository and push.
+    Push {
+        /// Repository, relative to the vault (default: the only Overleaf one).
+        root: Option<String>,
+        /// Commit message.
+        #[arg(short, long)]
+        message: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -266,6 +292,44 @@ fn read_stdin() -> Result<String, Fail> {
     Ok(s)
 }
 
+/// The Overleaf token: one line from stdin; on a terminal asked without echo.
+fn read_token() -> Result<yantt_core_types::Secret, Fail> {
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    let stdin = std::io::stdin();
+    let saved = stdin
+        .is_terminal()
+        .then(|| tcgetattr(&stdin).ok())
+        .flatten();
+    if let Some(t) = &saved {
+        eprint!("Overleaf git authentication token (hidden): ");
+        let mut quiet = t.clone();
+        quiet.local_modes.remove(LocalModes::ECHO);
+        let _ = tcsetattr(&stdin, OptionalActions::Flush, &quiet);
+    }
+    let mut line = String::new();
+    let read = stdin.lock().read_line(&mut line);
+    if let Some(t) = &saved {
+        let _ = tcsetattr(&stdin, OptionalActions::Flush, t);
+        eprintln!();
+    }
+    read.map_err(|e| Fail(format!("stdin: {e}"), EXIT_IO))?;
+    let token = Secret::new(line.trim());
+    wipe(line);
+    if token.expose().is_empty() {
+        return Err(Fail(
+            "no token given (read from stdin)".into(),
+            EXIT_INVALID,
+        ));
+    }
+    Ok(token)
+}
+
+fn wipe(s: String) {
+    let mut b = s.into_bytes();
+    b.fill(0);
+    std::hint::black_box(&b);
+}
+
 fn build_request(cli: &Cli) -> Result<Option<Request>, Fail> {
     Ok(Some(match &cli.cmd {
         Cmd::Search { query } => Request::Search {
@@ -347,6 +411,17 @@ fn build_request(cli: &Cli) -> Result<Option<Request>, Fail> {
             title: title.clone(),
         },
         Cmd::Context => return Ok(None),
+        Cmd::Overleaf { cmd } => match cmd {
+            OverleafCmd::Add { url, name } => Request::OverleafAdd {
+                url: url.clone(),
+                name: name.clone(),
+                token: read_token()?,
+            },
+            OverleafCmd::Push { root, message } => Request::OverleafPush {
+                repo: root.clone(),
+                message: message.clone(),
+            },
+        },
         Cmd::Git { cmd, repo } => match cmd {
             GitCmd::Status => Request::GitStatus,
             GitCmd::Commit { message } => Request::GitCommit {

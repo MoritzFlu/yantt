@@ -81,3 +81,37 @@ fn missing_identity_says_how_to_set_it() {
     let e = String::from_utf8_lossy(&o.stderr);
     assert!(e.contains("user.name") && e.contains("git config"), "{e}");
 }
+
+#[test]
+fn overleaf_add_refuses_other_urls_and_never_echoes_the_token() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let vault = t.path().join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    git(&vault, &home, &["init", "-q", "-b", "main"]);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_yantt"));
+    env(&mut c, &home);
+    let mut child = c
+        .env("YANTT_VAULT", &vault)
+        .args(["overleaf", "add", "file:///nowhere", "--name", "x"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"olp_CLI_SECRET\n")
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(!o.status.success());
+    let all = format!("{}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+    assert!(all.contains("not an Overleaf git URL"), "{all}");
+    assert!(!all.contains("olp_CLI_SECRET"));
+    assert!(!vault.join("overleaf").exists());
+}

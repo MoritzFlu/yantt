@@ -19,7 +19,7 @@ yantt-index = { path = "../index" }
 yantt-ops = { path = "../ops" }
 clap = { workspace = true }
 serde_json = { workspace = true }
-rustix = { workspace = true }
+rustix = { workspace = true, features = ["termios"] }
 
 [dev-dependencies]
 trycmd = { workspace = true }

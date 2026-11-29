@@ -6,8 +6,10 @@
 //! Credentials never appear in argv, environment or logs; callers hand them to
 //! git on stdin ([`run::Git::exec`]).
 
+pub mod cred;
 pub mod exclude;
 pub mod ops;
+pub mod overleaf;
 pub mod repo;
 pub mod run;
 pub mod status;
@@ -51,6 +53,9 @@ pub enum VcsError {
     /// Completing a merge while files are still unmerged.
     #[error("unresolved conflicts: {}", .0.join(", "))]
     Unresolved(Vec<String>),
+    /// Overleaf refused access (plan without git integration, or no permission).
+    #[error("{0}")]
+    PremiumRequired(String),
     /// Unexpected git output.
     #[error("unexpected git output: {0}")]
     Parse(String),

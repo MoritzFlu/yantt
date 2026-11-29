@@ -123,6 +123,8 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         | Cmd::GitMarkResolved { .. }
         | Cmd::GitCompleteMerge { .. }
         | Cmd::GitAbortMerge { .. }
+        | Cmd::OverleafAdd { .. }
+        | Cmd::OverleafPush { .. }
         | Cmd::FlushDone { .. } => {
             ensure_open(app);
             return crate::git::handle_cmd(app, cmd);
@@ -476,6 +478,8 @@ fn execute(
         | Cmd::GitMarkResolved { .. }
         | Cmd::GitCompleteMerge { .. }
         | Cmd::GitAbortMerge { .. }
+        | Cmd::OverleafAdd { .. }
+        | Cmd::OverleafPush { .. }
         | Cmd::FlushDone { .. } => unreachable!("handled above"),
     }
 }

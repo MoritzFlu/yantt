@@ -12,6 +12,6 @@ pub use protocol::{
     BacklinkItem, Candidate, ChangeOrigin, ChangedNote, Cmd, CompleteKind, ConfigFileKind,
     ConfigPayload, CoreEvent, DirEntry, EditorSettings, FacetCount, GitFile, GitFlag, GitKind,
     GitMode, GitRepoState, KeyBind, MetaInput, NoteSummary, OriginKind, OutputMode, Recovery,
-    ReplayOutcome, Reply, SearchHit, ThemePayload, ThemeSummary, UiError, UiErrorKind,
+    ReplayOutcome, Reply, SearchHit, Secret, ThemePayload, ThemeSummary, UiError, UiErrorKind,
     UserCommandInfo,
 };

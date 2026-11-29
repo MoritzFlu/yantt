@@ -86,6 +86,7 @@ pub fn ops_error(e: &VcsError) -> OpsError {
         VcsError::IdentityMissing(_)
         | VcsError::DirtyTracked(_)
         | VcsError::Unresolved(_)
+        | VcsError::PremiumRequired(_)
         | VcsError::Config(_) => OpsError::Invalid { msg },
         _ => OpsError::Io { msg },
     }
@@ -141,6 +142,65 @@ fn pick<'a>(map: &'a RepoMap, repo: Option<&str>) -> Result<&'a RepoSpec, OpsErr
 /// # Errors
 /// Not a git request, or the operation failed.
 pub fn direct(root: &Path, req: Request) -> Result<Response, OpsError> {
+    direct_with(root, req, &yantt_vcs::overleaf::Opts::default())
+}
+
+/// The only Overleaf repository (or the named one, which must be Overleaf).
+fn pick_overleaf<'a>(map: &'a RepoMap, repo: Option<&str>) -> Result<&'a RepoSpec, OpsError> {
+    let bad = |m: String| OpsError::Invalid { msg: m };
+    let spec = match repo {
+        Some(_) => pick(map, repo)?,
+        None => {
+            let mut it = map
+                .repos()
+                .iter()
+                .filter(|s| s.kind == yantt_vcs::Kind::Overleaf);
+            match (it.next(), it.next()) {
+                (Some(s), None) => s,
+                (None, _) => return Err(bad("this vault has no Overleaf repository".into())),
+                _ => return Err(bad("several Overleaf repositories: use --repo".into())),
+            }
+        }
+    };
+    if spec.kind == yantt_vcs::Kind::Overleaf {
+        Ok(spec)
+    } else {
+        Err(bad(format!(
+            "{} is not an Overleaf repository",
+            spec_root(spec)
+        )))
+    }
+}
+
+/// [`direct`] with options for the Overleaf operations (tests).
+///
+/// # Errors
+/// Not a git request, or the operation failed.
+pub fn direct_with(
+    root: &Path,
+    req: Request,
+    overleaf: &yantt_vcs::overleaf::Opts,
+) -> Result<Response, OpsError> {
+    if let Request::OverleafAdd { url, name, token } = &req {
+        let added = yantt_vcs::overleaf::add(
+            root,
+            url,
+            name.as_deref().unwrap_or(""),
+            token.expose(),
+            overleaf,
+        )
+        .map_err(|e| ops_error(&e))?;
+        let mut message = format!("added {}", added.path);
+        if let Some(w) = added.warning {
+            message.push_str("\nwarning: ");
+            message.push_str(&w);
+        }
+        let map = RepoMap::load(root, true).map_err(|e| ops_error(&e))?;
+        return Ok(Response::Git {
+            message,
+            repos: all_states(&map)?,
+        });
+    }
     let map = RepoMap::load(root, true).map_err(|e| ops_error(&e))?;
     let message = match req {
         Request::GitStatus => String::new(),
@@ -184,6 +244,25 @@ pub fn direct(root: &Path, req: Request) -> Result<Response, OpsError> {
                         ),
                     });
                 }
+            }
+        }
+        Request::OverleafPush { repo, message } => {
+            let spec = pick_overleaf(&map, repo.as_deref())?;
+            let r = Repo::new((overleaf.git)(&map.abs(spec)));
+            match yantt_vcs::overleaf::push_export(&r, &[], &message) {
+                Ok(Some(sha)) => format!("pushed {}", &sha[..sha.len().min(10)]),
+                Ok(None) => "pushed".to_owned(),
+                Err(VcsError::Unresolved(files)) => {
+                    // Nothing can show the markers here: put everything back.
+                    r.abort_merge().map_err(|e| ops_error(&e))?;
+                    return Err(OpsError::Conflict {
+                        msg: format!(
+                            "conflicts in {}: resolve them in the app (nothing was changed)",
+                            files.join(", ")
+                        ),
+                    });
+                }
+                Err(e) => return Err(ops_error(&e)),
             }
         }
         Request::GitPush { repo } => {

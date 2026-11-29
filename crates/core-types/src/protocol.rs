@@ -7,6 +7,50 @@ use crate::{ContentHash, DocId, DocMeta, VaultPath};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// A secret string (an access token). Its `Debug` output is redacted, it is
+/// never echoed in replies or events, and its buffer is overwritten on drop.
+#[derive(Clone, PartialEq, Eq, TS)]
+#[ts(export, type = "string")]
+pub struct Secret(String);
+
+impl Serialize for Secret {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Secret {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self)
+    }
+}
+
+impl Secret {
+    /// Wraps `s`.
+    pub fn new(s: impl Into<String>) -> Self {
+        Self(s.into())
+    }
+
+    /// The secret text; handle with care (stdin of a credential helper only).
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        let mut b = std::mem::take(&mut self.0).into_bytes();
+        b.fill(0);
+        std::hint::black_box(&b);
+    }
+}
+
 /// Commands from the UI to the core. Serialised as `{"type": "...", "data": {...}}`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(
@@ -184,6 +228,18 @@ pub enum Cmd {
     GitCompleteMerge { root: String, message: String },
     /// Abandon the merge in progress. Replies `gitStatus`.
     GitAbortMerge { root: String },
+    /// Clone the Overleaf project `url` (`https://git.overleaf.com/<id>`) into
+    /// `overleaf/<name>` as a shared repository; `token` is the Overleaf git
+    /// authentication token (kept in the keyring or a private file, never echoed).
+    /// Replies `gitStatus`.
+    OverleafAdd {
+        url: String,
+        name: String,
+        token: Secret,
+    },
+    /// Export to Overleaf: pull, commit all changes of the Overleaf repo `root`
+    /// with `message` and push. Replies `gitStatus`.
+    OverleafPush { root: String, message: String },
     /// Answer to a `flushRequest`: all dirty documents of that repo are saved.
     FlushDone {
         #[ts(type = "number")]
