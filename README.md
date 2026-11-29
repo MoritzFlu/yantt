@@ -5,14 +5,14 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-1.100-orange?logo=rust)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri)
-![Status](https://img.shields.io/badge/status-early%20(M3)-lightgrey)
+![Status](https://img.shields.io/badge/status-early%20(M4)-lightgrey)
 
 There are a ton of note-taking tools. This one is mine: plain Markdown files in
 plain folders, an editor that stays out of the way, and exactly the features I
 want, nothing else.
 
 - Notes are plain `.md` files; saving never touches bytes you did not edit.
-- "Desk & sheets" look (Paper and Ink themes, Inter, Literata, JetBrains Mono) with movable panels; Catppuccin themes too.
+- A look of its own, "desk & sheets": rounded sheets on a warm desk, a top bar with a segmented control instead of an icon rail, Paper and Ink themes (Inter, Literata, JetBrains Mono), movable panels; Catppuccin themes too.
 - Built with agents (Claude Code) in mind: plain files and a `CLAUDE.md` in the notes folder.
 - Agents can edit open notes: changes show up live and highlighted; a save never
   overwrites an edit it has not seen, and unsaved text survives crashes.
@@ -24,12 +24,23 @@ want, nothing else.
   notes, `[[wiki-links]]` with backlinks.
 - `yantt` CLI for agents (Claude Code): compact search, section reads and
   hash-checked edits, through the running app or directly.
+- Git, built in: your notes folder can back itself up (commit after five idle
+  minutes, pull and push, one switch); shared repositories (a thesis with
+  co-authors) are never committed or pushed behind your back; Overleaf projects
+  clone into the notes folder through git, with the token kept in the keyring.
+  A conflicting pull leaves markers in the note and a banner (next conflict, take
+  mine or theirs, mark resolved); unsaved text and the text you wrote while
+  resolving survive an abort. Explorer badges and dots, a Git view, and `yantt git`
+  / `yantt overleaf` for agents.
+- Every change says who made it: a note an agent, git or another program changed
+  is marked in the editor and listed in the Changes panel with the first changed
+  line, so you see what happened while you were away.
 - Command palette (`Ctrl+Shift+P`), quick-open (`Ctrl+P`), named layouts.
 - Configurable in `~/.config/yantt/`: settings, keymap, `user.css`, own themes,
   own commands (run without a shell).
 
 Planned: Zotero `@` citations,
-integrated terminal, git backup. See [`docs/design/`](docs/design/).
+integrated terminal. See [`docs/design/`](docs/design/).
 
 ## Run
 

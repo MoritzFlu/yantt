@@ -35,8 +35,26 @@ Context bar (Links/Context) and terminal are hidden by default (Ctrl+Alt+B, Ctrl
 - Chips under the title (dim); clicking filters the Explorer lens; editable in Context bar.
 - External change: thin in-editor banner (Show changes / Reload / Keep mine), keyboard-driven, autosave paused; agent-changed text gets a fading mark until seen. Git conflict banner: Next, Take mine/theirs, Mark resolved.
 - Git (M4): the Git view is a tab of the Context bar (D37: information about the vault lives in the right sheet; the top-bar segment "Git" and the status-pill item open it). One section per repository: mode icon (backup, shared, Overleaf), branch and state line, changed files (click opens), commit box (Ctrl+Enter), Fetch / Pull / Push (Push is off, with the reason, while the remote is ahead), merge actions while a merge runs, the last error, and for the vault the backup switch with its explanation. The Explorer shows a badge line per repository (icon, name, branch, ↑N ↓N, ⚠) and dots on files (M, A, ?, U; muted dot on folders that hold changes); colours only through the roles `git.modified`, `git.added`, `git.conflict`; every dot and badge has the same explaining text as tooltip and as `aria-label`/`aria-description`. The pill item reads "✓", "N changed", "↑2 ↓1", "⚠ conflict" or "⚠ git error" and opens the Git view.
-- Git conflicts: a note that git lists as conflicted gets a banner "Merge conflict from git pull (origin/main) — N conflicts" with Next conflict (Alt+N), Take mine (Alt+M), Take theirs (Alt+T), Mark resolved (Alt+R; refused with a message while markers remain). The blocks are highlighted (`git.added` mine, `diag.info` theirs, muted base, `git.conflict` marker lines); the hover card (also "Git: Explain Conflict at Cursor") says what mine, theirs and base are. Take mine/theirs are ordinary undoable edits; autosave stays on. Palette: "Git: Complete Merge…" (asks for a message in shared repos; enabled when no conflict is left), "Git: Abort Merge", "Git: Enable Backup", "Git: Fetch/Pull/Push", "View: Show Git".
-- Saves during a git operation: the status reads "Queued — git is running" (no error); the core replays the save and the note turns "Saved". On `flushRequest` the editors under the repository root save and answer `flushDone`.
+- Git conflicts: a note that git lists as conflicted gets a banner "Merge conflict from git pull (origin/main) — N conflicts" with Next conflict (Alt+N), Take mine (Alt+M), Take theirs (Alt+T), Mark resolved (Alt+V; refused with a message while markers remain). The conflict blocks are raw text in the preview: the `=======` line is never a setext underline. The blocks are highlighted (`git.added` mine, `diag.info` theirs, muted base, `git.conflict` marker lines); the hover card (also "Git: Explain Conflict at Cursor") says what mine, theirs and base are. Take mine/theirs are ordinary undoable edits; autosave stays on. Palette: "Git: Complete Merge…" (asks for a message in shared repos; enabled when no conflict is left), "Git: Abort Merge", "Git: Enable Backup", "Git: Fetch/Pull/Push", "View: Show Git".
+- Saves during a git operation: the status reads "Queued — git is running" (no error); the core replays the save and the note turns "Saved". On `gitFlushRequest` the editors under the repository root save and answer `gitFlushDone`.
+- Changes panel (a view of the right Context bar, "Changes since you looked"): one block per note with a row per hunk (who, when, first changed line), newest first; Enter or a click opens the note at that line; "Keep all" marks the note's changes as seen. Open notes list the hunks marked in the editor, closed notes the first changed line. The source is named: an agent by its client name and operation, git with its operation ("pull", "merge", "abort"), or "changed outside YANTT"; changes you made through the app are not listed. In the editor a hover card on a marked hunk offers Keep, Revert hunk and Show all changes.
+- Banner keys (D42), one letter per action, the same in every banner and unique within one; the buttons show them as "Label (Alt+X)":
+
+  | Key | Action | Banners |
+  |---|---|---|
+  | Alt+R | Reload | external change |
+  | Alt+K | Keep mine | external change, binary |
+  | Alt+D | Show changes | external change, recovery |
+  | Alt+E | Restore | recovery |
+  | Alt+X | Discard | recovery |
+  | Alt+V | Mark resolved | merge conflict |
+  | Alt+N | Next conflict | merge conflict |
+  | Alt+M | Take mine | merge conflict |
+  | Alt+T | Take theirs | merge conflict |
+  | Alt+S | Save again | deleted on disk |
+  | Alt+C | Close | deleted on disk, changes since you looked |
+
+  Banner layout is compact: the text takes the space the buttons leave (it wraps inside its own box), so the buttons stay on one row at the default width; a hint line appears only where it says something the buttons do not (what mine and theirs are; what Reload and Keep mine overwrite). Alt letters while the terminal has focus are checked in M5.
 - `@` citation popup → pill; hover card: Open PDF / Create literature note.
 - Image: click → corner handle (snap 25/50/75/100 %, Alt free) + align buttons; writes `<img src width align>`.
 - Focus mode Ctrl+K Z (a chord: Ctrl+K arms for 1.5 s; Escape or a timeout disarms; a second stroke that matches no chord is passed on to the editor): other paragraphs dimmed, the cursor paragraph normal; typewriter scrolling is a separate toggle, off by default.

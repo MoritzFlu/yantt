@@ -73,6 +73,7 @@ GPUI front end could replace the UI later without touching the core.
 | `index` | frontmatter + headings + full text, facets (`type`, `topics`, folder, `created`), queries; **`Extractor` registry** (each feature registers `fn extract(&Note) -> Vec<Fact>`: tasks, links, wiki-links, citekeys) | in-memory index snapshot (`Arc`, swapped) | core-types |
 | `ops` | agent operations as pure `Request` → `Response` over a vault and an index (search, outline, get, replace, append-section, set-meta, move, backlinks, capture, template); the socket wire types (`wire`) | – | core-types, vault, index |
 | `cli` | binary `yantt`: socket first, direct mode otherwise; TSV or `--json` output; exit codes | – | core-types, vault, index, ops |
+| `vcs` | the `git` CLI runner (argv only, isolated environment, timeouts), porcelain v2 status parser, repository map from `.notes.toml`, managed `info/exclude` block, repository operations (commit, fetch, push, pull, merge with conflict state, abort), credentials for Overleaf, Overleaf clone and export | – (git holds the state) | – |
 | `zotero` | BBT JSON-RPC client, CSL-JSON auto-export fallback, disk cache, fuzzy match (nucleo) | citation cache | core-types |
 | `term` | PTY sessions (portable-pty), reader threads, resize | sessions | core-types |
 | `config` | parse and merge `config.toml` (editor settings, `[[commands]]`), `keymap.toml`, user themes, `user.css`; commented defaults; a bad file keeps its last good content plus a warning (no I/O threads, no watching) | – (the app holds the snapshot) | core-types, theme |
@@ -80,7 +81,7 @@ GPUI front end could replace the UI later without touching the core.
 | `agentctx` | answer `yantt context` (current file/cursor/selection); implemented as `app::context`; later MCP | – | core-types |
 | `app` | Tauri wiring, protocol, index host, agent socket server (own listener, D22) | `AppState` | all |
 
-`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault), `assets` (runtime scope of the asset protocol, below), and from M3 `indexer` (`IndexHost`: background build at vault open, applies the watcher's batches, emits `IndexChanged`), `socket` (agent server, below), `context` (UI round trip for `yantt context`), `index_cmds` (UI commands backed by the index: search, note list, facets, backlinks, capture, templates, completion).
+`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault), `assets` (runtime scope of the asset protocol, below), and from M3 `indexer` (`IndexHost`: background build at vault open, applies the watcher's batches, emits `IndexChanged`), `socket` (agent server, below), `context` (UI round trip for `yantt context`), `index_cmds` (UI commands backed by the index: search, note list, facets, backlinks, capture, templates, completion), and from M4 `git/` (the git host, below), `origin` (provenance of changes, below) and `reveal` ("Show in File Manager": the path is checked on the calling thread, the launcher runs on a thread of its own and reports failure as a toast; a path that is not UTF-8 is an error).
 | `ui/` | rendering and editing only | live editor text (CM6) | protocol |
 
 Rule for where code goes (extensibility boundary): **anything that touches
@@ -282,8 +283,90 @@ M3 protocol additions: `Cmd::Search`, `ListNotes`, `Facets`, `Backlinks`, `Captu
 `IndexChanged` (debounced 200 ms) and `ContextRequest{id}`. While the first build
 runs, read commands answer empty with `indexing: true`; capture and templates fail
 with `Busy`.
-Status: M3 implemented on branch `m3-index-ops`. Open: add/remove/rename updates
+Status: M3 implemented on branch `m3-index-ops`; M4 (git, Overleaf, provenance) on `fb1-feedback`. Open: add/remove/rename updates
 ~90 ms (D25), cold build 0.7 s (D17').
+
+## Git, Overleaf and provenance (M4)
+**Invariants.** Shared repositories are never committed or pushed automatically
+(17). A pull never loses user text (18): dirty documents are flushed first, a
+conflicting merge leaves markers in the work tree, an abort first keeps the text
+the user wrote. git never runs through a shell, never prompts and never sees a
+token in argv, environment, config or logs (19).
+
+**`vcs` crate.** `Git` runs `git -C <dir> --no-pager ...` with an isolated
+environment (`GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=`, `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`,
+`GIT_SSH_COMMAND="ssh -oBatchMode=yes"`), timeouts of 30 s (local) and 120 s
+(network), bounded output; git >= 2.38 is required. The repository map comes from
+`.notes.toml` (`[[repo]] path, mode = backup|shared, kind = plain|overleaf`); the vault
+root is an implicit backup repository once the user enabled backup. `RepoMap::pick`
+is the one place that resolves a repository by name or kind (`""`/`.` is the vault);
+nested repositories are excluded from the parent through a managed block in
+`.git/info/exclude`. Operations: auto commits skip hooks and signing, user commits run
+them; `pull` is fetch, then fast-forward, else `merge --no-ff --no-commit` with
+`merge.conflictStyle=diff3` (D36: a merge, not a rebase, so the base of a conflict is
+the real merge base). `MERGE_HEAD` plus markers in the work tree are the persistent
+conflict state. A shared repository with tracked local changes that the incoming
+change touches refuses with "commit first"; there is never an autostash. Missing
+`user.name`/`user.email` is reported with how to set them, never invented.
+
+**App git host (`app::git/`).** `state` (per-repository runtime state and status cache,
+the repository map), `queue` (the save gate), `conflict` (markers, the sides kept for
+the user), `ops` (operation runner, commands, scheduler), `mod` (entry points for the UI
+and the socket, error classification).
+- *Operation sequence.* An operation takes the single operation lock (a busy host
+  refuses), asks the UI to flush the dirty documents under the repository (`GitFlushRequest`,
+  answered with `GitFlushDone`, 5 s; only answers to pending ids count, late ones are
+  dropped), runs git with saves queued and watcher events deferred (`Run`), then
+  `release`: queued saves are replayed (`SaveReplayed` tells the UI), conflicted
+  documents get `DiskState::Markers`, deferred watcher events are handled, open documents
+  are re-checked with origin `git`, the status is refreshed and `GitStatus` emitted.
+  Fetch and push do not touch the work tree and are not gated.
+- *Save gate.* A `Save` that arrives in phase `Run` is journaled by the dispatcher and
+  queued (`SaveQueued`); autosave and journaling are never blocked. The replay runs the
+  normal save; a journal entry of a queued save that did not land is kept.
+- *Conflicts.* When a merge stops at conflicts the local text of each open conflicted
+  note goes to the journal and the remote text to `$STATE/conflicts/`; the UI shows the
+  banner (Next conflict, Take mine, Take theirs, Mark resolved, Alt letters in `ui.md`).
+  Mark resolved refuses while a conflict block (`<<<<<<<` followed by `=======` or `>>>>>>>`,
+  exactly seven characters then a space or the end of the line) remains; a lone `=======`
+  is a setext heading and fine. Complete merge commits (a message for shared
+  repositories, automatic for backup). Abort first copies the work-tree text of every
+  file that conflicted in the merge and differs from both HEAD and the markers the merge
+  wrote to the conflicts directory and the journal, and reports the copy in a toast.
+- *Scheduler.* A tick every 15 s: a backup repository idle for 5 minutes is committed
+  (`yantt: backup <local time>`), pulled and pushed (no push after a failed pull, D32);
+  shared repositories are only fetched every 10 minutes. A manual pull of a backup
+  repository commits local edits first with the same message (D41).
+- *Direct vs app mode.* The CLI (`yantt git status|commit|pull|push`, `yantt overleaf
+  add|push`) goes through the socket to the running app, which uses the host above.
+  Without the app, `ops::git::direct` runs the same `vcs` operations: no scheduler, no
+  editor to flush, nothing to show markers, so a conflicting pull is aborted and the
+  files listed (D40). Both use the same repository picker, state conversion and
+  error classification (`ops::git::ops_error`).
+
+**Overleaf.** A project is a shared repository `overleaf/<name>` (`kind = overleaf`),
+cloned from `https://git.overleaf.com/<id>` (the only accepted URL form) with user
+`git` and the account token as password. The token is read by hidden input or stdin and
+handed to `git credential approve` on stdin for a helper scoped to
+`credential.https://git.overleaf.com.helper`: libsecret if `git credential-libsecret`
+works, else a `store` file of mode 0600 in the state directory (plaintext; a warning
+says so). It never reaches argv, config, events or logs. "Push export here" pulls,
+commits with the user's message and pushes; a 403 explains that git integration is a
+premium feature of the project owner's plan. Messages of `overleaf add` and the push
+are assembled in `vcs::overleaf`.
+
+**Provenance.** Every `DocChanged` carries a `ChangeOrigin` (`local`, `socket` with
+client and operation, `git` with the operation, or `external`; an unknown writer is
+never named). The writer records its origin just before the watcher's handler looks at
+the file, keyed by the path and the content it produced: the handler takes the entry for
+exactly the content it reports, and entries expire after 5 s. For git the files it
+changed are found from the commits before and after (`diff --name-only` between old and
+new HEAD or the commit being merged, minus files that had local state; for an abort the
+files of the merge), so unchanged files are not named. The origin is also stored in the
+seen snapshot of each note (kept per note while it is closed) so that "Changes"
+(`ChangedNotes`) can say who changed a closed note since the user last saw it; a change
+the user made through the app is not listed. The editor marks agent and git changes in
+open notes; the Changes panel lists open and closed notes with the first changed line.
 
 ## Main flows
 1. **Typing + autosave:** CM6 edits locally (live preview decorations, cursor
