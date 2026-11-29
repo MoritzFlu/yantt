@@ -1,0 +1,257 @@
+/* Tasks tab of the context bar and the quick-add popover. Roles only, no colour literals. */
+.y-tasks {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  font: 12px/1.4 Inter, system-ui, sans-serif;
+}
+.y-tasks-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+}
+.y-tasks-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--y-segment-bg, var(--y-ui-bg-inset));
+}
+.y-tasks-segbtn {
+  font: inherit;
+  color: var(--y-ui-fg-muted);
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.y-tasks-segbtn[aria-pressed="true"] {
+  color: var(--y-ui-fg);
+  background: var(--y-segment-active-bg, var(--y-ui-selection));
+}
+.y-tasks-segbtn:hover {
+  color: var(--y-ui-fg);
+}
+.y-tasks-group {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--y-ui-fg);
+}
+.y-tasks-btn {
+  font: inherit;
+  color: var(--y-ui-fg-muted);
+  background: transparent;
+  border: 1px solid var(--y-ui-border);
+  border-radius: 6px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.y-tasks-btn[aria-pressed="true"] {
+  color: var(--y-ui-fg);
+  background: var(--y-ui-selection);
+}
+.y-tasks-add {
+  margin-left: auto;
+  font-weight: 600;
+  padding: 1px 10px;
+}
+.y-tasks-btn:hover,
+.y-tasks-btn:focus-visible,
+.y-tasks-segbtn:focus-visible,
+.y-task-check:focus-visible {
+  color: var(--y-ui-fg);
+  outline: 1px solid var(--y-accent);
+  outline-offset: 1px;
+}
+.y-tasks-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 0 8px;
+  outline: none;
+}
+.y-tasks-keys {
+  padding: 4px 10px;
+  font-size: 11px;
+  border-top: 1px solid var(--y-ui-border);
+}
+.y-tasks-empty {
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.5;
+}
+.y-task-sechead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 2px;
+  font-weight: 600;
+}
+.y-task-secname,
+.y-task-notelink {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.y-task-notelink {
+  font: inherit;
+  font-weight: 600;
+  color: var(--y-syn-link);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.y-task-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--chip);
+}
+.y-task-seccount {
+  font-weight: 400;
+  font-size: 11px;
+}
+.y-task-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 2px 12px;
+  cursor: default;
+}
+.y-task-row:hover {
+  background: var(--y-ui-bg-inset);
+}
+.y-task-selected {
+  background: var(--y-ui-selection);
+}
+.y-tasks-list:focus-visible .y-task-selected {
+  outline: 1px solid var(--y-accent);
+  outline-offset: -1px;
+}
+.y-task-check {
+  flex: none;
+  appearance: none;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1.5px solid var(--y-ui-fg-muted);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+.y-task-check:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.y-task-check:checked {
+  background: var(--y-accent);
+  border-color: var(--y-accent);
+}
+.y-task-check:checked::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 0;
+  width: 3px;
+  height: 7px;
+  border: solid var(--y-ui-bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.y-task-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.y-task-isdone .y-task-text {
+  color: var(--y-ui-fg-muted);
+  text-decoration: line-through;
+}
+.y-task-edit {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--y-ui-fg);
+  background: var(--y-ui-bg-inset);
+  border: 1px solid var(--y-accent);
+  border-radius: 4px;
+  padding: 1px 4px;
+  outline: none;
+}
+.y-chip {
+  flex: none;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: none;
+  color: var(--chip, var(--y-ui-fg-muted));
+  background: color-mix(in srgb, var(--chip, var(--y-ui-fg-muted)) 18%, transparent);
+}
+button.y-chip {
+  cursor: pointer;
+}
+.y-task-sub,
+.y-task-src {
+  flex: none;
+  font-size: 11px;
+}
+.y-task-src {
+  font-family: inherit;
+  background: transparent;
+  border: none;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.y-task-src:hover {
+  color: var(--y-ui-fg);
+  text-decoration: underline;
+}
+.y-task-badge {
+  flex: none;
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--y-ui-fg-muted);
+  background: color-mix(in srgb, var(--y-ui-fg-muted) 14%, transparent);
+}
+.y-task-badge.y-overdue {
+  color: var(--y-diag-error);
+  background: color-mix(in srgb, var(--y-diag-error) 14%, transparent);
+  font-weight: 600;
+}
+
+/* quick-add popover */
+.y-ta-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px 0;
+  min-height: 20px;
+}
+.y-ta-chip {
+  color: var(--chip, var(--y-ui-fg-muted));
+}
+.y-ta-bad {
+  --chip: var(--y-diag-error);
+}
+.y-ta-hint {
+  padding: 6px 12px 8px;
+  font-size: 11px;
+}

@@ -9,6 +9,7 @@ import { MarkExtension } from "./preview/parser/mark";
 import { MathExtension } from "./preview/parser/math";
 import { WikiLinkExtension } from "./preview/parser/wikilink";
 import { CitationExtension } from "./preview/parser/citation";
+import { InlineFieldExtension } from "./preview/parser/field";
 import { FrontmatterExtension } from "./preview/parser/frontmatter";
 import { ConflictExtension } from "./preview/parser/conflict";
 import { livePreview } from "./preview";
@@ -77,7 +78,7 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
   // Every DevConfig read is guarded by DEV so release builds drop the dev-only branches.
   if (DEV && cfg.plain) {
     return [
-      DEV && cfg.md ? markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [FrontmatterExtension, ConflictExtension, MarkExtension, MathExtension, WikiLinkExtension, CitationExtension] }) : [],
+      DEV && cfg.md ? markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [FrontmatterExtension, ConflictExtension, MarkExtension, MathExtension, WikiLinkExtension, CitationExtension, InlineFieldExtension] }) : [],
       DEV && cfg.highlight ? syntaxHighlighting(previewHighlight) : [],
       EditorState.lineSeparator.of(sep),
       EditorView.lineWrapping,
@@ -102,7 +103,7 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
         // External (disk) changes are not user edits: they must not schedule a save.
         if (u.docChanged && !u.transactions.some((t) => t.annotation(externalChange))) onChange();
       }),
-      markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [FrontmatterExtension, ConflictExtension, MarkExtension, MathExtension, WikiLinkExtension, CitationExtension] }),
+      markdown({ base: markdownLanguage, codeLanguages: DEV && cfg.md === "nocode" ? [] : languages, extensions: [FrontmatterExtension, ConflictExtension, MarkExtension, MathExtension, WikiLinkExtension, CitationExtension, InlineFieldExtension] }),
       DEV && cfg.highlight === false ? [] : syntaxHighlighting(previewHighlight),
       pathSlot.of(notePath.of(path)),
       preview === "none" ? [] : livePreview(preview === "all" ? undefined : preview),

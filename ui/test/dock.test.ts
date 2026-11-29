@@ -58,16 +58,18 @@ describe("closed side panels come back", () => {
     expect(dock.api.getPanel("terminal")!.group).not.toBe(dock.api.getPanel("welcome")!.group);
   });
 
-  it("context bar: outline, backlinks, changes and git, together", () => {
+  it("context bar: outline, backlinks, changes, tasks and git, together", () => {
     dock.api.getPanel("context")!.api.close();
     dock.api.getPanel("backlinks")!.api.close();
     dock.api.getPanel("changes")!.api.close();
+    dock.api.getPanel("tasks")!.api.close();
     dock.api.getPanel("git")!.api.close();
     expect(dock.api.getPanel("context")).toBeUndefined();
     dock.toggle("right");
     expect(visible("context")).toBe(true);
     expect(dock.api.getPanel("backlinks")?.group).toBe(dock.api.getPanel("context")?.group);
     expect(dock.api.getPanel("changes")?.group).toBe(dock.api.getPanel("context")?.group);
+    expect(dock.api.getPanel("tasks")?.group).toBe(dock.api.getPanel("context")?.group);
     expect(dock.api.getPanel("git")?.group).toBe(dock.api.getPanel("context")?.group);
   });
 

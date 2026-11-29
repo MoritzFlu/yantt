@@ -144,3 +144,17 @@
   background: transparent !important;
   color: var(--y-ui-fg-muted) !important;
 }
+
+/* inline fields: [key:: value] on task lines as small dim chips; status chips take their status colour */
+.y-field {
+  color: var(--y-ui-fg-muted);
+  background: color-mix(in srgb, var(--y-ui-fg-muted) 14%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+  white-space: nowrap;
+  font: 11px/1.5 Inter, system-ui, sans-serif;
+}
+.y-field-status {
+  color: var(--chip, var(--y-ui-fg-muted));
+  background: color-mix(in srgb, var(--chip, var(--y-ui-fg-muted)) 18%, transparent);
+}

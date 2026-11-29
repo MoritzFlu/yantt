@@ -95,8 +95,9 @@ interface PanelSpec {
 /** The dockable side panels: what `ensurePanel` re-creates after the user closed one. */
 export const PANEL_SPECS: Record<string, PanelSpec> = {
   explorer: { component: "explorer", title: "Explorer", side: "left", initialWidth: 260 },
-  context: { component: "outline", title: "Outline", side: "right", initialWidth: 360 },
+  context: { component: "outline", title: "Outline", side: "right", initialWidth: 440 },
   backlinks: { component: "backlinks", title: "Backlinks", side: "right" },
+  tasks: { component: "tasks", title: "Tasks", side: "right" },
   changes: { component: "changes", title: "Changes", side: "right" },
   git: { component: "git", title: "Git", side: "right" },
   terminal: { component: "terminal", title: "Terminal", side: "bottom", initialHeight: 240 },
@@ -105,7 +106,7 @@ export const PANEL_SPECS: Record<string, PanelSpec> = {
 /** Panels of each side, main panel first. */
 const SIDE_PANELS: Record<Side, string[]> = {
   left: ["explorer"],
-  right: ["context", "backlinks", "changes", "git"],
+  right: ["context", "backlinks", "tasks", "changes", "git"],
   bottom: ["terminal"],
 };
 
@@ -159,6 +160,7 @@ export function defaultLayout(api: DockviewApi): void {
   });
   ensurePanel(api, "context");
   ensurePanel(api, "backlinks");
+  ensurePanel(api, "tasks");
   ensurePanel(api, "changes");
   ensurePanel(api, "git");
   api.getPanel("context")?.api.setActive();

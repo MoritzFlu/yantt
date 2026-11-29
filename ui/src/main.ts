@@ -28,6 +28,9 @@ import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
 import { registerOutlineView } from "./views/outline";
 import { registerBacklinksView } from "./views/backlinks";
 import { registerChangesView } from "./views/changes";
+import { registerTasksView } from "./views/tasks";
+import { registerTodoCommands } from "./commands/todo";
+import { todoStore } from "./todo/store";
 import { registerGitView } from "./views/git";
 import { registerGitCommands } from "./git/commands";
 import { registerTerminalView } from "./views/terminal";
@@ -53,6 +56,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerOutlineView();
   registerBacklinksView();
   registerChangesView();
+  registerTasksView();
+  registerTodoCommands();
   registerGitView();
   registerGitCommands();
   registerGitStatusItem();
@@ -124,6 +129,7 @@ async function startBackend(): Promise<void> {
   registerCaptureCommands();
   installContextReplies();
   changesStore();
+  todoStore().start();
   gitStore();
   installFocusCheck();
   registerFormatCommands();

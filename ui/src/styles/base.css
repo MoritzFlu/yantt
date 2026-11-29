@@ -54,6 +54,26 @@ body {
   border-radius: 4px;
   cursor: pointer;
 }
+.y-toast-act {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.y-toast-action {
+  flex: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--y-accent);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 0 4px;
+  cursor: pointer;
+}
+.y-toast-action:hover,
+.y-toast-action:focus-visible {
+  background: var(--y-ui-selection);
+}
 .y-toast-close:hover,
 .y-toast-close:focus-visible {
   color: var(--y-ui-fg);

@@ -42,6 +42,9 @@ want, nothing else.
   are sanitised. "Claude: Send Selection" (`Ctrl+Alt+L`) pastes `@file#Lx-y` and the
   selection into a terminal running `claude` (or starts one); it only pastes, you
   press Enter. Zotero is only contacted on this machine unless `zotero.allow_remote`.
+- Tasks, kept apart from notes: a Tasks tab (Today / Open / All, groups, statuses with names and
+  colours you define in `.notes.toml`), `Ctrl+Alt+K` quick add (`@group #status !today ^fri`),
+  "3 today" in the status pill, `[status:: …]` chips in the todo files, `yantt todo` for agents.
 - Command palette (`Ctrl+Shift+P`), quick-open (`Ctrl+P`), named layouts.
 - Configurable in `~/.config/yantt/`: settings, keymap, `user.css`, own themes,
   own commands (run without a shell).

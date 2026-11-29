@@ -58,3 +58,40 @@ export function toastError(what: string, next?: string): void {
     document.addEventListener("keydown", dismissLatestError);
   }
 }
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+/**
+ * A toast with one action button ("Undo", "Remove duplicate"). It disappears after `ms`
+ * (or stays until dismissed when `ms` is omitted); the action also dismisses it.
+ */
+export function toastAction(msg: string, action: ToastAction, opts: { ms?: number; error?: boolean } = {}): HTMLElement {
+  const el = document.createElement("div");
+  el.className = opts.error ? "y-toast y-toast-error y-toast-act" : "y-toast y-toast-act";
+  if (opts.error) el.setAttribute("role", "alert");
+  const text = document.createElement("span");
+  text.className = "y-toast-text";
+  text.textContent = msg;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "y-toast-action";
+  btn.textContent = action.label;
+  btn.addEventListener("click", () => {
+    el.remove();
+    action.run();
+  });
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "y-toast-close";
+  close.textContent = "×";
+  close.title = "Dismiss";
+  close.setAttribute("aria-label", "Dismiss");
+  close.addEventListener("click", () => el.remove());
+  el.append(text, btn, close);
+  container().appendChild(el);
+  if (opts.ms !== undefined) setTimeout(() => el.remove(), opts.ms);
+  return el;
+}
