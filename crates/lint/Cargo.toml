@@ -1,0 +1,21 @@
+[package]
+name = "yantt-lint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+ureq = { version = "3.5.2", default-features = false }
+yantt-core-types = { path = "../core-types" }
+yantt-config = { path = "../config" }
+
+[dev-dependencies]
+tempfile.workspace = true
+yantt-zotero = { path = "../zotero", features = ["test-util"] }
