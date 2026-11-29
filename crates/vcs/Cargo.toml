@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 serde = { workspace = true }
-toml = { workspace = true }
+yantt-config = { path = "../config" }
 thiserror = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 tempfile = { workspace = true, optional = true }

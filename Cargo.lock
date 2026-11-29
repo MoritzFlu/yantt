@@ -5899,6 +5899,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "yantt-config",
  "yantt-core-types",
  "yantt-index",
  "yantt-vault",
@@ -5944,7 +5945,7 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
+ "yantt-config",
 ]
 
 [[package]]

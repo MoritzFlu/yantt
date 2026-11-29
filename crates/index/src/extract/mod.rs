@@ -9,7 +9,7 @@ mod title;
 pub use cites::{Cite, CiteExtractor};
 pub use headings::{Heading, HeadingExtractor, slugify};
 pub use links::{Link, LinkExtractor, WikiLink, WikiLinkExtractor};
-pub use tasks::{Task, TaskExtractor};
+pub use tasks::{Task, TaskExtractor, TaskLine, identity};
 pub use title::TitleExtractor;
 
 use crate::note::ParsedNote;

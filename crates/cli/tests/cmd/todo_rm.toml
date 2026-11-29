@@ -1,0 +1,12 @@
+bin.name = "yantt"
+args = "todo rm todos/paper.md:7 --expect 5453e23439d6ade30571167fa24260d351d0225861b4bae1191da8d96a43c2ad"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.add.YANTT_TODAY = "2026-11-29"
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+ok\ttodos/paper.md\tf6716a89ce0b24ccd650119abc90fd581635b4d2281092011a08aaf43497bdde\t
+"""
+stderr = ""

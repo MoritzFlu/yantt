@@ -1,0 +1,15 @@
+bin.name = "yantt"
+args = "todo list"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.add.YANTT_TODAY = "2026-11-29"
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+todos/inbox.md\t6\t\tinbox\topen\t\t2026-12-03\t0b5ce0dc8073edc4057fd5a40789abb74f8aea3fe98a0489ba062deed108770c\tAsk Max about testbed access
+todos/inbox.md\t7\t\tinbox\tin-progress\t2026-11-29\t\t0b5ce0dc8073edc4057fd5a40789abb74f8aea3fe98a0489ba062deed108770c\tDraft related work
+todos/inbox.md\t8\t\tinbox\tdone\t\t\t0b5ce0dc8073edc4057fd5a40789abb74f8aea3fe98a0489ba062deed108770c\tOrder switches
+todos/paper.md\t7\t\tpaper\topen\t2026-11-28\t\t5453e23439d6ade30571167fa24260d351d0225861b4bae1191da8d96a43c2ad\tRe-run gPTP experiment
+"""
+stderr = ""

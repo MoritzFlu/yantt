@@ -112,6 +112,10 @@ pub(crate) fn after_write(
             events.push(WatchEvent::Changed(abs(path)));
         }
         Response::Capture { path, .. } => events.push(WatchEvent::Changed(abs(path))),
+        Response::TodoWritten { write } => {
+            events.extend(write.removed.iter().map(|p| WatchEvent::Removed(abs(p))));
+            events.extend(write.written.iter().map(|p| WatchEvent::Changed(abs(p))));
+        }
         Response::Move { moved, updated, .. } => {
             events.push(WatchEvent::Renamed {
                 from: abs(&moved.from),

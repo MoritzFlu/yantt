@@ -1,0 +1,12 @@
+bin.name = "yantt"
+args = "todo groups --json"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.add.YANTT_TODAY = "2026-11-29"
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+{"groups":[{"color":null,"done":1,"hash":"0b5ce0dc8073edc4057fd5a40789abb74f8aea3fe98a0489ba062deed108770c","id":"inbox","name":"Inbox","open":2,"path":"todos/inbox.md"},{"color":"blue","done":0,"hash":"5453e23439d6ade30571167fa24260d351d0225861b4bae1191da8d96a43c2ad","id":"paper","name":"Paper: TSN scheduling","open":1,"path":"todos/paper.md"}],"op":"todo_groups","settings":{"defaultGroup":"inbox","dir":"todos","showNoteTasks":false,"statuses":[{"category":"open","color":"gray","key":"o","name":"open"},{"category":"active","color":"blue","key":"i","name":"in-progress"},{"category":"done","color":"green","key":"d","name":"done"}],"warnings":[]},"today":"2026-11-29"}
+"""
+stderr = ""

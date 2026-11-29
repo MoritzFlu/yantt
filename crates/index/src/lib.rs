@@ -6,6 +6,7 @@ pub mod frontmatter;
 pub mod note;
 pub mod query;
 pub mod store;
+pub mod todo;
 
 pub use build::{Index, IndexEvent, RescanToken, ScanResult, indexable};
 pub use query::{Hit, Query, QueryError, SearchResult, search, search_with};

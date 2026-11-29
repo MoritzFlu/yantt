@@ -20,5 +20,6 @@ mod reveal;
 pub mod socket;
 pub mod state;
 pub mod terminal;
+mod todo_cmds;
 pub mod usercmd;
 pub mod watch;

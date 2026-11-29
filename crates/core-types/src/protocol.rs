@@ -3,7 +3,10 @@
 //!
 //! `u64` fields are exported as TS `number`: versions stay far below 2^53.
 
-use crate::{ContentHash, DocId, DocMeta, VaultPath};
+use crate::{
+    ContentHash, DocId, DocMeta, TodoGroup, TodoItem, TodoQuery, TodoRef, TodoSettings, TodoWrite,
+    VaultPath,
+};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -257,6 +260,66 @@ pub enum Cmd {
     /// Create the literature note `<zotero.literature_dir>/<citekey>.md`, or find the
     /// existing one (never overwritten). Replies `literatureNote`.
     CiteLiteratureNote { citekey: String },
+    /// Tasks matching `query`, from the index. Replies `todos`.
+    TodoList { query: TodoQuery },
+    /// Groups, statuses and today's date. Replies `todoGroups`.
+    TodoGroups,
+    /// Parse a date as typed (`fri`, `+3d`, `12-03`, ...) with the same code as the
+    /// CLI. Replies `todoDate` (`date` null if it cannot be read).
+    TodoParseDate { input: String },
+    /// Append a task to a group (default group when absent), under compare-and-swap
+    /// with retries; `scheduled` and `due` take the quick date syntax. Replies `todoWritten`.
+    TodoAdd {
+        text: String,
+        group: Option<String>,
+        status: Option<String>,
+        scheduled: Option<String>,
+        due: Option<String>,
+        top: bool,
+    },
+    /// Set the status of a task. Replies `todoWritten`.
+    TodoSetStatus {
+        target: TodoRef,
+        expect: ContentHash,
+        status: String,
+    },
+    /// Set (or, with `none`, clear) the scheduled and due dates. Replies `todoWritten`.
+    TodoSchedule {
+        target: TodoRef,
+        expect: ContentHash,
+        scheduled: Option<String>,
+        due: Option<String>,
+    },
+    /// Replace the text of a task. Replies `todoWritten`.
+    TodoEdit {
+        target: TodoRef,
+        expect: ContentHash,
+        text: String,
+    },
+    /// Delete a task with its continuation lines. Replies `todoWritten`.
+    TodoDelete {
+        target: TodoRef,
+        expect: ContentHash,
+    },
+    /// Move a task to another group (insert there, then delete here). A source that
+    /// went stale is re-located by id; if that fails the task exists in both groups
+    /// and the call fails with `duplicate`. Replies `todoWritten`.
+    TodoMove {
+        target: TodoRef,
+        expect: ContentHash,
+        group: String,
+        top: bool,
+    },
+    /// Create a group file. Replies `todoWritten`.
+    TodoGroupCreate { name: String },
+    /// Rename a group: its file (links are fixed), then its heading. Replies `todoWritten`.
+    TodoGroupRename {
+        group: String,
+        name: String,
+        expect: Option<ContentHash>,
+    },
+    /// Delete an empty group (not the inbox). Replies `todoWritten`.
+    TodoGroupDelete { group: String },
 }
 
 /// Where a bibliography result set came from.
@@ -737,6 +800,29 @@ pub enum Reply {
         #[ts(type = "number")]
         version: u64,
     },
+    /// Result of `todoList`.
+    Todos {
+        items: Vec<TodoItem>,
+        /// Local date the Today flags were computed for.
+        today: String,
+        indexing: bool,
+    },
+    /// Result of `todoGroups`.
+    TodoGroups {
+        groups: Vec<TodoGroup>,
+        settings: TodoSettings,
+        today: String,
+        indexing: bool,
+    },
+    /// Result of `todoParseDate`.
+    TodoDate {
+        date: Option<String>,
+        today: String,
+    },
+    /// Result of the task and group writes.
+    TodoWritten {
+        write: TodoWrite,
+    },
     Ok,
 }
 
@@ -933,6 +1019,8 @@ pub enum UiErrorKind {
     Identity,
     /// A git command failed.
     Git,
+    /// A moved task is now in both groups; the message names the group.
+    Duplicate,
     Internal,
 }
 

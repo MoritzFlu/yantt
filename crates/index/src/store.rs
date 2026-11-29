@@ -81,6 +81,19 @@ pub struct NoteEntry {
     pub terms: Box<[u32]>,
 }
 
+impl NoteEntry {
+    /// Whether this is a task file: under `todos/` or with frontmatter `type: todos`.
+    #[must_use]
+    pub fn is_todo_file(&self) -> bool {
+        self.path.as_str().starts_with("todos/")
+            || self
+                .meta
+                .type_
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("todos"))
+    }
+}
+
 /// Facet dimension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FacetKey {
@@ -92,6 +105,8 @@ pub enum FacetKey {
     Folder,
     /// `has:` flag (`tasks`).
     Has,
+    /// `in:` collection (`todos`).
+    In,
 }
 
 /// Fast non-cryptographic hasher for the term dictionary (input is local note text).
@@ -417,7 +432,10 @@ fn facet_keys(n: &NoteEntry) -> Vec<(FacetKey, String)> {
         v.push((FacetKey::Folder, norm(d.as_str())));
         dir = d.parent();
     }
-    if !n.tasks.is_empty() {
+    if n.is_todo_file() {
+        v.push((FacetKey::In, "todos".to_owned()));
+    } else if !n.tasks.is_empty() {
+        // Task files are kept apart from the tasks of ordinary notes.
         v.push((FacetKey::Has, "tasks".to_owned()));
     }
     v.sort();

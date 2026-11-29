@@ -33,6 +33,40 @@ yantt context                                 # active note, selection, cursor l
 Paths are relative to the notes folder.
 Text for `replace`, `append-section` and `capture` comes from stdin.
 
+## Tasks
+
+Tasks are Markdown notes: one file per group in `todos/` (`todos/inbox.md` is the default group).
+Any `- [ ]` item at the top level is a task; indented lines below it belong to it.
+Inline fields `[key:: value]` and a block id `^t-xxxxxx` come last on the line; the id is added on the first edit.
+
+```markdown
+---
+type: todos
+---
+# Paper: TSN scheduling
+
+- [ ] Re-run gPTP experiment [status:: in-progress] [scheduled:: 2026-11-29] ^t-k3x7ab
+- [ ] Ask Max about testbed access [due:: 2026-12-03]
+  Details on an indented continuation line move with the task.
+- [x] Order switches [done:: 2026-11-27]
+```
+
+Statuses (name, category `open|active|done`, colour, key) are defined in the vault's `.notes.toml` under `[[todo.status]]`; the default is open, in-progress, done.
+`[x]` means a status of category `done`; a bare `- [ ]` has the first `open` status.
+
+```sh
+yantt todo add "Ask Max" --group paper --due fri --scheduled today   # no --expect; appends (inbox by default)
+yantt todo list [--today] [--open] [--group G] [--status S] [--notes]  # path line id group status scheduled due filehash text
+yantt todo groups                                                    # id name open done colour path
+yantt todo status|done|schedule|edit|rm|move <task> ... --expect <filehash>
+yantt todo group add "Name" | rename ID "New name" | rm ID
+```
+
+`<task>` is `t-k3x7ab` or `todos/paper.md:3`; `--expect` is the file hash from `todo list` or `get`.
+Dates: `today tomorrow fri +3d +2w 12-03 2026-12-03` (`none` clears); `done` on a done task changes nothing (exit 0).
+`todo move` inserts into the target and then removes from the source; exit 7 means the task is now in both groups.
+`todo list` exits 1 when nothing matches.
+
 ## Output
 
 Plain TSV, one record per line, tabs and newlines inside fields replaced by spaces.
@@ -47,12 +81,13 @@ A partial regex search (2 s cap) prints a `partial:` note on stderr.
 | Code | Meaning |
 |---|---|
 | 0 | ok |
-| 1 | no match (search, backlinks) |
+| 1 | no match (search, backlinks, todo list) |
 | 2 | usage error |
 | 3 | stale hash: stderr `stale: current=<hash>`, nothing written |
 | 4 | app unreachable, protocol mismatch, or app running without a socket |
 | 5 | I/O error |
 | 6 | not found or invalid request |
+| 7 | `todo move`: the task is in both groups, remove the old copy |
 
 ## Workflow: get, edit with `--expect`
 
@@ -88,4 +123,5 @@ Use `yantt` instead of raw file access for searching and editing notes (see docs
   Exit code 3 means the note changed: run `get` again, redo the edit, never reuse the old hash.
 - Sort the inbox: `set-meta` for type and topics, then `yantt move` (links are fixed).
 - "This note" or "the selection": `yantt context`.
+- Tasks: `yantt todo add "text"` (inbox), `yantt todo list --today`; changes need `--expect <filehash>` from the list.
 ```

@@ -10,29 +10,12 @@
 //! The vault root is an implicit backup repo iff it has `.git` and backup is enabled.
 
 use crate::VcsError;
-use serde::Deserialize;
 use std::path::{Component, Path, PathBuf};
 
-/// How a repo is committed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    /// Auto-committed and pushed.
-    Backup,
-    /// Never committed or pushed automatically.
-    Shared,
-}
-
 /// Where a repo comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    /// An ordinary repository.
-    #[default]
-    Plain,
-    /// An Overleaf git-bridge clone.
-    Overleaf,
-}
+pub use yantt_config::notes::RepoKind as Kind;
+/// How a repo is committed.
+pub use yantt_config::notes::RepoMode as Mode;
 
 /// One repository of the vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,20 +26,6 @@ pub struct RepoSpec {
     pub mode: Mode,
     /// Kind.
     pub kind: Kind,
-}
-
-#[derive(Deserialize)]
-struct RawRepo {
-    path: String,
-    mode: Mode,
-    #[serde(default)]
-    kind: Kind,
-}
-
-#[derive(Deserialize, Default)]
-struct RawFile {
-    #[serde(default)]
-    repo: Vec<RawRepo>,
 }
 
 /// All repositories of a vault.
@@ -96,7 +65,7 @@ impl RepoMap {
     /// Bad TOML, or a repo path that is absolute, contains `..`, is outside the
     /// vault (also via symlinks), is duplicated, or has no `.git`.
     pub fn parse(root: &Path, toml_text: &str, backup_enabled: bool) -> Result<Self, VcsError> {
-        let raw: RawFile = toml::from_str(toml_text).map_err(|e| cfg(e.to_string()))?;
+        let raw = yantt_config::notes::parse(toml_text).map_err(cfg)?;
         let canon_root = root.canonicalize()?;
         let mut repos = Vec::new();
         if backup_enabled && root.join(".git").exists() {
@@ -106,7 +75,7 @@ impl RepoMap {
                 kind: Kind::Plain,
             });
         }
-        for r in raw.repo {
+        for r in raw.repos {
             let rel = PathBuf::from(&r.path);
             let ok = !r.path.is_empty()
                 && rel.is_relative()
@@ -144,7 +113,7 @@ impl RepoMap {
     /// # Errors
     /// See [`RepoMap::parse`]; unreadable file.
     pub fn load(root: &Path, backup_enabled: bool) -> Result<Self, VcsError> {
-        let text = match std::fs::read_to_string(root.join(".notes.toml")) {
+        let text = match std::fs::read_to_string(root.join(yantt_config::notes::NOTES_FILE)) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),

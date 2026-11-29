@@ -30,20 +30,21 @@ fn err(kind: UiErrorKind, message: impl Into<String>) -> UiError {
     }
 }
 
-fn map_ops(e: OpsError) -> UiError {
+pub(crate) fn map_ops(e: OpsError) -> UiError {
     let kind = match &e {
         OpsError::NotFound { .. } => UiErrorKind::NotFound,
         OpsError::Invalid { .. } => UiErrorKind::Command,
         OpsError::Stale { .. } | OpsError::Io { .. } | OpsError::Conflict { .. } => UiErrorKind::Io,
+        OpsError::Duplicate { .. } => UiErrorKind::Duplicate,
     };
     err(kind, e.to_string())
 }
 
-fn busy() -> UiError {
+pub(crate) fn busy() -> UiError {
     err(UiErrorKind::Busy, "indexing...")
 }
 
-fn unexpected() -> UiError {
+pub(crate) fn unexpected() -> UiError {
     err(UiErrorKind::Internal, "unexpected operation response")
 }
 

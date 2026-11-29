@@ -1,0 +1,12 @@
+bin.name = "yantt"
+args = "todo list --open --group paper --json"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.add.YANTT_TODAY = "2026-11-29"
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+{"items":[{"category":"open","doneDate":null,"due":null,"fields":[],"fileHash":"5453e23439d6ade30571167fa24260d351d0225861b4bae1191da8d96a43c2ad","group":"paper","id":null,"key":"d7612b1f774c18948c19dd2e9b87b7bbb4e6bda0f87732c1cb6c8728f0c0b211","line":7,"noteTask":false,"overdue":true,"path":"todos/paper.md","scheduled":"2026-11-28","status":"open","subtasks":null,"text":"Re-run gPTP experiment","today":true}],"op":"todo_items","today":"2026-11-29"}
+"""
+stderr = ""

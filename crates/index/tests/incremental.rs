@@ -7,9 +7,9 @@ use yantt_core_types::VaultPath;
 use yantt_index::{Index, IndexEvent};
 use yantt_vault::fs::RealFs;
 
-const DIRS: [&str; 4] = ["", "a", "b", "a/c"];
+const DIRS: [&str; 5] = ["", "a", "b", "a/c", "todos"];
 const NAMES: [&str; 4] = ["n0.md", "n1.md", "Ärger.md", "x.txt"];
-const CONTENTS: [&[u8]; 9] = [
+const CONTENTS: [&[u8]; 11] = [
     b"# Title\nbody word [[n1]]\n",
     b"---\ntype: t\ntopics: [x]\ncreated: 2026-01-01\n---\n- [ ] task @cite\n[l](n1.md)\n",
     b"",
@@ -19,6 +19,8 @@ const CONTENTS: [&[u8]; 9] = [
     b"---\ntitle: n1\ntype: T\ntopics: [x, yes]\n---\n[[N0]] [[\xc3\x84rger]] [x](a/n0.md)\n",
     b"---\ntitle: \xc3\x84rger\ncreated: 2025-05-05\n---\n[[n1]] [[n1]] - [ ] t\n",
     b"[[]] [[#h]] [[a/c/n1]] [[b/n0.md]] word word\n",
+    b"---\ntype: todos\ncolor: blue\n---\n# Group\n\n- [ ] one [status:: in-progress] [due:: 2026-12-03] ^t-abcdef\n  continuation\n- [x] two [done:: 2026-11-27]\n  - [ ] sub\n",
+    b"# Inbox\r\n- [ ] crlf [scheduled:: 2026-11-29]\r\n- [ ] [[n1]] link last\r\n",
 ];
 
 #[derive(Clone, Debug)]

@@ -88,6 +88,55 @@ pub fn render(r: &Response) -> (String, bool) {
             let _ = writeln!(o, "ok\t{hash}\t{}", field(path.as_str()));
         }
         Response::Template { text, .. } => o.push_str(text),
+        Response::TodoItems { items, .. } => {
+            empty = items.is_empty();
+            for i in items {
+                let _ = writeln!(
+                    o,
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    field(i.path.as_str()),
+                    i.line,
+                    i.id.as_deref().unwrap_or(""),
+                    field(&i.group),
+                    field(&i.status),
+                    i.scheduled.as_deref().unwrap_or(""),
+                    i.due.as_deref().unwrap_or(""),
+                    i.file_hash,
+                    field(&i.text)
+                );
+            }
+        }
+        Response::TodoGroups { groups, .. } => {
+            for g in groups {
+                let _ = writeln!(
+                    o,
+                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    field(&g.id),
+                    field(&g.name),
+                    g.open,
+                    g.done,
+                    g.color.as_deref().unwrap_or(""),
+                    field(g.path.as_str())
+                );
+            }
+        }
+        Response::TodoDate { date, .. } => {
+            let _ = writeln!(o, "{}", date.as_deref().unwrap_or(""));
+        }
+        Response::TodoWritten { write } => {
+            let at = if write.line > 0 {
+                format!("{}:{}", write.path.as_str(), write.line)
+            } else {
+                write.path.as_str().to_owned()
+            };
+            let _ = writeln!(
+                o,
+                "ok\t{}\t{}\t{}",
+                field(&at),
+                write.hash,
+                write.id.as_deref().unwrap_or("")
+            );
+        }
         Response::Git { message, repos } => {
             if !message.is_empty() {
                 let _ = writeln!(o, "{}", field(message));

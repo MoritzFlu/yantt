@@ -1,0 +1,10 @@
+bin.name = "yantt"
+args = "todo list --group nowhere"
+status.code = 1
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.add.YANTT_TODAY = "2026-11-29"
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = ""
+stderr = ""

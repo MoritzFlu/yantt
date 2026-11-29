@@ -135,6 +135,10 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             ensure_open(app);
             return crate::git::handle_cmd(app, cmd);
         }
+        _ if crate::todo_cmds::is_todo_cmd(&cmd) => {
+            ensure_open(app);
+            return crate::todo_cmds::handle(app, cmd);
+        }
         _ if crate::index_cmds::is_index_cmd(&cmd) => {
             ensure_open(app);
             return crate::index_cmds::handle(app, cmd);
@@ -491,7 +495,19 @@ fn execute(
         | Cmd::CiteSearch { .. }
         | Cmd::CiteInfo { .. }
         | Cmd::CiteOpenPdf { .. }
-        | Cmd::CiteLiteratureNote { .. } => unreachable!("handled above"),
+        | Cmd::CiteLiteratureNote { .. }
+        | Cmd::TodoList { .. }
+        | Cmd::TodoGroups
+        | Cmd::TodoParseDate { .. }
+        | Cmd::TodoAdd { .. }
+        | Cmd::TodoSetStatus { .. }
+        | Cmd::TodoSchedule { .. }
+        | Cmd::TodoEdit { .. }
+        | Cmd::TodoDelete { .. }
+        | Cmd::TodoMove { .. }
+        | Cmd::TodoGroupCreate { .. }
+        | Cmd::TodoGroupRename { .. }
+        | Cmd::TodoGroupDelete { .. } => unreachable!("handled above"),
     }
 }
 

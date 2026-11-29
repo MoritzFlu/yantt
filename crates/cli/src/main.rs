@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use transport::{Transport, TransportError};
-use yantt_core_types::{ContentHash, Secret, VaultPath};
+use yantt_core_types::{ContentHash, Secret, TodoQuery, TodoRef, VaultPath};
 use yantt_index::Index;
 use yantt_ops::{MetaValue, OpsCtx, OpsError, Request, Response, handle};
 use yantt_vault::Vault;
@@ -21,6 +21,8 @@ const EXIT_STALE: u8 = 3;
 const EXIT_UNAVAILABLE: u8 = 4;
 const EXIT_IO: u8 = 5;
 const EXIT_INVALID: u8 = 6;
+/// A moved task is in both groups.
+const EXIT_DUPLICATE: u8 = 7;
 
 #[derive(Parser)]
 #[command(
@@ -150,6 +152,11 @@ enum Cmd {
         #[arg(long)]
         title: Option<String>,
     },
+    /// Tasks: groups of Markdown task lists in `todos/` (see docs/agents.md).
+    Todo {
+        #[command(subcommand)]
+        cmd: TodoCmd,
+    },
     /// Active note and selection of the app (needs the running app).
     Context,
     /// Git status and operations on the vault's repositories.
@@ -165,6 +172,240 @@ enum Cmd {
         #[command(subcommand)]
         cmd: OverleafCmd,
     },
+}
+
+/// A task: `t-xxxxxx` (block id) or `todos/group.md:LINE` (needs `--expect`).
+#[derive(Subcommand)]
+enum TodoCmd {
+    /// Append a task (default group: inbox); no `--expect` needed.
+    Add {
+        /// Text of the task (one line).
+        text: String,
+        /// Group id.
+        #[arg(long, short)]
+        group: Option<String>,
+        /// Status name.
+        #[arg(long, short = 's')]
+        status: Option<String>,
+        /// Scheduled date: today, tomorrow, fri, +3d, 12-03, 2026-12-03.
+        #[arg(long)]
+        scheduled: Option<String>,
+        /// Due date (same syntax).
+        #[arg(long)]
+        due: Option<String>,
+        /// Insert before the first task.
+        #[arg(long)]
+        top: bool,
+    },
+    /// List tasks: path, line, id, group, status, scheduled, due, file hash, text.
+    List {
+        /// The Today view: scheduled or due up to today, or in progress.
+        #[arg(long)]
+        today: bool,
+        /// Only this group.
+        #[arg(long)]
+        group: Vec<String>,
+        /// Only this status.
+        #[arg(long)]
+        status: Vec<String>,
+        /// Only tasks that are not done.
+        #[arg(long)]
+        open: bool,
+        /// Include the tasks of ordinary notes.
+        #[arg(long)]
+        notes: bool,
+    },
+    /// List groups: id, name, open, done, colour, path.
+    Groups,
+    /// Set the status of a task.
+    Status {
+        target: String,
+        status: String,
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+    },
+    /// Set the first done status (no-op on a done task).
+    Done {
+        target: String,
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+    },
+    /// Schedule a task (`none` clears); with `--due` set the due date instead.
+    Schedule {
+        target: String,
+        /// today, tomorrow, fri, +3d, 12-03, 2026-12-03 or none.
+        when: String,
+        #[arg(long)]
+        due: bool,
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+    },
+    /// Replace the text of a task.
+    Edit {
+        target: String,
+        text: String,
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+    },
+    /// Delete a task and its continuation lines.
+    Rm {
+        target: String,
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+    },
+    /// Move a task to another group (insert there, then delete here).
+    Move {
+        target: String,
+        /// Target group id.
+        group: String,
+        #[arg(long, value_parser = parse_hash)]
+        expect: ContentHash,
+        /// Insert before the first task.
+        #[arg(long)]
+        top: bool,
+    },
+    /// Create, rename or delete groups.
+    Group {
+        #[command(subcommand)]
+        cmd: GroupCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum GroupCmd {
+    /// Create a group from its display name.
+    Add { name: String },
+    /// Rename a group (file, then heading).
+    Rename {
+        /// Group id.
+        group: String,
+        /// New display name.
+        name: String,
+    },
+    /// Delete an empty group (not the inbox).
+    Rm {
+        /// Group id.
+        group: String,
+    },
+}
+
+/// `t-xxxxxx` or `path:line`.
+fn parse_target(s: &str) -> Result<TodoRef, Fail> {
+    let bad = || {
+        Fail(
+            format!("bad task {s:?}: use an id like t-k3x7ab or path:line like todos/inbox.md:5"),
+            EXIT_INVALID,
+        )
+    };
+    if s.starts_with("t-") && !s.contains(['/', ':']) {
+        return Ok(TodoRef {
+            id: Some(s.to_owned()),
+            ..TodoRef::default()
+        });
+    }
+    let (p, l) = s.rsplit_once(':').ok_or_else(bad)?;
+    let line: u32 = l.parse().map_err(|_| bad())?;
+    Ok(TodoRef {
+        path: Some(parse_path(p).map_err(|_| bad())?),
+        line: Some(line),
+        ..TodoRef::default()
+    })
+}
+
+fn todo_request(cmd: &TodoCmd) -> Result<Request, Fail> {
+    Ok(match cmd {
+        TodoCmd::Add {
+            text,
+            group,
+            status,
+            scheduled,
+            due,
+            top,
+        } => Request::TodoAdd {
+            text: text.clone(),
+            group: group.clone(),
+            status: status.clone(),
+            scheduled: scheduled.clone(),
+            due: due.clone(),
+            top: *top,
+        },
+        TodoCmd::List {
+            today,
+            group,
+            status,
+            open,
+            notes,
+        } => Request::TodoList {
+            query: TodoQuery {
+                groups: group.clone(),
+                statuses: status.clone(),
+                today: *today,
+                open: *open,
+                include_notes: *notes,
+                ..TodoQuery::default()
+            },
+        },
+        TodoCmd::Groups => Request::TodoGroups,
+        TodoCmd::Status {
+            target,
+            status,
+            expect,
+        } => Request::TodoSetStatus {
+            target: parse_target(target)?,
+            expect: *expect,
+            status: status.clone(),
+        },
+        TodoCmd::Done { target, expect } => Request::TodoDone {
+            target: parse_target(target)?,
+            expect: *expect,
+        },
+        TodoCmd::Schedule {
+            target,
+            when,
+            due,
+            expect,
+        } => Request::TodoSchedule {
+            target: parse_target(target)?,
+            expect: *expect,
+            scheduled: (!due).then(|| when.clone()),
+            due: due.then(|| when.clone()),
+        },
+        TodoCmd::Edit {
+            target,
+            text,
+            expect,
+        } => Request::TodoEdit {
+            target: parse_target(target)?,
+            expect: *expect,
+            text: text.clone(),
+        },
+        TodoCmd::Rm { target, expect } => Request::TodoDelete {
+            target: parse_target(target)?,
+            expect: *expect,
+        },
+        TodoCmd::Move {
+            target,
+            group,
+            expect,
+            top,
+        } => Request::TodoMove {
+            target: parse_target(target)?,
+            expect: *expect,
+            group: group.clone(),
+            top: *top,
+        },
+        TodoCmd::Group { cmd } => match cmd {
+            GroupCmd::Add { name } => Request::TodoGroupCreate { name: name.clone() },
+            GroupCmd::Rename { group, name } => Request::TodoGroupRename {
+                group: group.clone(),
+                name: name.clone(),
+                expect: None,
+            },
+            GroupCmd::Rm { group } => Request::TodoGroupDelete {
+                group: group.clone(),
+            },
+        },
+    })
 }
 
 #[derive(Subcommand)]
@@ -240,6 +481,7 @@ impl From<OpsError> for Fail {
         let code = match e {
             OpsError::Stale { .. } => EXIT_STALE,
             OpsError::Io { .. } => EXIT_IO,
+            OpsError::Duplicate { .. } => EXIT_DUPLICATE,
             _ => EXIT_INVALID,
         };
         let msg = match &e {
@@ -411,6 +653,7 @@ fn build_request(cli: &Cli) -> Result<Option<Request>, Fail> {
             title: title.clone(),
         },
         Cmd::Context => return Ok(None),
+        Cmd::Todo { cmd } => todo_request(cmd)?,
         Cmd::Overleaf { cmd } => match cmd {
             OverleafCmd::Add { url, name } => Request::OverleafAdd {
                 url: url.clone(),
@@ -432,6 +675,16 @@ fn build_request(cli: &Cli) -> Result<Option<Request>, Fail> {
             GitCmd::Push => Request::GitPush { repo: repo.clone() },
         },
     }))
+}
+
+/// `YANTT_TODAY=YYYY-MM-DD` fixes the local date of direct runs (a testing hook; a
+/// run through the app uses the app's clock).
+fn fixed_today() -> Option<yantt_ops::Civil> {
+    let v = std::env::var("YANTT_TODAY").ok()?;
+    let d = yantt_core_types::CivilDate::parse_iso(v.trim())?;
+    Some(yantt_ops::Civil::from_epoch(
+        d.to_days() * 86_400 + 12 * 3600,
+    ))
 }
 
 fn run(cli: &Cli) -> Result<ExitCode, Fail> {
@@ -460,7 +713,11 @@ fn run(cli: &Cli) -> Result<ExitCode, Fail> {
         (Transport::Direct(_), Some(req)) => {
             let vault = Vault::new(root.clone(), RealFs);
             let index = Index::build(root, Arc::new(RealFs));
-            let r = handle(&OpsCtx::new(&vault, &index), req)?;
+            let mut ctx = OpsCtx::new(&vault, &index);
+            if let Some(c) = fixed_today() {
+                ctx = ctx.with_clock(move || c);
+            }
+            let r = handle(&ctx, req)?;
             let raw = serde_json::to_value(&r).expect("response serialises");
             (Some(r), raw)
         }
@@ -485,6 +742,10 @@ fn run(cli: &Cli) -> Result<ExitCode, Fail> {
             }
         } else if let Some(Response::Backlinks { backlinks }) = &resp
             && backlinks.is_empty()
+        {
+            code = EXIT_NO_MATCH;
+        } else if let Some(Response::TodoItems { items, .. }) = &resp
+            && items.is_empty()
         {
             code = EXIT_NO_MATCH;
         }

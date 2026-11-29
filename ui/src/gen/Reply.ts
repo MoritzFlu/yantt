@@ -17,6 +17,10 @@ import type { Recovery } from "./Recovery";
 import type { SearchHit } from "./SearchHit";
 import type { ThemePayload } from "./ThemePayload";
 import type { ThemeSummary } from "./ThemeSummary";
+import type { TodoGroup } from "./TodoGroup";
+import type { TodoItem } from "./TodoItem";
+import type { TodoSettings } from "./TodoSettings";
+import type { TodoWrite } from "./TodoWrite";
 import type { VaultPath } from "./VaultPath";
 
 /**
@@ -80,4 +84,8 @@ skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, ha
 /**
  * The last attempt to reach Zotero failed.
  */
-offline: boolean, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "ok" };
+offline: boolean, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
+/**
+ * Local date the Today flags were computed for.
+ */
+today: string, indexing: boolean, } } | { "type": "todoGroups", "data": { groups: Array<TodoGroup>, settings: TodoSettings, today: string, indexing: boolean, } } | { "type": "todoDate", "data": { date: string | null, today: string, } } | { "type": "todoWritten", "data": { write: TodoWrite, } } | { "type": "ok" };

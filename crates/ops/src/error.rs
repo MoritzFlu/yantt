@@ -33,6 +33,16 @@ pub enum OpsError {
         /// Explanation.
         msg: String,
     },
+    /// A moved task is in both groups: it was inserted into `group` but could not be
+    /// removed from its source (which changed meanwhile).
+    Duplicate {
+        /// Id of the group that now has the task.
+        group: String,
+        /// File of that group.
+        path: String,
+        /// Block id of the task, which both copies carry.
+        id: String,
+    },
 }
 
 impl OpsError {
@@ -54,6 +64,10 @@ impl std::fmt::Display for OpsError {
             Self::Invalid { msg } => write!(f, "invalid: {msg}"),
             Self::Io { msg } => write!(f, "io: {msg}"),
             Self::Conflict { msg } => write!(f, "conflict: {msg}"),
+            Self::Duplicate { group, id, .. } => write!(
+                f,
+                "duplicate in {group}: the task ({id}) is in both groups, remove the old copy"
+            ),
         }
     }
 }

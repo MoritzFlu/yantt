@@ -91,6 +91,8 @@ pub enum Kind {
     Folder(String),
     /// `has:`
     Has(String),
+    /// `in:`
+    In(String),
     /// `links:`
     Links(VaultPath),
     /// `created:`, `before:`, `after:`
@@ -247,8 +249,8 @@ impl Query {
             }
             match t.key.as_deref() {
                 Some(
-                    k @ ("type" | "topic" | "folder" | "has" | "links" | "created" | "before"
-                    | "after"),
+                    k @ ("type" | "topic" | "folder" | "has" | "in" | "links" | "created"
+                    | "before" | "after"),
                 ) => {
                     let v = t.value.trim();
                     if v.is_empty() {
@@ -267,6 +269,10 @@ impl Query {
                         "has" => match v {
                             "tasks" => push(Kind::Has("tasks".into())),
                             _ => return bad(format!("unknown has: '{v}' (known: tasks)")),
+                        },
+                        "in" => match v {
+                            "todos" => push(Kind::In("todos".into())),
+                            _ => return bad(format!("unknown in: '{v}' (known: todos)")),
                         },
                         "links" => match VaultPath::from_rel(v) {
                             Ok(p) => push(Kind::Links(p)),
@@ -478,6 +484,7 @@ pub fn search_with(snap: &IndexSnap, q: &Query, limit: usize, regex_cap: Duratio
             Kind::Topic(v) => Some(Cow::Borrowed(snap.facet(FacetKey::Topic, v))),
             Kind::Folder(v) => Some(Cow::Borrowed(snap.facet(FacetKey::Folder, v))),
             Kind::Has(v) => Some(Cow::Borrowed(snap.facet(FacetKey::Has, v))),
+            Kind::In(v) => Some(Cow::Borrowed(snap.facet(FacetKey::In, v))),
             Kind::Links(p) => Some(Cow::Owned(snap.by_path.get(p).map_or_else(
                 Vec::new,
                 |&id| {

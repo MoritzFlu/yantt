@@ -15,11 +15,13 @@ pub mod git;
 mod meta;
 mod mv;
 mod read;
+mod todo;
 pub mod wire;
 
 pub use clock::{Civil, now_local, now_utc};
 pub use error::OpsError;
 pub use meta::MetaValue;
+pub use yantt_core_types::{TodoGroup, TodoItem, TodoQuery, TodoRef, TodoSettings, TodoWrite};
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -41,8 +43,9 @@ pub struct OpsCtx<'a, F: Fs> {
     pub vault: &'a Vault<F>,
     /// The index of the same folder.
     pub index: &'a Index,
-    now: fn() -> Civil,
+    now: Box<dyn Fn() -> Civil + Send + Sync>,
     settle_hook: Option<&'a (dyn Fn(&Path) + Sync)>,
+    todo_hook: Option<&'a (dyn Fn(&str) + Sync)>,
 }
 
 impl<'a, F: Fs> OpsCtx<'a, F> {
@@ -51,8 +54,9 @@ impl<'a, F: Fs> OpsCtx<'a, F> {
         Self {
             vault,
             index,
-            now: now_local,
+            now: Box::new(now_local),
             settle_hook: None,
+            todo_hook: None,
         }
     }
 
@@ -64,8 +68,15 @@ impl<'a, F: Fs> OpsCtx<'a, F> {
     }
 
     /// Replaces the clock used for `{{date}}` and friends (e.g. with a fixed time in tests).
-    pub fn with_clock(mut self, now: fn() -> Civil) -> Self {
-        self.now = now;
+    pub fn with_clock(mut self, now: impl Fn() -> Civil + Send + Sync + 'static) -> Self {
+        self.now = Box::new(now);
+        self
+    }
+
+    /// Calls `hook` with the name of a step of a multi-file task operation (`move:
+    /// inserted`, just before the source is edited), so tests can interleave a writer.
+    pub fn with_todo_hook(mut self, hook: &'a (dyn Fn(&str) + Sync)) -> Self {
+        self.todo_hook = Some(hook);
         self
     }
 }
@@ -179,6 +190,116 @@ pub enum Request {
         #[serde(default)]
         title: Option<String>,
     },
+    /// Tasks matching a query (from the index).
+    TodoList {
+        /// Selection.
+        #[serde(default)]
+        query: TodoQuery,
+    },
+    /// Groups, statuses and today's date.
+    TodoGroups,
+    /// Read a date as typed (`fri`, `+3d`, `12-03`).
+    TodoParseDate {
+        /// The text.
+        input: String,
+    },
+    /// Append a task to a group (compare-and-swap with retries; no `expect`).
+    TodoAdd {
+        /// Text of the task.
+        text: String,
+        /// Group id (default group when absent).
+        #[serde(default)]
+        group: Option<String>,
+        /// Status name.
+        #[serde(default)]
+        status: Option<String>,
+        /// Scheduled date (quick syntax).
+        #[serde(default)]
+        scheduled: Option<String>,
+        /// Due date (quick syntax).
+        #[serde(default)]
+        due: Option<String>,
+        /// Insert before the first task instead of at the end.
+        #[serde(default)]
+        top: bool,
+    },
+    /// Set the status of a task.
+    TodoSetStatus {
+        /// The task.
+        target: TodoRef,
+        /// Hash of the whole group file.
+        expect: ContentHash,
+        /// Status name.
+        status: String,
+    },
+    /// Set the first status of category `done` (nothing to do if the task is done).
+    TodoDone {
+        /// The task.
+        target: TodoRef,
+        /// Hash of the whole group file.
+        expect: ContentHash,
+    },
+    /// Set or (with `none`) clear the scheduled and due dates.
+    TodoSchedule {
+        /// The task.
+        target: TodoRef,
+        /// Hash of the whole group file.
+        expect: ContentHash,
+        /// Scheduled date (quick syntax), `none` clears, absent keeps.
+        #[serde(default)]
+        scheduled: Option<String>,
+        /// Due date (quick syntax), `none` clears, absent keeps.
+        #[serde(default)]
+        due: Option<String>,
+    },
+    /// Replace the text of a task.
+    TodoEdit {
+        /// The task.
+        target: TodoRef,
+        /// Hash of the whole group file.
+        expect: ContentHash,
+        /// New text.
+        text: String,
+    },
+    /// Delete a task and its continuation lines.
+    TodoDelete {
+        /// The task.
+        target: TodoRef,
+        /// Hash of the whole group file.
+        expect: ContentHash,
+    },
+    /// Move a task to another group (insert there, then delete here).
+    TodoMove {
+        /// The task.
+        target: TodoRef,
+        /// Hash of the source group file.
+        expect: ContentHash,
+        /// Target group id.
+        group: String,
+        /// Insert before the first task instead of at the end.
+        #[serde(default)]
+        top: bool,
+    },
+    /// Create a group file.
+    TodoGroupCreate {
+        /// Display name (the file name is derived from it).
+        name: String,
+    },
+    /// Rename a group: its file, then its heading.
+    TodoGroupRename {
+        /// Group id.
+        group: String,
+        /// New display name.
+        name: String,
+        /// Hash the group file must have.
+        #[serde(default)]
+        expect: Option<ContentHash>,
+    },
+    /// Delete an empty group (not the default group).
+    TodoGroupDelete {
+        /// Group id.
+        group: String,
+    },
     /// Status of the vault's git repositories.
     GitStatus,
     /// Commit all changes of a repository (completes a merge in progress).
@@ -222,6 +343,26 @@ pub enum Request {
 }
 
 impl Request {
+    /// Whether this is one of the task operations.
+    pub fn is_todo(&self) -> bool {
+        matches!(
+            self,
+            Self::TodoList { .. }
+                | Self::TodoGroups
+                | Self::TodoParseDate { .. }
+                | Self::TodoAdd { .. }
+                | Self::TodoSetStatus { .. }
+                | Self::TodoDone { .. }
+                | Self::TodoSchedule { .. }
+                | Self::TodoEdit { .. }
+                | Self::TodoDelete { .. }
+                | Self::TodoMove { .. }
+                | Self::TodoGroupCreate { .. }
+                | Self::TodoGroupRename { .. }
+                | Self::TodoGroupDelete { .. }
+        )
+    }
+
     /// Whether this is one of the git operations (they need no index).
     pub fn is_git(&self) -> bool {
         matches!(
@@ -379,6 +520,34 @@ pub enum Response {
         /// Byte offset of `{{cursor}}` in `text`, if the template has one.
         cursor: Option<usize>,
     },
+    /// Result of `todo_list`.
+    TodoItems {
+        /// Tasks.
+        items: Vec<TodoItem>,
+        /// Local date (`YYYY-MM-DD`) the Today flags were computed for.
+        today: String,
+    },
+    /// Result of `todo_groups`.
+    TodoGroups {
+        /// Groups, default group first.
+        groups: Vec<TodoGroup>,
+        /// Statuses and settings from `.notes.toml`.
+        settings: TodoSettings,
+        /// Local date.
+        today: String,
+    },
+    /// Result of `todo_parse_date`.
+    TodoDate {
+        /// The date, `None` if the text cannot be read.
+        date: Option<String>,
+        /// Local date.
+        today: String,
+    },
+    /// Result of the task and group writes.
+    TodoWritten {
+        /// What was written.
+        write: TodoWrite,
+    },
     /// Result of the git operations: the repositories after the operation.
     Git {
         /// What happened (empty for `git_status`).
@@ -433,6 +602,7 @@ pub fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Response, OpsE
             title,
         } => capture::create(ctx, &path, template.as_deref(), title.as_deref()),
         Request::Template { name, title } => capture::template(ctx, &name, title.as_deref()),
+        r if r.is_todo() => todo::handle(ctx, r),
         git_req => git::direct(ctx.vault.root(), git_req),
     }
 }

@@ -906,3 +906,126 @@ fn refused_save_names_who_wrote_the_disk() {
         (OriginKind::Socket, Some("claude-code"), Some("replace"))
     );
 }
+
+#[test]
+fn todo_commands_and_cli_share_one_pipeline_with_origins() {
+    use yantt_core_types::{OriginKind, TodoQuery, TodoRef};
+    let f = fx(
+        &[(
+            "todos/inbox.md",
+            "---\ntype: todos\n---\n# Inbox\n\n- [ ] first\n",
+        )],
+        false,
+    );
+    f.ready();
+    wait("socket", || f.sock().exists());
+    let vp = |s: &str| VaultPath::from_rel(s).unwrap();
+    let Reply::Opened { id, .. } = dispatch(
+        &f.app,
+        Cmd::Open {
+            path: vp("todos/inbox.md"),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let list = |q: TodoQuery| match dispatch(&f.app, Cmd::TodoList { query: q }).unwrap() {
+        Reply::Todos {
+            items, indexing, ..
+        } => {
+            assert!(!indexing);
+            items
+        }
+        r => panic!("{r:?}"),
+    };
+    let item = list(TodoQuery::default()).remove(0);
+    f.log.lock().unwrap().clear();
+    // The user's own action: local, never marked.
+    let Reply::TodoWritten { write } = dispatch(
+        &f.app,
+        Cmd::TodoSetStatus {
+            target: TodoRef {
+                path: Some(item.path.clone()),
+                line: Some(item.line),
+                ..TodoRef::default()
+            },
+            expect: item.file_hash,
+            status: "in-progress".into(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(write.id.is_some());
+    assert!(f.log.lock().unwrap().iter().any(|e| matches!(
+        e,
+        CoreEvent::DocChanged { id: i, origin, .. } if *i == id && origin.kind == OriginKind::Local
+    )));
+    assert_eq!(list(TodoQuery::default())[0].status, "in-progress");
+    // An agent through the socket: attributed, and visible in the next query.
+    f.log.lock().unwrap().clear();
+    let o = yantt(
+        &f,
+        &[
+            "--as",
+            "claude-code",
+            "todo",
+            "add",
+            "from the agent",
+            "--due",
+            "tomorrow",
+        ],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    wait("DocChanged from the socket", || {
+        f.log.lock().unwrap().iter().any(|e| {
+            matches!(e, CoreEvent::DocChanged { id: i, origin, .. }
+                if *i == id && origin.kind == OriginKind::Socket
+                    && origin.op.as_deref() == Some("todo_add")
+                    && origin.client.as_deref() == Some("claude-code"))
+        })
+    });
+    let items = list(TodoQuery::default());
+    assert_eq!(items.len(), 2);
+    assert!(items[1].due.is_some());
+    // Groups: create, list, delete through the UI commands.
+    assert!(matches!(
+        dispatch(
+            &f.app,
+            Cmd::TodoGroupCreate {
+                name: "Paper".into()
+            }
+        ),
+        Ok(Reply::TodoWritten { .. })
+    ));
+    let e = dispatch(
+        &f.app,
+        Cmd::TodoGroupDelete {
+            group: "inbox".into(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, yantt_core_types::UiErrorKind::Command, "{e:?}");
+    let Reply::TodoGroups {
+        groups, settings, ..
+    } = dispatch(&f.app, Cmd::TodoGroups).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+        ["inbox", "paper"]
+    );
+    assert_eq!(settings.statuses.len(), 3);
+    let Reply::TodoDate { date, .. } = dispatch(
+        &f.app,
+        Cmd::TodoParseDate {
+            input: "+1d".into(),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(date.is_some());
+}

@@ -483,6 +483,22 @@ mod tests {
     }
 
     #[test]
+    fn registering_keeps_the_todo_table_round_trip() {
+        let f = fx();
+        let todo = "[todo]\ndir = \"tasks\"\n\n[[todo.status]]\nname = \"open\"\ncategory = \"open\"\n\n[[todo.status]]\nname = \"done\"\ncategory = \"done\"\ncolor = \"green\"\n";
+        std::fs::write(f.vault.join(".notes.toml"), todo).unwrap();
+        add(&f.vault, &f.remote, "my thesis", TOKEN, &f.opts).unwrap();
+        let text = std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap();
+        assert!(text.starts_with(todo), "{text}");
+        let parsed = yantt_config::notes::parse(&text).unwrap();
+        assert_eq!(parsed.repos.len(), 1);
+        assert_eq!(parsed.todo.dir, "tasks");
+        assert_eq!(parsed.todo.statuses.len(), 2);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(RepoMap::load(&f.vault, false).unwrap().repos().len(), 1);
+    }
+
+    #[test]
     fn failed_clone_leaves_nothing() {
         let f = fx();
         let bad = format!("{}-missing", f.remote);

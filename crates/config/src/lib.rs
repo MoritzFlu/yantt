@@ -5,6 +5,8 @@
 //! content (when the previous snapshot is passed) and adds a warning with
 //! `file:line:col`. Unknown keys are reported as warnings and otherwise ignored.
 
+pub mod notes;
+
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::ffi::OsString;

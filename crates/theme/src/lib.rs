@@ -45,6 +45,14 @@ pub const REQUIRED_ROLES: &[&str] = &[
     "text.blue",
     "text.purple",
     "text.gray",
+    "task.red",
+    "task.orange",
+    "task.yellow",
+    "task.green",
+    "task.teal",
+    "task.blue",
+    "task.purple",
+    "task.gray",
     "mark.external",
     "diag.error",
     "diag.warn",
@@ -76,6 +84,19 @@ pub const REQUIRED_ROLES: &[&str] = &[
     "term.ansi13",
     "term.ansi14",
     "term.ansi15",
+];
+
+/// Semantic colour roles for task statuses and groups (a status in `.notes.toml`
+/// names one of these, without the `task.` prefix).
+pub const TASK_ROLES: &[&str] = &[
+    "task.red",
+    "task.orange",
+    "task.yellow",
+    "task.green",
+    "task.teal",
+    "task.blue",
+    "task.purple",
+    "task.gray",
 ];
 
 /// Identifiers of the built-in themes.
@@ -435,6 +456,23 @@ mod tests {
             }
         }
         assert!(builtin("nope").is_none());
+    }
+
+    #[test]
+    fn task_roles_complete_in_every_theme_file() {
+        for (id, src) in [
+            ("paper", PAPER_SRC),
+            ("ink", INK_SRC),
+            ("catppuccin-latte", LATTE_SRC),
+            ("catppuccin-mocha", MOCHA_SRC),
+        ] {
+            let raw: RawTheme = toml::from_str(src).unwrap();
+            for r in TASK_ROLES {
+                assert!(REQUIRED_ROLES.contains(r), "{r} not required");
+                assert!(raw.roles.contains_key(*r), "{id} file lacks {r}");
+                assert!(builtin(id).unwrap().colour(r).is_some());
+            }
+        }
     }
 
     #[test]

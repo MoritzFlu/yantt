@@ -55,6 +55,8 @@ The `yantt` command line tool searches and edits notes safely; prefer it to raw 
   Exit code 3 means the note changed: run `get` again, redo the edit, never reuse the old hash.
 - `yantt move <from> <to>` renames a note and fixes links to it.
 - `yantt capture "title" --type meeting --topic tsn` creates an inbox note.
+- `yantt todo add "text"` adds a task to `todos/inbox.md`; `yantt todo list --today` shows today's tasks (the last column of `--json` and the list hold the file hash for `--expect` in `todo status|done|schedule|move`).
+  Task files in `todos/` are normal Markdown: `- [ ] text [due:: 2026-12-03]`; do not reformat them.
 - `yantt context` gives the note and selection the user has open in the app.
 
 Add `--json` for JSON output.

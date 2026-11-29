@@ -1,0 +1,13 @@
+bin.name = "yantt"
+args = "todo groups"
+status.code = 0
+fs.cwd = "../fixtures/vault"
+fs.sandbox = true
+env.add.YANTT_VAULT = "."
+env.add.YANTT_TODAY = "2026-11-29"
+env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
+stdout = """
+inbox\tInbox\t2\t1\t\ttodos/inbox.md
+paper\tPaper: TSN scheduling\t1\t0\tblue\ttodos/paper.md
+"""
+stderr = ""
