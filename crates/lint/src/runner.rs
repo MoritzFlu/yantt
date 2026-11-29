@@ -1,8 +1,8 @@
 //! Running an external program for a lint tool.
 //!
-//! `LintRunner` is the seam to the shared job runner (crates/runner): the
-//! `StdRunner` below uses `std::process` directly and can be replaced by an
-//! adapter around the runner crate without touching the callers.
+//! `LintRunner` is the seam to the shared job runner (crates/runner); the app
+//! implements it on the runner's lint lane. `StdRunner` (plain `std::process`) is kept
+//! for the tests of this crate.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -28,6 +28,8 @@ pub struct ProcOutput {
     pub stdout: Vec<u8>,
     pub stderr: String,
     pub timed_out: bool,
+    /// Cancelled (or superseded) before it finished.
+    pub cancelled: bool,
 }
 
 /// Runs programs for lint tools.
@@ -85,6 +87,7 @@ impl LintRunner for StdRunner {
             stdout: out.join().unwrap_or_default(),
             stderr: String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned(),
             timed_out,
+            cancelled: false,
         })
     }
 }

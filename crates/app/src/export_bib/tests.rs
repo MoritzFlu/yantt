@@ -198,3 +198,32 @@ fn bib_blocks_split() {
     );
     assert!(b[1].1.ends_with("}}"));
 }
+
+#[test]
+fn unknown_keys_in_the_final_round_are_missing_not_a_fallback() {
+    // Zotero reports one unknown key per round, so the last round still reports one.
+    let n = Arc::new(Mutex::new(0usize));
+    let m = Mock::start(move |_, _, body| {
+        let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let keys: Vec<String> = v["params"][0]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|k| k.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut c = n.lock().unwrap();
+        *c += 1;
+        let reply = if v["method"] != "item.export" {
+            json!({"jsonrpc": "2.0", "result": []})
+        } else {
+            json!({"jsonrpc": "2.0", "error": {"code": -32602, "message": format!("not found: {}", keys[0])}})
+        };
+        (200, reply.to_string(), Duration::ZERO)
+    });
+    let f = fx(&m.url, "");
+    let r = export(&f, "a.md", "refs.bib").unwrap();
+    assert_eq!(r.written, 0);
+    assert_eq!(r.missing, ["doe1999", "ghost", "smith2020"]);
+}

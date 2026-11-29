@@ -270,3 +270,24 @@ mod languagetool {
         assert!(lt::parse("<html>", "x", "lt").is_err());
     }
 }
+
+#[test]
+fn lt_parse_scales_with_many_matches_in_a_big_note() {
+    // ~2 MB with an emoji (2 UTF-16 units) early, 2000 matches read as code points.
+    let text = format!("\u{1F600} {}", "word ".repeat(400_000));
+    let ms: Vec<String> = (0..2000)
+        .map(|i| {
+            let cp = 2 + i * 5 * 100;
+            format!(
+                r#"{{"message":"m","offset":{cp},"length":4,"replacements":[],"rule":{{"id":"R","issueType":"misspelling"}},"context":{{"text":"word","offset":0,"length":4}}}}"#
+            )
+        })
+        .collect();
+    let json = format!(r#"{{"matches":[{}]}}"#, ms.join(","));
+    let t = std::time::Instant::now();
+    let items = lt::parse(&json, &text, "lt").unwrap();
+    assert_eq!(items.len(), 2000);
+    // Code points are one unit behind UTF-16 after the emoji.
+    assert_eq!(items[0].from, 3);
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+}

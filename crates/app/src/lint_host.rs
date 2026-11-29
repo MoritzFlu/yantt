@@ -3,17 +3,18 @@
 //! One worker thread (the "lint lane") takes the newest pending job per document, so
 //! a burst of saves of one note costs one run. The result is sent as
 //! `CoreEvent::Diagnostics` with the version of the save it was computed for; the UI
-//! drops it if the editor has moved on. Vale runs through `yantt_lint::LintRunner`
-//! (std::process implementation; swap in the shared job runner by replacing
-//! `LintHost::runner`).
+//! drops it if the editor has moved on. Vale runs on the
+//! shared job runner's lint lane (`LaneRunner`: argv, timeout, output cap and the
+//! cancel button are the runner's, the job shows up in the job list).
 
 use crate::state::{AppState, EmitFn, lock};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use yantt_config::lint::LintConfig;
 use yantt_core_types::{CoreEvent, DocId};
-use yantt_lint::{LintInput, LintRunner, StdRunner};
+use yantt_lint::{LintInput, LintRunner, ProcOutput, ProcSpec};
+use yantt_runner::{JobEnd, JobSpec, Lane};
 
 /// What to lint.
 pub(crate) struct LintJob {
@@ -31,21 +32,11 @@ struct Queue {
     running: bool,
 }
 
-/// Queue, runner and the tool errors already shown.
+/// Queue and the tool errors already shown.
+#[derive(Default)]
 pub(crate) struct LintHost {
     queue: Mutex<Queue>,
-    pub runner: Mutex<Arc<dyn LintRunner>>,
     told: Mutex<HashSet<String>>,
-}
-
-impl Default for LintHost {
-    fn default() -> Self {
-        Self {
-            queue: Mutex::default(),
-            runner: Mutex::new(Arc::new(StdRunner)),
-            told: Mutex::default(),
-        }
-    }
 }
 
 /// Queues a lint of a just-saved note (no-op without rules and tools).
@@ -92,8 +83,53 @@ fn worker(app: &AppState) {
     }
 }
 
+/// `LintRunner` on the runner crate's lint lane.
+struct LaneRunner<'a> {
+    app: &'a AppState,
+    key: String,
+}
+
+impl LintRunner for LaneRunner<'_> {
+    fn run(&self, s: &ProcSpec) -> std::io::Result<ProcOutput> {
+        let mut argv = vec![s.program.clone()];
+        argv.extend(s.args.iter().cloned());
+        let mut spec = JobSpec::new("lint", &format!("Lint {}", s.program), argv, s.cwd.clone());
+        spec.lane = Lane::Lint;
+        spec.key = Some(self.key.clone());
+        spec.timeout = s.timeout;
+        spec.cap = s.max_output;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.app
+            .runner
+            .submit(
+                spec,
+                Box::new(move |end| {
+                    let _ = tx.send(end);
+                }),
+            )
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        match rx.recv().map_err(std::io::Error::other)? {
+            JobEnd::Finished(o) => Ok(ProcOutput {
+                status: o.status,
+                stdout: o.stdout.into_bytes(),
+                stderr: o.stderr,
+                timed_out: o.status.is_none() && !o.cancelled,
+                cancelled: o.cancelled,
+            }),
+            JobEnd::Cancelled => Ok(ProcOutput {
+                cancelled: true,
+                ..ProcOutput::default()
+            }),
+            JobEnd::StartFailed(e) => Err(std::io::Error::other(e)),
+        }
+    }
+}
+
 fn run_job(app: &AppState, cfg: &LintConfig, job: &LintJob, emit: &EmitFn) {
-    let runner = lock(&app.lint.runner).clone();
+    let runner = LaneRunner {
+        app,
+        key: format!("{:?}", job.id),
+    };
     let rep = yantt_lint::lint(
         cfg,
         &LintInput {
@@ -101,7 +137,7 @@ fn run_job(app: &AppState, cfg: &LintConfig, job: &LintJob, emit: &EmitFn) {
             file: &job.file,
             cwd: &job.root,
         },
-        runner.as_ref(),
+        &runner,
     );
     for e in rep.errors {
         if lock(&app.lint.told).insert(e.clone()) {
@@ -120,7 +156,7 @@ fn run_job(app: &AppState, cfg: &LintConfig, job: &LintJob, emit: &EmitFn) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
     #[test]
@@ -187,5 +223,51 @@ mod tests {
         assert_eq!((ev.2[0].from, ev.2[0].to), (3, 7));
         assert_eq!(ev.2[0].fixes[0].insert, "DONE");
         drop(lock(&app.watcher).take());
+    }
+
+    #[test]
+    fn vale_runs_on_the_runner_lint_lane() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("fakevale");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho '{\"a.md\":[{\"Span\":[1,3],\"Check\":\"c\",\"Message\":\"m\",\"Severity\":\"error\",\"Match\":\"xyz\",\"Line\":1}]}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfgdir = dir.path().join("cfg");
+        std::fs::create_dir(&cfgdir).unwrap();
+        std::fs::write(
+            cfgdir.join("config.toml"),
+            format!(
+                "[[lint.tool]]\nname = \"vale\"\nkind = \"vale\"\ncommand = \"{}\"\n",
+                fake.display()
+            ),
+        )
+        .unwrap();
+        let app = AppState::with_config_dir(dir.path().join("s.json"), cfgdir);
+        let cfg = lock(&app.config).config.lint.clone();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let emit: EmitFn = Arc::new(move |e| {
+            let _ = lock(&tx).send(e);
+        });
+        let job = LintJob {
+            id: DocId(1),
+            version: 1,
+            text: "xyz\n".into(),
+            root: dir.path().to_path_buf(),
+            file: dir.path().join("a.md"),
+        };
+        run_job(&app, &cfg, &job, &emit);
+        let mut items = None;
+        while let Ok(e) = rx.try_recv() {
+            if let CoreEvent::Diagnostics { items: i, .. } = e {
+                items = Some(i);
+            }
+        }
+        assert_eq!(items.expect("diagnostics").len(), 1);
+        assert!(app.runner.list().iter().any(|j| j.kind == "lint"));
     }
 }

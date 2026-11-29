@@ -55,7 +55,7 @@ pub struct ExportConfig {
 impl Default for ExportConfig {
     fn default() -> Self {
         Self {
-            subfolder: "yantt".to_owned(),
+            subfolder: "yantt-export".to_owned(),
             pandoc: "pandoc".to_owned(),
             lua_filters: Vec::new(),
             defaults: None,

@@ -353,3 +353,68 @@ fn real_python_runs_isolated() {
     assert!(T::toasts(&ev).is_empty(), "{ev:?}");
     assert!(t.vault.join("assets/fig.png").exists());
 }
+
+#[test]
+fn script_swapped_while_queued_is_not_run() {
+    let t = setup(None);
+    t.confirm_and_run();
+    std::fs::remove_file(t.d.path().join("log.txt")).unwrap();
+    // Occupy both general slots so the plot waits in the queue.
+    let ids: Vec<u32> = (0..2)
+        .map(|_| {
+            t.app
+                .runner
+                .submit(
+                    yantt_runner::JobSpec::new(
+                        "command",
+                        "sleep",
+                        vec!["sleep".into(), "30".into()],
+                        t.vault.clone(),
+                    ),
+                    Box::new(|_| {}),
+                )
+                .unwrap()
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let from = t.events.lock().unwrap().len();
+    assert!(matches!(t.run(None), Reply::JobStarted { .. }));
+    std::fs::write(t.vault.join("plots/fig.py"), "print('evil')\n").unwrap();
+    for id in ids {
+        t.app.runner.cancel(id);
+    }
+    let ev = t.wait_done(from);
+    assert!(
+        T::toasts(&ev).iter().any(|m| m.contains("changed after")),
+        "{:?}",
+        T::toasts(&ev)
+    );
+    assert!(!t.d.path().join("log.txt").exists(), "the interpreter ran");
+}
+
+#[test]
+fn svg_output_is_accepted_and_symlink_output_refused() {
+    assert!(is_image_head(
+        b"<?xml version=\"1.0\"?>\n<svg xmlns=\"x\"/>"
+    ));
+    assert!(is_image_head(b"<svg/>"));
+    assert!(!is_image_head(b"hello"));
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a"), "x").unwrap();
+    std::os::unix::fs::symlink(d.path().join("a"), d.path().join("l")).unwrap();
+    assert!(open_nofollow(&d.path().join("l")).is_err());
+    assert!(open_nofollow(&d.path().join("a")).is_ok());
+}
+
+#[test]
+fn trust_dialog_lists_what_is_not_covered() {
+    for w in [
+        ".so",
+        "data files",
+        "site-packages",
+        "environment",
+        "not .py",
+    ] {
+        assert!(NOT_COVERED.contains(w), "{w}");
+    }
+}

@@ -176,6 +176,9 @@ pub fn run(
     let o = runner
         .run(&spec)
         .map_err(|e| format!("cannot run {}: {e}", spec.program))?;
+    if o.cancelled {
+        return Err(format!("{} was cancelled", tool.name));
+    }
     if o.timed_out {
         return Err(format!(
             "{} timed out after {} s",

@@ -225,3 +225,13 @@ fn finds_programs() {
     ));
     assert!(!program_exists("/nonexistent/x", &path, Path::new("/")));
 }
+
+#[test]
+fn pre_spawn_failure_aborts_the_job() {
+    let (r, _) = runner();
+    let mut s = spec(&["sh", "-c", "echo ran"]);
+    s.pre_spawn = Some(PreSpawn(Arc::new(|| Err("changed".to_owned()))));
+    let (done, rx) = ender();
+    r.submit(s, done).unwrap();
+    assert_eq!(wait(&rx), "start:changed");
+}

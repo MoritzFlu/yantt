@@ -13,8 +13,8 @@
 //! Trust (D89): a script runs only after the user confirmed its exact content. The
 //! decision covers the script and every `*.py` below the script's folder (hashed
 //! together); it is stored per machine in `$STATE/plot-trust.json`, so a pulled script
-//! change asks again. It does NOT cover data files, the virtual environment or
-//! installed packages. The interpreter is run as `python -I -B` (isolated mode: no
+//! change asks again. The hash is re-checked on the worker right before the spawn. It does NOT cover files that
+//! are not `.py` (extension modules, data), the virtual environment, installed packages or the environment. The interpreter is run as `python -I -B` (isolated mode: no
 //! user site, no `PYTHON*` variables, no script-directory import path, no bytecode).
 //! There is no sandbox (D83): a trusted script can do what the user can do.
 //!
@@ -40,8 +40,10 @@ const MAX_IMAGE: u64 = 50 * 1024 * 1024;
 const MAX_TREE_FILES: usize = 5000;
 /// Largest source file hashed.
 const MAX_SOURCE: u64 = 8 * 1024 * 1024;
-const NOT_COVERED: &str = "Not covered: data files, the Python virtual environment and installed packages. \
-Python runs with the same rights as you; there is no sandbox.";
+const NOT_COVERED: &str = "Not covered: only .py files in the script's folder are checked. Everything else is not: \
+files that are not .py (compiled extension modules such as .so, data files, and anything the script runs or loads), \
+the Python virtual environment and installed packages (site-packages), and the environment \
+(variables, PATH, interpreter). Python runs with the same rights as you; there is no sandbox.";
 
 fn err(kind: UiErrorKind, message: impl Into<String>) -> UiError {
     UiError {
@@ -494,6 +496,15 @@ pub(crate) fn run(
     spec.env.push(("MPLBACKEND".into(), "Agg".into()));
     spec.env_remove = vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()];
     spec.timeout = Duration::from_secs(lock(&app.config).config.plot.timeout_s.clamp(1, 3600));
+    // The confirmed tree is checked again on the worker right before the spawn, so a
+    // script changed while the job waited in the queue is not run. (Running a private
+    // copy was rejected: relative data-file reads would then resolve in the copy.)
+    {
+        let (root3, script3) = (root.clone(), m.script.clone());
+        spec.pre_spawn = Some(yantt_runner::PreSpawn(std::sync::Arc::new(move || {
+            verify_tree(&root3, &script3, th)
+        })));
+    }
     let emit = app.emitter();
     let weak = app.self_ref.clone();
     let (note, root2, script) = (note.clone(), root.clone(), m.script.clone());
@@ -530,6 +541,35 @@ pub(crate) fn run(
     Ok(Reply::JobStarted { id })
 }
 
+/// Fails unless the script tree still hashes to `want`.
+fn verify_tree(root: &Path, script: &str, want: ContentHash) -> Result<(), String> {
+    let now = script_tree(root, script).map(|t| tree_hash(&t))?;
+    if now == want {
+        Ok(())
+    } else {
+        Err("the script changed after it was confirmed; run the plot again".to_owned())
+    }
+}
+
+/// Opens `path` read-only without following a final symlink.
+fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)
+}
+
+/// True for PNG or SVG content (leading bytes).
+fn is_image_head(head: &[u8]) -> bool {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return true;
+    }
+    let t = String::from_utf8_lossy(head);
+    let t = t.trim_start_matches('\u{feff}').trim_start();
+    t.starts_with("<svg") || (t.starts_with("<?xml") && t.contains("<svg"))
+}
+
 /// Checks the produced image and moves it into `assets/`, then writes the sidecar.
 fn finish_plot(
     app: &std::sync::Weak<AppState>,
@@ -539,21 +579,32 @@ fn finish_plot(
     script: &str,
     hash: &str,
 ) -> Result<(), String> {
+    use std::io::Read;
     let produced = tmp.join(&m.out);
-    let canon_tmp = tmp.canonicalize().map_err(|e| e.to_string())?;
-    let canon = produced
-        .canonicalize()
-        .map_err(|_| format!("the script did not write {} to $NOTES_OUT", m.out))?;
-    if !canon.starts_with(&canon_tmp) || !canon.is_file() {
+    // Open once without following a symlink; every check below uses this handle.
+    let mut file = open_nofollow(&produced).map_err(|_| {
+        format!(
+            "the script did not write {} to $NOTES_OUT, or it is not a plain file",
+            m.out
+        )
+    })?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
         return Err("the script's output is not a plain file inside $NOTES_OUT".to_owned());
     }
-    let meta = std::fs::metadata(&canon).map_err(|e| e.to_string())?;
     if meta.len() > MAX_IMAGE {
         return Err("the image is larger than 50 MiB".to_owned());
     }
-    let bytes = std::fs::read(&canon).map_err(|e| e.to_string())?;
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("the output is not a PNG image".to_owned());
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_IMAGE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_IMAGE {
+        return Err("the image is larger than 50 MiB".to_owned());
+    }
+    if !is_image_head(&bytes[..bytes.len().min(512)]) {
+        return Err("the output is not a PNG or SVG image".to_owned());
     }
     let dir = VaultPath::from_rel("assets").map_err(|e| e.to_string())?;
     let dir_abs = RealFs

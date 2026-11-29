@@ -29,6 +29,7 @@ tauri-plugin-dialog = "2.8.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 dirs = "7.0.0"
+blake3 = { workspace = true }
 yantt-core-types = { path = "../core-types" }
 yantt-vault = { path = "../vault" }
 yantt-theme = { path = "../theme" }
@@ -42,7 +43,7 @@ yantt-runner = { path = "../runner" }
 yantt-lint = { path = "../lint" }
 jiff = "1.0.3"
 shell-words = { workspace = true }
-rustix = { workspace = true, features = ["process", "net"] }
+rustix = { workspace = true, features = ["process", "net", "fs"] }
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 png = "0.18.1"
 notify = { workspace = true }

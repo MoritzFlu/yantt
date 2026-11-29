@@ -6,7 +6,7 @@
 //! The offsets are checked against `context` (emoji fixture): if they do not
 //! select the same text as the context does, they are read as code points instead.
 
-use crate::offsets::{cp_to_utf16, slice16};
+use crate::offsets::slice16;
 use serde::Deserialize;
 use std::time::Duration;
 use yantt_config::is_loopback_url;
@@ -57,18 +57,36 @@ struct Ctx {
 pub fn parse(json: &str, text: &str, tool: &str) -> Result<Vec<DiagItem>, String> {
     let r: Response =
         serde_json::from_str(json).map_err(|e| format!("not LanguageTool JSON: {e}"))?;
-    let total = text.encode_utf16().count();
+    // Encode once; every match slices this vector (a long note with many matches must
+    // not cost one full re-encoding per match).
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let total = units.len();
+    let cut = |f: usize, t: usize| {
+        let t = t.min(total);
+        String::from_utf16_lossy(&units[f.min(t)..t])
+    };
+    // UTF-16 offset of every code point index, built at most once, only if a match
+    // needs the code-point reading.
+    let mut cp_map: Option<Vec<usize>> = None;
     let mut out = Vec::new();
     for m in r.matches {
         let (mut from, mut len) = (m.offset, m.length);
         if let Some(c) = &m.context {
             let want = slice16(&c.text, c.offset, c.offset + c.length);
-            if slice16(text, from, from + len) != want {
-                let (f, t) = (
-                    cp_to_utf16(text, m.offset),
-                    cp_to_utf16(text, m.offset + m.length),
-                );
-                if slice16(text, f, t) == want {
+            if cut(from, from + len) != want {
+                let map = cp_map.get_or_insert_with(|| {
+                    let mut v = Vec::with_capacity(total + 1);
+                    let mut u = 0;
+                    for ch in text.chars() {
+                        v.push(u);
+                        u += ch.len_utf16();
+                    }
+                    v.push(u);
+                    v
+                });
+                let at = |cp: usize| map.get(cp).copied().unwrap_or(total + 1);
+                let (f, t) = (at(m.offset), at(m.offset + m.length));
+                if f <= t && cut(f, t) == want {
                     (from, len) = (f, t - f);
                 }
             }

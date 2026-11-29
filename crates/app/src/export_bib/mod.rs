@@ -23,6 +23,8 @@ use yantt_vault::fs::Fs;
 use yantt_vault::vault::WriteOutcome;
 use yantt_zotero::{BETTER_BIBLATEX_GUID, Client, ZError, bib_blocks, missing_keys};
 
+const MAX_ROUNDS: usize = 4;
+
 fn err(kind: UiErrorKind, message: impl Into<String>) -> UiError {
     UiError {
         kind,
@@ -58,7 +60,10 @@ pub(crate) fn render_bib(
     if z.disabled.is_none() {
         let client = Client::new(&z.url);
         let mut want: Vec<String> = keys.to_vec();
-        for _ in 0..3 {
+        // Each round removes the keys Zotero reported as unknown. Whatever the last
+        // round reports is returned as missing; the export file is never a silent
+        // substitute for a reachable Zotero.
+        for _ in 0..MAX_ROUNDS {
             if want.is_empty() {
                 return Ok((String::new(), missing.into_iter().collect()));
             }
@@ -66,7 +71,7 @@ pub(crate) fn render_bib(
                 Ok(text) => return Ok((text, missing.into_iter().collect())),
                 Err(e @ ZError::Rpc { .. }) => {
                     let m = missing_keys(&e);
-                    if m.is_empty() {
+                    if m.is_empty() || !m.iter().any(|k| want.contains(k)) {
                         return Err(err(UiErrorKind::Io, e.to_string()));
                     }
                     want.retain(|k| !m.contains(k));
@@ -77,6 +82,15 @@ pub(crate) fn render_bib(
                     break;
                 }
             }
+        }
+        if live_err.is_none() {
+            if want.is_empty() {
+                return Ok((String::new(), missing.into_iter().collect()));
+            }
+            return Err(err(
+                UiErrorKind::Io,
+                "Zotero kept reporting unknown citation keys; try again",
+            ));
         }
     }
     // Fallback: the BibTeX auto-export file.
@@ -89,6 +103,15 @@ pub(crate) fn render_bib(
     };
     let text = std::fs::read_to_string(&path)
         .map_err(|e| err(UiErrorKind::Io, format!("{}: {e}", path.display())))?;
+    (app.emitter())(yantt_core_types::CoreEvent::Toast {
+        message: format!(
+            "Zotero is {}; the bibliography comes from {}",
+            live_err
+                .as_ref()
+                .map_or_else(|| "disabled".to_owned(), |e| format!("not reachable ({e})")),
+            path.display()
+        ),
+    });
     let blocks = bib_blocks(&text);
     if blocks.is_empty() {
         return Err(err(

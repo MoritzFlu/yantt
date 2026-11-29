@@ -81,6 +81,40 @@ pub fn is_image_name(name: &str) -> bool {
         .is_some_and(|(_, e)| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// Extension for the stored copy: from the content of the canonical source file (PNG,
+/// JPEG, GIF, WebP, SVG magic), else from the canonical file's own extension, never
+/// from the name it was dropped under (a symlink `l.png` to `x.jpg` is a `.jpg`).
+fn stored_extension(src: &Path) -> Result<String, VaultError> {
+    use std::io::Read;
+    let canon = src.canonicalize().map_err(|e| io_err(src, e))?;
+    let mut head = Vec::new();
+    std::fs::File::open(&canon)
+        .and_then(|f| f.take(512).read_to_end(&mut head))
+        .map_err(|e| io_err(&canon, e))?;
+    let sniffed = if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        let t = String::from_utf8_lossy(&head);
+        let t = t.trim_start_matches('\u{feff}').trim_start();
+        (t.starts_with("<svg") || (t.starts_with("<?xml") && t.contains("<svg"))).then_some("svg")
+    };
+    Ok(sniffed.map_or_else(
+        || {
+            canon
+                .extension()
+                .and_then(|e| e.to_str())
+                .map_or_else(|| "png".to_owned(), str::to_ascii_lowercase)
+        },
+        str::to_owned,
+    ))
+}
+
 /// Copies the image file `src` (streamed, never read whole) to `assets/<name>`, adding
 /// `-2`, `-3`, ... if the name exists. Never overwrites. The name is the sanitised stem
 /// plus the lower-cased extension.
@@ -92,9 +126,9 @@ pub fn store_image_file<F: Fs>(fs: &F, root: &Path, src: &Path) -> Result<VaultP
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| io_err(src, std::io::Error::other("file name is not UTF-8")))?;
-    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, "png"));
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
     let base = sanitise(stem);
-    let ext = ext.to_ascii_lowercase();
+    let ext = stored_extension(src)?;
     let dir_rel = VaultPath::from_rel("assets")?;
     let dir = fs.guard(root, &dir_rel)?;
     fs.create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
@@ -190,6 +224,15 @@ mod tests {
             b"jpegdata"
         );
         assert!(store_image_file(&RealFs, &root, &t.path().join("missing.png")).is_err());
+        // A symlink named l.png to a JPEG stores a .jpg.
+        let real = t.path().join("x.jpg");
+        std::fs::write(&real, b"\xFF\xD8\xFF\xE0data").unwrap();
+        let link = t.path().join("l.png");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            store_image_file(&RealFs, &root, &link).unwrap().as_str(),
+            "assets/l.jpg"
+        );
         assert!(
             is_image_name("a.PNG")
                 && is_image_name("b.webp")

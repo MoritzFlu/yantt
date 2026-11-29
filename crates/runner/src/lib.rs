@@ -61,6 +61,19 @@ pub struct JobSpec {
     pub lane: Lane,
     /// Coalescing key (lint lane).
     pub key: Option<String>,
+    /// Checked on the worker immediately before the process is spawned; an `Err`
+    /// aborts the job (reported as [`JobEnd::StartFailed`]).
+    pub pre_spawn: Option<PreSpawn>,
+}
+
+/// See [`JobSpec::pre_spawn`].
+#[derive(Clone)]
+pub struct PreSpawn(pub Arc<dyn Fn() -> Result<(), String> + Send + Sync>);
+
+impl std::fmt::Debug for PreSpawn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PreSpawn")
+    }
 }
 
 impl JobSpec {
@@ -79,6 +92,7 @@ impl JobSpec {
             cap: OUTPUT_CAP,
             lane: Lane::General,
             key: None,
+            pre_spawn: None,
         }
     }
 }
@@ -320,6 +334,13 @@ fn worker(shared: &Arc<Shared>, lane: Lane) {
 
 fn run_one(shared: &Shared, job: Queued, flag: &AtomicBool) {
     let Queued { id, spec, done } = job;
+    if let Some(check) = &spec.pre_spawn
+        && let Err(e) = (check.0)()
+    {
+        finish(shared, id, JobState::Failed, Some(e.clone()));
+        done(JobEnd::StartFailed(e));
+        return;
+    }
     let child = match spawn(&spec) {
         Ok(c) => c,
         Err(e) => {

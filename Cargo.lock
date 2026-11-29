@@ -5810,6 +5810,7 @@ name = "yantt-app"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "blake3",
  "dirs",
  "jiff 1.0.3",
  "notify",

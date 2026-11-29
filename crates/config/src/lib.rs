@@ -399,7 +399,7 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # Pandoc export ("Export: Pandoc...") and .bib export. Exports only write files:
 # they never run git. Templates and filters under templates/export/ are trusted code.
 # [export]
-# subfolder = "yantt"
+# subfolder = "yantt-export"
 # pandoc = "pandoc"
 # lua_filters = []
 # defaults = "/home/me/pandoc/defaults.yaml"

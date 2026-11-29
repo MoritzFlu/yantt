@@ -292,9 +292,17 @@ fn tex_export_into_an_overleaf_repo_only_writes_files() {
     assert!(t.join("assets/x.png").exists() && !t.join("assets/y.png").exists());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(t.join(MANIFEST)).unwrap()).unwrap();
+    let keys: Vec<&String> = manifest["files"]["n.md"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(keys, ["assets/x.png", "n.tex", "references.bib"]);
     assert_eq!(
-        manifest["files"]["n.md"],
-        json!(["n.tex", "references.bib", "assets/x.png"])
+        manifest["files"]["n.md"]["n.tex"],
+        blake3::hash(&std::fs::read(t.join("n.tex")).unwrap())
+            .to_hex()
+            .as_str()
     );
     assert_eq!(snapshot(&repo.join(".git")), git_before);
 }
@@ -393,4 +401,33 @@ fn a_symlinked_target_cannot_leave_the_vault() {
         let _ = f.toast(0);
     }
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn cleanup_never_deletes_files_it_did_not_write() {
+    let f = fx(FAKE, "http://127.0.0.1:9", "");
+    std::fs::create_dir_all(f.root.join("notes")).unwrap();
+    std::fs::write(f.root.join("notes/thesis.md"), "precious").unwrap();
+    f.run("n.md", ExportFormat::Tex, "out");
+    let mf = f.root.join("out").join(MANIFEST);
+    // Crafted manifest naming a file outside the target, and a modified exported file.
+    let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read(&mf).unwrap()).unwrap();
+    m["files"]["n.md"]["../notes/thesis.md"] = json!("00");
+    std::fs::write(&mf, serde_json::to_vec(&m).unwrap()).unwrap();
+    std::fs::write(f.root.join("out/n.tex"), "edited by hand").unwrap();
+    std::fs::write(f.root.join("n.md"), "# N\n").unwrap();
+    f.run("n.md", ExportFormat::Docx, "out");
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("notes/thesis.md")).unwrap(),
+        "precious"
+    );
+    assert!(f.root.join("out/n.tex").exists(), "modified file survives");
+}
+
+#[test]
+fn the_notes_folder_is_not_an_export_target() {
+    let f = fx(FAKE, "http://127.0.0.1:9", "");
+    let _ = &f;
+    assert!(VaultPath::from_rel("").is_err() && VaultPath::from_rel(".").is_err());
+    assert_eq!(ExportConfig::default().subfolder, "yantt-export");
 }

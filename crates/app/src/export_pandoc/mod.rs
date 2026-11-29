@@ -20,7 +20,9 @@
 //! results copied (atomically, through the vault path guard) into the target. The
 //! files written for a note are listed in `<target>/.yantt-export.json`; a later
 //! export of the same note removes files of its previous export that it no longer
-//! produces (and only those, and only if no other note's entry lists them).
+//! produces (and only those, only if no other note's entry lists them, and only if the file
+//! is a regular file inside the target whose content hash still equals the one recorded).
+//! The notes folder itself cannot be a target (`VaultPath` is never empty).
 
 use crate::state::{AppState, lock};
 use serde::{Deserialize, Serialize};
@@ -148,8 +150,10 @@ pub(crate) fn image_links(text: &str) -> Vec<String> {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Manifest {
-    /// Note path to the files (relative to the target) written for it.
-    files: BTreeMap<String, Vec<String>>,
+    /// Note path to the files (relative to the target) written for it, each with the
+    /// blake3 hash of the content written. Cleanup deletes a file only while it still
+    /// has that hash.
+    files: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// One result file to place in the target.
@@ -357,6 +361,39 @@ fn collect_outputs(
     Ok(outs)
 }
 
+/// True if `abs` is a regular file (not a symlink) inside `target_abs` whose current
+/// content hash equals `hash`, the one recorded when the export wrote it.
+fn owned_unchanged(target_abs: &Path, abs: &Path, hash: &str) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (Ok(canon_t), Some(parent)) = (target_abs.canonicalize(), abs.parent()) else {
+        return false;
+    };
+    let Ok(canon_p) = parent.canonicalize() else {
+        return false;
+    };
+    if !canon_p.starts_with(&canon_t) {
+        return false;
+    }
+    if !std::fs::symlink_metadata(abs).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(abs)
+    else {
+        return false;
+    };
+    if !f
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX_COPY)
+    {
+        return false;
+    }
+    let mut h = blake3::Hasher::new();
+    std::io::copy(&mut f, &mut h).is_ok() && h.finalize().to_hex().as_str() == hash
+}
+
 /// Writes `outs` into the target folder and updates the manifest. Returns the number
 /// of files written.
 fn place(
@@ -387,7 +424,7 @@ fn place(
         .ok()
         .and_then(|b| serde_json::from_slice::<Manifest>(&b).ok())
         .unwrap_or_default();
-    let mut written = Vec::new();
+    let mut written: BTreeMap<String, String> = BTreeMap::new();
     for o in &outs {
         let (_, abs) = rel_in_target(&o.rel)?;
         if let Some(parent) = abs.parent() {
@@ -396,28 +433,30 @@ fn place(
         RealFs
             .write_atomic(&abs, &o.bytes)
             .map_err(|e| format!("{}: {e}", o.rel))?;
-        written.push(o.rel.clone());
+        written.insert(o.rel.clone(), blake3::hash(&o.bytes).to_hex().to_string());
     }
     // Remove what the previous export of this note wrote and this one did not.
     let old = manifest.files.remove(note.as_str()).unwrap_or_default();
-    for rel in old {
-        let still = written.contains(&rel);
-        let shared = manifest.files.values().any(|v| v.contains(&rel));
+    for (rel, hash) in old {
+        let still = written.contains_key(&rel);
+        let shared = manifest.files.values().any(|v| v.contains_key(&rel));
         if still || shared {
             continue;
         }
-        if let Ok((_, abs)) = rel_in_target(&rel)
-            && std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file())
-        {
-            let _ = std::fs::remove_file(&abs);
-            // Drop folders that became empty, but never the target itself.
-            let mut dir = abs.parent().map(Path::to_path_buf);
-            while let Some(d) = dir {
-                if d == dir_abs || std::fs::remove_dir(&d).is_err() {
-                    break;
-                }
-                dir = d.parent().map(Path::to_path_buf);
+        let Ok((_, abs)) = rel_in_target(&rel) else {
+            continue;
+        };
+        if !owned_unchanged(&dir_abs, &abs, &hash) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&abs);
+        // Drop folders that became empty, but never the target itself.
+        let mut dir = abs.parent().map(Path::to_path_buf);
+        while let Some(d) = dir {
+            if d == dir_abs || std::fs::remove_dir(&d).is_err() {
+                break;
             }
+            dir = d.parent().map(Path::to_path_buf);
         }
     }
     let n = written.len();
