@@ -114,6 +114,19 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             crate::watch::check_open_docs(app);
             return Ok(Reply::Ok);
         }
+        Cmd::GitStatus
+        | Cmd::GitEnableBackup
+        | Cmd::GitCommit { .. }
+        | Cmd::GitPull { .. }
+        | Cmd::GitPush { .. }
+        | Cmd::GitFetch { .. }
+        | Cmd::GitMarkResolved { .. }
+        | Cmd::GitCompleteMerge { .. }
+        | Cmd::GitAbortMerge { .. }
+        | Cmd::FlushDone { .. } => {
+            ensure_open(app);
+            return crate::git::handle_cmd(app, cmd);
+        }
         _ if crate::index_cmds::is_index_cmd(&cmd) => {
             ensure_open(app);
             return crate::index_cmds::handle(app, cmd);
@@ -242,6 +255,9 @@ fn execute(
             ensure_vault(app, inner, fx);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
             let opened = vault.open(&path).map_err(map_vault)?;
+            if crate::git::is_conflicted(app, &opened.path) {
+                vault.set_markers(opened.id, true);
+            }
             fx.files.push(FileWork::Opened {
                 root: vault.root().to_path_buf(),
                 path: opened.path.clone(),
@@ -265,7 +281,29 @@ fn execute(
             text,
         } => {
             ensure_vault(app, inner, fx);
+            crate::git::note_activity(app);
             let vault = inner.vault.as_mut().ok_or_else(no_vault)?;
+            // A git operation holds the repository: the text is journaled and
+            // written when it ends.
+            if let Some(d) = vault.doc(id) {
+                let q = crate::git::QueuedSave {
+                    id,
+                    version,
+                    base,
+                    force,
+                    text: text.clone(),
+                };
+                if crate::git::queue_save(app, &d.path, &q) {
+                    fx.files.push(FileWork::Journal {
+                        root: vault.root().to_path_buf(),
+                        path: d.path,
+                        base,
+                        text,
+                        stamp: stamp(app, id, version),
+                    });
+                    return Ok(Reply::SaveQueued { id, version });
+                }
+            }
             let label = vault
                 .doc(id)
                 .map_or_else(String::new, |d| d.path.as_str().to_owned());
@@ -346,6 +384,7 @@ fn execute(
             text,
             version,
         } => {
+            crate::git::note_activity(app);
             let vault = inner.vault.as_ref().ok_or_else(no_vault)?;
             let d = vault
                 .doc(id)
@@ -427,7 +466,17 @@ fn execute(
         | Cmd::ChangedSinceSeen
         | Cmd::MarkSeen { .. }
         | Cmd::ContextReply { .. }
-        | Cmd::CheckOpenDocs => unreachable!("handled above"),
+        | Cmd::CheckOpenDocs
+        | Cmd::GitStatus
+        | Cmd::GitEnableBackup
+        | Cmd::GitCommit { .. }
+        | Cmd::GitPull { .. }
+        | Cmd::GitPush { .. }
+        | Cmd::GitFetch { .. }
+        | Cmd::GitMarkResolved { .. }
+        | Cmd::GitCompleteMerge { .. }
+        | Cmd::GitAbortMerge { .. }
+        | Cmd::FlushDone { .. } => unreachable!("handled above"),
     }
 }
 

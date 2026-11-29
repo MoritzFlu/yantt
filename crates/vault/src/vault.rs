@@ -97,6 +97,7 @@ impl DocSnapshot {
         match self.state {
             DiskState::Present { disk } => disk,
             DiskState::Missing { last } => last,
+            DiskState::Markers { base_hash } => base_hash,
         }
     }
 }
@@ -349,7 +350,11 @@ impl<F: Fs> Vault<F> {
         match res {
             Swap::Saved(displaced) => {
                 if let Some(d) = self.docs.get_mut(&id) {
-                    d.state = DiskState::Present { disk: ours };
+                    d.state = if matches!(d.state, DiskState::Markers { .. }) {
+                        DiskState::Markers { base_hash: ours }
+                    } else {
+                        DiskState::Present { disk: ours }
+                    };
                     d.last_version = req.version;
                     d.generation += 1;
                     d.meta.final_newline = detect(&bytes).final_newline;
@@ -602,9 +607,24 @@ impl<F: Fs> Vault<F> {
         };
         d.generation += 1;
         d.state = match (now, d.state) {
+            (Some(h), DiskState::Markers { .. }) => DiskState::Markers { base_hash: h },
             (Some(h), _) => DiskState::Present { disk: h },
             (None, DiskState::Present { disk }) => DiskState::Missing { last: disk },
+            (None, DiskState::Markers { base_hash }) => DiskState::Missing { last: base_hash },
             (None, missing @ DiskState::Missing { .. }) => missing,
+        };
+    }
+
+    /// Marks the document `id` as holding git conflict markers (or not). The
+    /// recorded disk hash stays the base of the next save.
+    pub fn set_markers(&mut self, id: DocId, markers: bool) {
+        let Some(d) = self.docs.get_mut(&id) else {
+            return;
+        };
+        d.state = match (markers, d.state) {
+            (true, DiskState::Present { disk }) => DiskState::Markers { base_hash: disk },
+            (false, DiskState::Markers { base_hash }) => DiskState::Present { disk: base_hash },
+            (_, s) => s,
         };
     }
 

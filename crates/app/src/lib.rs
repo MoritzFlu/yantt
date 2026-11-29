@@ -7,6 +7,7 @@ pub mod config_watch;
 pub mod context;
 pub mod dispatch;
 mod displaced;
+pub mod git;
 pub mod index_cmds;
 pub mod indexer;
 mod journal;

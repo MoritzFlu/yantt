@@ -35,6 +35,7 @@ yantt-theme = { path = "../theme" }
 yantt-config = { path = "../config" }
 yantt-index = { path = "../index" }
 yantt-ops = { path = "../ops" }
+yantt-vcs = { path = "../vcs" }
 jiff = "1.0.3"
 shell-words = { workspace = true }
 rustix = { workspace = true, features = ["process", "net"] }
@@ -45,6 +46,7 @@ notify-debouncer-full = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+yantt-vcs = { path = "../vcs", features = ["test-util"] }
 yantt-ops = { path = "../ops" }
 # Real asset-protocol scope in the symlink test.
 tauri = { version = "2.12.7", features = ["protocol-asset", "test"] }

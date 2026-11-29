@@ -11,6 +11,7 @@ mod clock;
 mod doc;
 mod edit;
 mod error;
+pub mod git;
 mod meta;
 mod mv;
 mod read;
@@ -178,6 +179,38 @@ pub enum Request {
         #[serde(default)]
         title: Option<String>,
     },
+    /// Status of the vault's git repositories.
+    GitStatus,
+    /// Commit all changes of a repository (completes a merge in progress).
+    GitCommit {
+        /// Repository, relative to the vault (absent: the only repository).
+        #[serde(default)]
+        repo: Option<String>,
+        /// Commit message.
+        message: String,
+    },
+    /// Fetch and merge the upstream.
+    GitPull {
+        /// Repository (absent: the only repository).
+        #[serde(default)]
+        repo: Option<String>,
+    },
+    /// Push the current branch (never forced).
+    GitPush {
+        /// Repository (absent: the only repository).
+        #[serde(default)]
+        repo: Option<String>,
+    },
+}
+
+impl Request {
+    /// Whether this is one of the git operations (they need no index).
+    pub fn is_git(&self) -> bool {
+        matches!(
+            self,
+            Self::GitStatus | Self::GitCommit { .. } | Self::GitPull { .. } | Self::GitPush { .. }
+        )
+    }
 }
 
 /// A search hit.
@@ -323,6 +356,13 @@ pub enum Response {
         /// Byte offset of `{{cursor}}` in `text`, if the template has one.
         cursor: Option<usize>,
     },
+    /// Result of the git operations: the repositories after the operation.
+    Git {
+        /// What happened (empty for `git_status`).
+        message: String,
+        /// State of every repository.
+        repos: Vec<yantt_core_types::GitRepoState>,
+    },
 }
 
 /// Runs one request.
@@ -370,6 +410,7 @@ pub fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Response, OpsE
             title,
         } => capture::create(ctx, &path, template.as_deref(), title.as_deref()),
         Request::Template { name, title } => capture::template(ctx, &name, title.as_deref()),
+        git_req => git::direct(ctx.vault.root(), git_req),
     }
 }
 

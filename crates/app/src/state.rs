@@ -21,6 +21,10 @@ pub struct Persisted {
     pub vault: Option<PathBuf>,
     /// Selected theme id.
     pub theme: Option<String>,
+    /// Vault roots whose root repository is opted in to automatic backup commits
+    /// (D28).
+    #[serde(default)]
+    pub git_backup: Vec<PathBuf>,
 }
 
 /// Default location of the state file.
@@ -166,6 +170,8 @@ pub struct AppState {
     >,
     /// Identifies this run of the app in journal entries.
     pub(crate) session: u64,
+    /// Git integration: repository map, status cache, operation gate, scheduler.
+    pub(crate) git: crate::git::GitHost,
     /// Weak self reference for background threads.
     pub self_ref: Weak<AppState>,
 }
@@ -212,6 +218,7 @@ impl AppState {
             origins: Mutex::default(),
             last_origins: Mutex::default(),
             session: crate::journal::now_nanos(),
+            git: crate::git::GitHost::default(),
             self_ref: me.clone(),
         })
     }

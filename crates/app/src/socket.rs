@@ -140,6 +140,12 @@ pub(crate) fn after_write(
 
 impl Backend for AppBackend {
     fn run(&self, req: Request, caller: &Caller) -> Result<Response, OpsError> {
+        if req.is_git() {
+            let app = self.app.upgrade().ok_or_else(|| OpsError::Io {
+                msg: "the app is shutting down".into(),
+            })?;
+            return crate::git::handle_request(&app, req);
+        }
         let index = self
             .host
             .wait_index(INDEX_WAIT)

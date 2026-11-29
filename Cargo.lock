@@ -5702,6 +5702,7 @@ dependencies = [
  "yantt-ops",
  "yantt-theme",
  "yantt-vault",
+ "yantt-vcs",
 ]
 
 [[package]]
@@ -5772,6 +5773,7 @@ dependencies = [
  "yantt-core-types",
  "yantt-index",
  "yantt-vault",
+ "yantt-vcs",
 ]
 
 [[package]]

@@ -152,6 +152,30 @@ enum Cmd {
     },
     /// Active note and selection of the app (needs the running app).
     Context,
+    /// Git status and operations on the vault's repositories.
+    Git {
+        #[command(subcommand)]
+        cmd: GitCmd,
+        /// Repository, relative to the vault (default: the only one).
+        #[arg(long, global = true, value_name = "PATH")]
+        repo: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum GitCmd {
+    /// Branch, ahead/behind and changed files of every repository.
+    Status,
+    /// Commit all changes (completes a merge in progress).
+    Commit {
+        /// Commit message.
+        #[arg(short, long)]
+        message: String,
+    },
+    /// Fetch and merge the upstream (fast-forward when possible).
+    Pull,
+    /// Push the current branch.
+    Push,
 }
 
 fn parse_path(s: &str) -> Result<VaultPath, String> {
@@ -323,6 +347,15 @@ fn build_request(cli: &Cli) -> Result<Option<Request>, Fail> {
             title: title.clone(),
         },
         Cmd::Context => return Ok(None),
+        Cmd::Git { cmd, repo } => match cmd {
+            GitCmd::Status => Request::GitStatus,
+            GitCmd::Commit { message } => Request::GitCommit {
+                repo: repo.clone(),
+                message: message.clone(),
+            },
+            GitCmd::Pull => Request::GitPull { repo: repo.clone() },
+            GitCmd::Push => Request::GitPush { repo: repo.clone() },
+        },
     }))
 }
 
@@ -342,6 +375,12 @@ fn run(cli: &Cli) -> Result<ExitCode, Fail> {
                 "context needs the running app".into(),
                 EXIT_UNAVAILABLE,
             ));
+        }
+        (Transport::Direct(_), Some(req)) if req.is_git() => {
+            // No index needed: do not build one.
+            let r = yantt_ops::git::direct(&root, req)?;
+            let raw = serde_json::to_value(&r).expect("response serialises");
+            (Some(r), raw)
         }
         (Transport::Direct(_), Some(req)) => {
             let vault = Vault::new(root.clone(), RealFs);

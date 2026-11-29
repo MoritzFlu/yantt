@@ -157,6 +157,105 @@ pub enum Cmd {
     /// Record the current text of `path` as seen (the "Keep all" of a closed note).
     /// Replies `ok`.
     MarkSeen { path: VaultPath },
+    /// Status of all repositories of the vault. Replies `gitStatus`.
+    GitStatus,
+    /// Opt the vault root in to automatic backup commits (it must already be a
+    /// git repository). Replies `gitStatus`.
+    GitEnableBackup,
+    /// Commit all changes of repo `root` (vault-relative, empty for the vault root)
+    /// with `message`; while a merge is in progress this completes it. Replies `gitStatus`.
+    GitCommit { root: String, message: String },
+    /// Fetch and merge the upstream. Fast-forwards if possible; a diverged backup
+    /// repo is merged and committed; a diverged shared repo is merged with `message`
+    /// as the merge commit (without it the merge stays staged for `gitCompleteMerge`).
+    /// Replies `gitStatus`.
+    GitPull {
+        root: String,
+        message: Option<String>,
+    },
+    /// Push the current branch. Replies `gitStatus`.
+    GitPush { root: String },
+    /// Fetch the upstream. Replies `gitStatus`.
+    GitFetch { root: String },
+    /// Mark a conflicted file as resolved (refused while it still has conflict
+    /// markers). Replies `gitStatus`.
+    GitMarkResolved { root: String, path: String },
+    /// Commit the merge in progress (all conflicts must be resolved). Replies `gitStatus`.
+    GitCompleteMerge { root: String, message: String },
+    /// Abandon the merge in progress. Replies `gitStatus`.
+    GitAbortMerge { root: String },
+    /// Answer to a `flushRequest`: all dirty documents of that repo are saved.
+    FlushDone {
+        #[ts(type = "number")]
+        id: u64,
+    },
+}
+
+/// How a repository is committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum GitMode {
+    /// Committed and pushed automatically after idle time.
+    Backup,
+    /// Never committed or pushed automatically.
+    Shared,
+}
+
+/// Where a repository comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum GitKind {
+    Plain,
+    Overleaf,
+}
+
+/// State of one path in a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum GitFlag {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    TypeChange,
+    Conflicted,
+    Untracked,
+    Ignored,
+}
+
+/// One changed path of a repository (relative to the repository).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GitFile {
+    pub path: String,
+    pub flag: GitFlag,
+}
+
+/// Status of one repository of the vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GitRepoState {
+    /// Path relative to the vault root; empty for the vault root itself.
+    pub root: String,
+    pub mode: GitMode,
+    pub kind: GitKind,
+    pub branch: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: Vec<GitFile>,
+    /// A git operation is running.
+    pub busy: bool,
+    /// The last failure (a failed pull, push, fetch or missing identity).
+    pub error: Option<String>,
+    /// Conflicted paths (relative to the repository) of the merge in progress.
+    pub conflicts: Vec<String>,
+    /// A merge is in progress (conflicts resolved or not, not yet committed).
+    pub merging: bool,
 }
 
 /// A frontmatter value: a string or a list of strings.
@@ -508,6 +607,17 @@ pub enum Reply {
         notes: Vec<ChangedNote>,
         indexing: bool,
     },
+    /// Result of the git commands and `gitStatus`.
+    GitStatus {
+        repos: Vec<GitRepoState>,
+    },
+    /// The save was put in a queue because a git operation holds the repository; the
+    /// text is journaled and is written when the operation ends (`saveReplayed`).
+    SaveQueued {
+        id: DocId,
+        #[ts(type = "number")]
+        version: u64,
+    },
     Ok,
 }
 
@@ -625,6 +735,27 @@ pub enum CoreEvent {
         #[ts(type = "number")]
         id: u64,
     },
+    /// Status of all repositories of the vault changed.
+    GitStatus {
+        repos: Vec<GitRepoState>,
+    },
+    /// A git operation is about to run in repo `root`: save the dirty documents
+    /// under it and answer with `flushDone { id }` (within 5 s, else the operation
+    /// is abandoned).
+    FlushRequest {
+        root: String,
+        #[ts(type = "number")]
+        id: u64,
+    },
+    /// A save that was queued during a git operation was executed. `hash` is set
+    /// if it was written; otherwise `outcome` says why not (the text stays journaled).
+    SaveReplayed {
+        id: DocId,
+        #[ts(type = "number")]
+        version: u64,
+        outcome: ReplayOutcome,
+        hash: Option<ContentHash>,
+    },
     /// A user command ended. `status` is `None` if it was killed (timeout) or
     /// did not exit normally.
     CommandFinished {
@@ -633,6 +764,18 @@ pub enum CoreEvent {
         output: String,
         output_mode: OutputMode,
     },
+}
+
+/// What became of a save queued during a git operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ReplayOutcome {
+    Saved,
+    /// The file changed meanwhile; nothing was written.
+    Conflict,
+    Missing,
+    Failed,
 }
 
 /// Error reported to the UI.
@@ -661,6 +804,10 @@ pub enum UiErrorKind {
     Command,
     /// The index is still being built ("indexing...").
     Busy,
+    /// git needs `user.name` / `user.email`; the message says how to set them.
+    Identity,
+    /// A git command failed.
+    Git,
     Internal,
 }
 

@@ -10,7 +10,8 @@ pub use hash::ContentHash;
 pub use path::{PathError, VaultPath};
 pub use protocol::{
     BacklinkItem, Candidate, ChangeOrigin, ChangedNote, Cmd, CompleteKind, ConfigFileKind,
-    ConfigPayload, CoreEvent, DirEntry, EditorSettings, FacetCount, KeyBind, MetaInput,
-    NoteSummary, OriginKind, OutputMode, Recovery, Reply, SearchHit, ThemePayload, ThemeSummary,
-    UiError, UiErrorKind, UserCommandInfo,
+    ConfigPayload, CoreEvent, DirEntry, EditorSettings, FacetCount, GitFile, GitFlag, GitKind,
+    GitMode, GitRepoState, KeyBind, MetaInput, NoteSummary, OriginKind, OutputMode, Recovery,
+    ReplayOutcome, Reply, SearchHit, ThemePayload, ThemeSummary, UiError, UiErrorKind,
+    UserCommandInfo,
 };

@@ -88,6 +88,30 @@ pub fn render(r: &Response) -> (String, bool) {
             let _ = writeln!(o, "ok\t{hash}\t{}", field(path.as_str()));
         }
         Response::Template { text, .. } => o.push_str(text),
+        Response::Git { message, repos } => {
+            if !message.is_empty() {
+                let _ = writeln!(o, "{}", field(message));
+            }
+            for r in repos {
+                let _ = writeln!(
+                    o,
+                    "repo\t{}\t{:?}\t{:?}\t{}\t+{}\t-{}{}",
+                    field(if r.root.is_empty() { "." } else { &r.root }),
+                    r.mode,
+                    r.kind,
+                    field(r.branch.as_deref().unwrap_or("-")),
+                    r.ahead,
+                    r.behind,
+                    if r.merging { "\tmerging" } else { "" },
+                );
+                for f in &r.files {
+                    let _ = writeln!(o, "{:?}\t{}", f.flag, field(&f.path));
+                }
+                for c in &r.conflicts {
+                    let _ = writeln!(o, "conflict\t{}", field(c));
+                }
+            }
+        }
     }
     (o, empty)
 }

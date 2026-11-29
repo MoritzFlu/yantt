@@ -21,6 +21,28 @@ pub enum MergeOutcome {
     Conflicts(Vec<String>),
 }
 
+/// Result of [`Repo::pull`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullOutcome {
+    /// Nothing to merge.
+    UpToDate,
+    /// The branch was fast-forwarded.
+    FastForwarded,
+    /// Histories had diverged and the merge is staged without conflicts
+    /// (`MERGE_HEAD` set; [`Repo::complete_merge`] commits it).
+    Merging {
+        /// Name of the upstream branch (`origin/main`), for the message.
+        upstream: String,
+    },
+    /// Histories had diverged and these paths conflict; markers are in the work tree.
+    Conflicts {
+        /// Name of the upstream branch.
+        upstream: String,
+        /// Unmerged paths.
+        files: Vec<String>,
+    },
+}
+
 /// An existing `index.lock`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockInfo {
@@ -168,6 +190,63 @@ impl Repo {
         Ok(())
     }
 
+    fn is_ancestor(&self, a: &str, b: &str) -> Result<bool, VcsError> {
+        let o = self
+            .git
+            .exec(&["merge-base", "--is-ancestor", a, b], Kind::Local, None)?;
+        match o.code {
+            0 => Ok(true),
+            1 => Ok(false),
+            code => Err(crate::GitError {
+                code: Some(code),
+                stderr_tail: o.stderr.trim_end().to_owned(),
+                timed_out: false,
+                subcommand: "merge-base".to_owned(),
+            }
+            .into()),
+        }
+    }
+
+    /// Fetches and brings in the upstream: fast-forward if possible, else a
+    /// merge that is started but not committed. Never stashes.
+    ///
+    /// # Errors
+    /// A merge is already in progress, no upstream, tracked files with local
+    /// changes that the incoming change touches ([`VcsError::DirtyTracked`]),
+    /// or git failure.
+    pub fn pull(&self) -> Result<PullOutcome, VcsError> {
+        if self.merge_in_progress()? {
+            return Err(VcsError::Config(
+                "a merge is in progress: complete or abort it first".into(),
+            ));
+        }
+        self.fetch()?;
+        let upstream = self.upstream_sha()?;
+        let name = self
+            .status()?
+            .upstream
+            .unwrap_or_else(|| "upstream".to_owned());
+        if self.is_ancestor(&upstream, "HEAD")? {
+            return Ok(PullOutcome::UpToDate);
+        }
+        let dirty = self.dirty_tracked_files_touched_by(&upstream)?;
+        if !dirty.is_empty() {
+            return Err(VcsError::DirtyTracked(dirty));
+        }
+        if self.is_ancestor("HEAD", &upstream)? {
+            self.git
+                .run(&["merge", "--ff-only", "-q", &upstream], Kind::Local, None)?;
+            return Ok(PullOutcome::FastForwarded);
+        }
+        Ok(match self.merge_no_commit(&upstream)? {
+            MergeOutcome::Ok => PullOutcome::Merging { upstream: name },
+            MergeOutcome::Conflicts(files) => PullOutcome::Conflicts {
+                upstream: name,
+                files,
+            },
+        })
+    }
+
     /// Dry run of merging `upstream` into HEAD; returns the conflicting paths
     /// (empty if clean). Touches neither index nor work tree.
     ///
@@ -304,12 +383,25 @@ impl Repo {
     /// # Errors
     /// [`VcsError::Unresolved`] while paths are unmerged; identity or git failure.
     pub fn complete_merge(&self, message: &str) -> Result<(), VcsError> {
+        self.complete_merge_with(message, true)
+    }
+
+    /// Like [`Repo::complete_merge`] for the app's own merge commits of backup
+    /// repositories: no hooks, no signing.
+    ///
+    /// # Errors
+    /// See [`Repo::complete_merge`].
+    pub fn complete_merge_auto(&self, message: &str) -> Result<(), VcsError> {
+        self.complete_merge_with(message, false)
+    }
+
+    fn complete_merge_with(&self, message: &str, hooks: bool) -> Result<(), VcsError> {
         let left = self.list_unmerged()?;
         if !left.is_empty() {
             return Err(VcsError::Unresolved(left));
         }
         self.check_identity()?;
-        self.commit(message, true)
+        self.commit(message, hooks)
     }
 
     /// Abandons the merge; the work tree returns to the pre-merge state.

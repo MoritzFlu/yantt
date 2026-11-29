@@ -50,6 +50,16 @@ pub(crate) fn record(app: &AppState, root: &Path, paths: &[VaultPath], caller: &
         client: caller.client.clone(),
         at: now_ms(),
     };
+    record_origin(app, root, paths, &origin);
+}
+
+/// Records that `origin` changed `paths` (before the handler looks at them).
+pub(crate) fn record_origin(
+    app: &AppState,
+    root: &Path,
+    paths: &[VaultPath],
+    origin: &ChangeOrigin,
+) {
     {
         let mut map = lock(&app.origins);
         map.retain(|_, (_, t)| t.elapsed() < EXPIRY);
@@ -57,6 +67,7 @@ pub(crate) fn record(app: &AppState, root: &Path, paths: &[VaultPath], caller: &
             map.insert(p.clone(), (origin.clone(), Instant::now()));
         }
     }
+    let origin = origin.clone();
     let seen = crate::journal::seen_dir(&app.state_file);
     let _io = lock(&app.journal_io);
     for p in paths {

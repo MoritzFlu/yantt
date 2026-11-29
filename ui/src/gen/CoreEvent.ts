@@ -3,7 +3,9 @@ import type { ChangeOrigin } from "./ChangeOrigin";
 import type { ConfigPayload } from "./ConfigPayload";
 import type { ContentHash } from "./ContentHash";
 import type { DocId } from "./DocId";
+import type { GitRepoState } from "./GitRepoState";
 import type { OutputMode } from "./OutputMode";
+import type { ReplayOutcome } from "./ReplayOutcome";
 import type { ThemePayload } from "./ThemePayload";
 import type { VaultPath } from "./VaultPath";
 
@@ -14,4 +16,4 @@ export type CoreEvent = { "type": "themeChanged", "data": { theme: ThemePayload,
 /**
  * Who or what changed the file (never guessed: unknown is `external`).
  */
-origin: ChangeOrigin, } } | { "type": "docMissing", "data": { id: DocId, } } | { "type": "docMoved", "data": { id: DocId, path: VaultPath, } } | { "type": "dirChanged", "data": { dir: VaultPath | null, } } | { "type": "configChanged", "data": { config: ConfigPayload, } } | { "type": "indexChanged", "data": { generation: number, } } | { "type": "contextRequest", "data": { id: number, } } | { "type": "commandFinished", "data": { name: string, status: number | null, output: string, outputMode: OutputMode, } };
+origin: ChangeOrigin, } } | { "type": "docMissing", "data": { id: DocId, } } | { "type": "docMoved", "data": { id: DocId, path: VaultPath, } } | { "type": "dirChanged", "data": { dir: VaultPath | null, } } | { "type": "configChanged", "data": { config: ConfigPayload, } } | { "type": "indexChanged", "data": { generation: number, } } | { "type": "contextRequest", "data": { id: number, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "flushRequest", "data": { root: string, id: number, } } | { "type": "saveReplayed", "data": { id: DocId, version: number, outcome: ReplayOutcome, hash: ContentHash | null, } } | { "type": "commandFinished", "data": { name: string, status: number | null, output: string, outputMode: OutputMode, } };

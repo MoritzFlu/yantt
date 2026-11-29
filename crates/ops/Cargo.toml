@@ -12,6 +12,7 @@ workspace = true
 yantt-core-types = { path = "../core-types" }
 yantt-vault = { path = "../vault" }
 yantt-index = { path = "../index" }
+yantt-vcs = { path = "../vcs" }
 serde = { workspace = true }
 blake3 = { workspace = true }
 jiff = "1.0.3"

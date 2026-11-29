@@ -112,3 +112,9 @@ impl Sandbox {
         r
     }
 }
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        Self::new()
+    }
+}

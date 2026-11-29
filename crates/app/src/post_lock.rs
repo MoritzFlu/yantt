@@ -61,6 +61,7 @@ pub(crate) fn finish(
         crate::assets::switch_root(app, &root);
         crate::indexer::switch(app, &root);
         crate::watch::restart(app, &root);
+        crate::git::switch(app, &root);
     }
     if let Some(job) = fx.displaced {
         drop(crate::displaced::spawn(

@@ -217,6 +217,9 @@ pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent])
     };
     // The index sees the raw batch before any per-document filtering.
     crate::indexer::tee(app, &root, events);
+    crate::git::notify_batch(app);
+    // Changes under a repository that git is working on wait for its release.
+    let events = &crate::git::defer_events(app, &root, events)[..];
     let mut check: BTreeSet<VaultPath> = BTreeSet::new();
     let mut created: Vec<VaultPath> = Vec::new();
     let mut renames: Vec<(VaultPath, VaultPath)> = Vec::new();

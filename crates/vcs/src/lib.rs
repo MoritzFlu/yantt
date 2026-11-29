@@ -11,10 +11,10 @@ pub mod ops;
 pub mod repo;
 pub mod run;
 pub mod status;
-#[cfg(test)]
-mod test_util;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_util;
 
-pub use ops::{MergeOutcome, Repo};
+pub use ops::{MergeOutcome, PullOutcome, Repo};
 pub use repo::{Kind, Mode, RepoMap, RepoSpec};
 pub use run::{Git, GitError};
 pub use status::{Flag, RepoStatus};

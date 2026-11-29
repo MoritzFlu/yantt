@@ -13,6 +13,11 @@ serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
+tempfile = { workspace = true, optional = true }
+
+[features]
+# Isolated git sandbox for tests of dependent crates.
+test-util = ["dep:tempfile"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

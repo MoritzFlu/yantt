@@ -9,6 +9,7 @@ import type { DirEntry } from "./DirEntry";
 import type { DocId } from "./DocId";
 import type { DocMeta } from "./DocMeta";
 import type { FacetCount } from "./FacetCount";
+import type { GitRepoState } from "./GitRepoState";
 import type { NoteSummary } from "./NoteSummary";
 import type { Recovery } from "./Recovery";
 import type { SearchHit } from "./SearchHit";
@@ -73,4 +74,4 @@ updated: Array<VaultPath>,
 /**
  * Notes that could not be fixed, with the reason.
  */
-skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "ok" };
+skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "ok" };

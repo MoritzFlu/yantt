@@ -1,0 +1,667 @@
+//! Integration tests of the git module with temp repositories and bare remotes.
+//! Every git runs in the sandbox of `yantt_vcs::test_util` (no user config, no
+//! network, fixed identity).
+
+use super::*;
+use std::sync::Mutex;
+use yantt_core_types::OriginKind;
+use yantt_vault::DiskState;
+use yantt_vcs::run::Kind as K;
+use yantt_vcs::test_util::Sandbox;
+
+type Log = Arc<Mutex<Vec<CoreEvent>>>;
+
+struct Fx {
+    sb: Arc<Sandbox>,
+    app: Arc<AppState>,
+    log: Log,
+    vault: PathBuf,
+    remote: String,
+}
+
+fn vp(s: &str) -> VaultPath {
+    VaultPath::from_rel(s).unwrap()
+}
+
+fn app_in(sb: &Arc<Sandbox>, respond_to_flush: bool) -> (Arc<AppState>, Log) {
+    let app = AppState::new(sb.dir.path().join("state/state.json"));
+    let log: Log = Arc::default();
+    let (l, weak) = (Arc::clone(&log), Arc::downgrade(&app));
+    app.set_emit(Arc::new(move |e| {
+        if let CoreEvent::FlushRequest { id, .. } = &e
+            && respond_to_flush
+            && let Some(a) = weak.upgrade()
+        {
+            crate::dispatch::dispatch(&a, Cmd::FlushDone { id: *id }).unwrap();
+        }
+        l.lock().unwrap().push(e);
+    }));
+    let s = Arc::clone(sb);
+    app.git
+        .set_factory(Some(Arc::new(move |p: &Path| s.git(p))));
+    app.set_runtime_dir(None);
+    (app, log)
+}
+
+fn commit_push(r: &Repo, file: &str, text: &str, msg: &str) {
+    // Catch up with what others pushed (fails harmlessly on an empty remote).
+    let _ = r.git().exec(&["pull", "-q", "--ff-only"], K::Network, None);
+    std::fs::write(r.git().path().join(file), text).unwrap();
+    r.commit_all(msg, false).unwrap().unwrap();
+    r.git()
+        .run(&["push", "-u", "origin", "HEAD"], K::Network, None)
+        .unwrap();
+}
+
+impl Fx {
+    /// A vault that is a clone of a bare remote holding `a.md`, opened in the app.
+    fn backup(respond_to_flush: bool) -> (Self, Repo) {
+        let sb = Arc::new(Sandbox::new());
+        let remote = sb.bare("remote.git");
+        let first = sb.clone_of(&remote, "first");
+        commit_push(&first, "a.md", "one\ntwo\nthree\n", "init");
+        let vault = sb.dir.path().join("vault");
+        sb.git(sb.dir.path())
+            .run(
+                &["clone", "-q", &remote, &vault.display().to_string()],
+                K::Local,
+                None,
+            )
+            .unwrap();
+        let r = Repo::new(sb.git(&vault));
+        r.git()
+            .run(&["config", "user.name", "T"], K::Local, None)
+            .unwrap();
+        r.git()
+            .run(&["config", "user.email", "t@example.com"], K::Local, None)
+            .unwrap();
+        let (app, log) = app_in(&sb, respond_to_flush);
+        let fx = Self {
+            vault: vault.canonicalize().unwrap(),
+            sb,
+            app,
+            log,
+            remote,
+        };
+        fx.dispatch(Cmd::OpenVault {
+            path: vault.display().to_string(),
+        })
+        .unwrap();
+        fx.dispatch(Cmd::GitEnableBackup).unwrap();
+        // The vault's own scaffolding (templates, ...) is not part of these tests.
+        r.git().run(&["add", "-A"], K::Local, None).unwrap();
+        r.commit_all("scaffolding", false).unwrap();
+        r.git().run(&["push"], K::Network, None).unwrap();
+        (fx, first)
+    }
+
+    fn dispatch(&self, c: Cmd) -> Result<Reply, UiError> {
+        crate::dispatch::dispatch(&self.app, c)
+    }
+
+    fn repo(&self) -> Repo {
+        Repo::new(self.sb.git(&self.vault))
+    }
+
+    fn remote_git(&self) -> Git {
+        self.sb.git(&self.sb.dir.path().join("remote.git"))
+    }
+
+    fn remote_log(&self) -> Vec<String> {
+        self.remote_git()
+            .run_text(&["log", "--format=%s"], K::Local)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn open(&self, name: &str) -> (DocId, ContentHash) {
+        match self.dispatch(Cmd::Open { path: vp(name) }).unwrap() {
+            Reply::Opened { id, hash, .. } => (id, hash),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    fn events(&self) -> Vec<CoreEvent> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn repos(&self) -> Vec<GitRepoState> {
+        match self.dispatch(Cmd::GitStatus).unwrap() {
+            Reply::GitStatus { repos } => repos,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    fn state_of(&self, id: DocId) -> DiskState {
+        lock(&self.app.inner)
+            .vault
+            .as_ref()
+            .unwrap()
+            .doc(id)
+            .unwrap()
+            .state
+    }
+}
+
+fn read(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap()
+}
+
+/// A conflict between the vault's local commit and a remote commit on `a.md`.
+fn make_conflict(fx: &Fx, first: &Repo) {
+    let r = fx.repo();
+    std::fs::write(fx.vault.join("a.md"), "one\nLOCAL\nthree\n").unwrap();
+    r.commit_all("local", false).unwrap().unwrap();
+    commit_push(first, "a.md", "one\nREMOTE\nthree\n", "remote");
+}
+
+#[test]
+fn backup_commits_and_pushes_after_idle_only() {
+    let (fx, _) = Fx::backup(false);
+    std::fs::write(fx.vault.join("a.md"), "one\nchanged\nthree\n").unwrap();
+    let before = fx.remote_log();
+    let t0 = Instant::now();
+    note_activity(&fx.app);
+    // Not idle yet: nothing happens.
+    tick(&fx.app, t0 + Duration::from_secs(60));
+    assert_eq!(fx.remote_log(), before);
+    // Idle for more than five minutes (fake clock).
+    tick(&fx.app, t0 + IDLE + Duration::from_secs(5));
+    let log = fx.remote_log();
+    assert_eq!(log.len(), before.len() + 1);
+    assert!(log[0].starts_with("yantt: backup 20"), "{}", log[0]);
+    let st = fx.repo().status().unwrap();
+    assert!(st.is_clean() && st.ahead == 0, "{st:?}");
+    // Once per idle period.
+    std::fs::write(fx.vault.join("a.md"), "again\n").unwrap();
+    tick(&fx.app, t0 + IDLE * 2);
+    assert_eq!(fx.remote_log().len(), before.len() + 1);
+    note_activity(&fx.app);
+    tick(&fx.app, Instant::now() + IDLE + Duration::from_secs(5));
+    assert_eq!(fx.remote_log().len(), before.len() + 2);
+}
+
+#[test]
+fn backup_waits_for_dirty_documents() {
+    let (fx, _) = Fx::backup(true);
+    let (id, base) = fx.open("a.md");
+    fx.dispatch(Cmd::Journal {
+        id,
+        base,
+        text: "typed\n".into(),
+        version: 1,
+    })
+    .unwrap();
+    let before = fx.remote_log();
+    tick(&fx.app, Instant::now() + IDLE * 2);
+    assert_eq!(
+        fx.remote_log(),
+        before,
+        "an unsaved document keeps the backup back"
+    );
+}
+
+/// Invariant 17: a shared repository is only fetched, never committed or pushed.
+#[test]
+fn shared_repo_is_never_committed_or_pushed_automatically() {
+    let sb = Arc::new(Sandbox::new());
+    let remote = sb.bare("remote.git");
+    let first = sb.clone_of(&remote, "first");
+    commit_push(&first, "f.txt", "x\n", "init");
+    let vault = sb.dir.path().join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    let thesis = vault.join("thesis");
+    sb.git(sb.dir.path())
+        .run(
+            &["clone", "-q", &remote, &thesis.display().to_string()],
+            K::Local,
+            None,
+        )
+        .unwrap();
+    let r = Repo::new(sb.git(&thesis));
+    r.git()
+        .run(&["config", "user.name", "T"], K::Local, None)
+        .unwrap();
+    r.git()
+        .run(&["config", "user.email", "t@e.x"], K::Local, None)
+        .unwrap();
+    // One unpushed commit and one uncommitted change.
+    std::fs::write(thesis.join("g.txt"), "g\n").unwrap();
+    r.commit_all("local", false).unwrap().unwrap();
+    std::fs::write(thesis.join("f.txt"), "dirty\n").unwrap();
+    std::fs::write(
+        vault.join(".notes.toml"),
+        "[[repo]]\npath = \"thesis\"\nmode = \"shared\"\n",
+    )
+    .unwrap();
+    let (app, log) = app_in(&sb, false);
+    crate::dispatch::dispatch(
+        &app,
+        Cmd::OpenVault {
+            path: vault.display().to_string(),
+        },
+    )
+    .unwrap();
+    let head = r.git().run_text(&["rev-parse", "HEAD"], K::Local).unwrap();
+    let remote_head = sb
+        .git(&sb.dir.path().join("remote.git"))
+        .run_text(&["rev-parse", "HEAD"], K::Local)
+        .unwrap();
+    reload_map(&app);
+    note_activity(&app);
+    let t0 = Instant::now();
+    for i in 0..6u64 {
+        tick(&app, t0 + IDLE * 3 + Duration::from_secs(i * 600));
+    }
+    assert_eq!(
+        r.git().run_text(&["rev-parse", "HEAD"], K::Local).unwrap(),
+        head
+    );
+    assert_eq!(
+        sb.git(&sb.dir.path().join("remote.git"))
+            .run_text(&["rev-parse", "HEAD"], K::Local)
+            .unwrap(),
+        remote_head
+    );
+    refresh_status(&app);
+    let st = lock(&app.git.st).states();
+    assert_eq!(st.len(), 1);
+    assert_eq!(
+        (st[0].mode, st[0].ahead),
+        (yantt_core_types::GitMode::Shared, 1)
+    );
+    assert!(st[0].files.iter().any(|f| f.path == "f.txt"), "{st:?}");
+    assert!(
+        !log.lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::FlushRequest { .. })),
+        "shared repos are not operated on by the scheduler"
+    );
+}
+
+#[test]
+fn ff_pull_updates_an_open_document_with_origin_git() {
+    let (fx, first) = Fx::backup(true);
+    let (id, _) = fx.open("a.md");
+    commit_push(&first, "a.md", "one\nremote\nthree\n", "remote edit");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    assert_eq!(read(&fx.vault.join("a.md")), "one\nremote\nthree\n");
+    let ev = fx.events();
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, CoreEvent::FlushRequest { root, .. } if root.is_empty())),
+        "dirty documents are flushed first"
+    );
+    let ch = ev.iter().find_map(|e| match e {
+        CoreEvent::DocChanged {
+            id: i,
+            text,
+            origin,
+            ..
+        } if *i == id => Some((text.clone(), origin.clone())),
+        _ => None,
+    });
+    let (text, origin) = ch.expect("DocChanged");
+    assert_eq!(text.as_deref(), Some("one\nremote\nthree\n"));
+    assert_eq!(
+        (origin.kind, origin.op.as_deref()),
+        (OriginKind::Git, Some("pull"))
+    );
+    assert!(matches!(fx.state_of(id), DiskState::Present { .. }));
+    assert!(!fx.repos()[0].busy);
+}
+
+#[test]
+fn conflicting_pull_marks_documents_journals_and_completes_with_two_parents() {
+    let (fx, first) = Fx::backup(true);
+    make_conflict(&fx, &first);
+    let (id, _) = fx.open("a.md");
+    // A manual pull of a backup repo merges (and may stop at conflicts).
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    let disk = read(&fx.vault.join("a.md"));
+    assert!(
+        disk.contains("<<<<<<<") && disk.contains("|||||||") && disk.contains(">>>>>>>"),
+        "{disk}"
+    );
+    let repos = fx.repos();
+    assert_eq!(repos[0].conflicts, ["a.md"]);
+    assert!(repos[0].merging);
+    assert!(matches!(fx.state_of(id), DiskState::Markers { .. }));
+    // The local text survives in the journal; the remote text in the conflicts dir.
+    let j = crate::journal::read(&fx.app.journal_dir(), &fx.vault, &vp("a.md")).unwrap();
+    assert_eq!(j.text, "one\nLOCAL\nthree\n");
+    let theirs: Vec<_> = std::fs::read_dir(fx.app.conflicts_dir())
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(
+        theirs
+            .iter()
+            .any(|e| read(&e.path()) == "one\nREMOTE\nthree\n"),
+        "remote text kept"
+    );
+    let ev = fx.events();
+    assert!(ev.iter().any(|e| matches!(e,
+        CoreEvent::DocChanged { origin, text, .. }
+            if origin.op.as_deref() == Some("merge") && origin.kind == OriginKind::Git
+                && text.as_deref().is_some_and(|t| t.contains("<<<<<<<")))));
+    // Saves are allowed while markers are present (the user edits them away).
+    let hash = ContentHash::of(disk.as_bytes());
+    let r = fx
+        .dispatch(Cmd::Save {
+            id,
+            version: 1,
+            base: hash,
+            force: false,
+            text: "one\nBOTH\nthree\n".into(),
+        })
+        .unwrap();
+    assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
+    assert!(matches!(fx.state_of(id), DiskState::Markers { .. }));
+    // Markers left: refused. Resolved text: accepted.
+    std::fs::write(fx.vault.join("a.md"), "<<<<<<< x\nzz\n").unwrap();
+    let e = fx
+        .dispatch(Cmd::GitMarkResolved {
+            root: String::new(),
+            path: "a.md".into(),
+        })
+        .unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::Git);
+    assert!(
+        e.message.contains("conflict markers remain"),
+        "{}",
+        e.message
+    );
+    std::fs::write(fx.vault.join("a.md"), "one\nBOTH\nthree\n").unwrap();
+    fx.dispatch(Cmd::GitMarkResolved {
+        root: String::new(),
+        path: "a.md".into(),
+    })
+    .unwrap();
+    assert!(matches!(fx.state_of(id), DiskState::Present { .. }));
+    assert!(fx.repos()[0].conflicts.is_empty());
+    fx.dispatch(Cmd::GitCompleteMerge {
+        root: String::new(),
+        message: "Merge origin/main".into(),
+    })
+    .unwrap();
+    let parents = fx
+        .repo()
+        .git()
+        .run_text(&["rev-list", "--parents", "-n1", "HEAD"], K::Local)
+        .unwrap();
+    assert_eq!(parents.split(' ').count(), 3, "two parents: {parents}");
+    assert_eq!(read(&fx.vault.join("a.md")), "one\nBOTH\nthree\n");
+    assert!(!fx.repos()[0].merging);
+    // The recovery journal of the conflict is gone.
+    assert!(crate::journal::read(&fx.app.journal_dir(), &fx.vault, &vp("a.md")).is_none());
+}
+
+#[test]
+fn abort_restores_the_local_text() {
+    let (fx, first) = Fx::backup(true);
+    make_conflict(&fx, &first);
+    let (id, _) = fx.open("a.md");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    assert!(fx.repos()[0].merging);
+    fx.dispatch(Cmd::GitAbortMerge {
+        root: String::new(),
+    })
+    .unwrap();
+    assert_eq!(read(&fx.vault.join("a.md")), "one\nLOCAL\nthree\n");
+    assert!(!fx.repos()[0].merging);
+    assert!(matches!(fx.state_of(id), DiskState::Present { .. }));
+    assert!(fx.events().iter().any(|e| matches!(e,
+        CoreEvent::DocChanged { text, origin, .. }
+            if text.as_deref() == Some("one\nLOCAL\nthree\n") && origin.op.as_deref() == Some("abort"))));
+}
+
+#[test]
+fn clean_merge_of_a_backup_repo_is_committed_with_two_parents() {
+    let (fx, first) = Fx::backup(true);
+    std::fs::write(fx.vault.join("b.md"), "b\n").unwrap();
+    fx.repo().commit_all("local b", false).unwrap().unwrap();
+    commit_push(&first, "c.md", "c\n", "remote c");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    let parents = fx
+        .repo()
+        .git()
+        .run_text(&["rev-list", "--parents", "-n1", "HEAD"], K::Local)
+        .unwrap();
+    assert_eq!(parents.split(' ').count(), 3);
+    assert!(fx.vault.join("c.md").exists() && fx.vault.join("b.md").exists());
+}
+
+#[test]
+fn save_during_an_operation_is_queued_and_lands_after() {
+    let (fx, _) = Fx::backup(true);
+    let (id, base) = fx.open("a.md");
+    // Hold the repository as an operation does.
+    set_phase(&fx.app, "", Phase::Run);
+    let r = fx
+        .dispatch(Cmd::Save {
+            id,
+            version: 1,
+            base,
+            force: false,
+            text: "queued text\n".into(),
+        })
+        .unwrap();
+    assert!(matches!(r, Reply::SaveQueued { version: 1, .. }), "{r:?}");
+    assert_eq!(
+        read(&fx.vault.join("a.md")),
+        "one\ntwo\nthree\n",
+        "not written yet"
+    );
+    let j = crate::journal::read(&fx.app.journal_dir(), &fx.vault, &vp("a.md")).unwrap();
+    assert_eq!(j.text, "queued text\n", "the journal holds the text");
+    // Events under the repository are deferred while it is held.
+    let deferred = defer_events(
+        &fx.app,
+        &fx.vault,
+        &[WatchEvent::Changed(fx.vault.join("a.md"))],
+    );
+    assert!(deferred.is_empty());
+    let (repo, spec, _) = repo_of(&fx.app, "").unwrap();
+    release(&fx.app, "", &spec, &repo, "pull");
+    assert_eq!(read(&fx.vault.join("a.md")), "queued text\n");
+    assert!(fx.events().iter().any(|e| matches!(
+        e,
+        CoreEvent::SaveReplayed {
+            outcome: ReplayOutcome::Saved,
+            version: 1,
+            ..
+        }
+    )));
+    // The gate is open again.
+    let r = fx
+        .dispatch(Cmd::Save {
+            id,
+            version: 2,
+            base: ContentHash::of(b"queued text\n"),
+            force: false,
+            text: "next\n".into(),
+        })
+        .unwrap();
+    assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
+}
+
+#[test]
+fn queued_save_that_hits_changed_disk_is_a_conflict_and_stays_journaled() {
+    let (fx, first) = Fx::backup(true);
+    let (id, base) = fx.open("a.md");
+    set_phase(&fx.app, "", Phase::Run);
+    fx.dispatch(Cmd::Save {
+        id,
+        version: 1,
+        base,
+        force: false,
+        text: "mine\n".into(),
+    })
+    .unwrap();
+    commit_push(&first, "a.md", "theirs\n", "remote");
+    let (repo, spec, _) = repo_of(&fx.app, "").unwrap();
+    repo.pull().unwrap();
+    release(&fx.app, "", &spec, &repo, "pull");
+    assert_eq!(read(&fx.vault.join("a.md")), "theirs\n");
+    assert!(fx.events().iter().any(|e| matches!(
+        e,
+        CoreEvent::SaveReplayed {
+            outcome: ReplayOutcome::Conflict,
+            ..
+        }
+    )));
+    let j = crate::journal::read(&fx.app.journal_dir(), &fx.vault, &vp("a.md")).unwrap();
+    assert_eq!(j.text, "mine\n");
+}
+
+#[test]
+fn dirty_shared_repo_refuses_pull_with_commit_first() {
+    let sb = Arc::new(Sandbox::new());
+    let remote = sb.bare("remote.git");
+    let first = sb.clone_of(&remote, "first");
+    commit_push(&first, "f.txt", "x\n", "init");
+    let vault = sb.dir.path().join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    let thesis = vault.join("thesis");
+    sb.git(sb.dir.path())
+        .run(
+            &["clone", "-q", &remote, &thesis.display().to_string()],
+            K::Local,
+            None,
+        )
+        .unwrap();
+    std::fs::write(
+        vault.join(".notes.toml"),
+        "[[repo]]\npath = \"thesis\"\nmode = \"shared\"\n",
+    )
+    .unwrap();
+    commit_push(&first, "f.txt", "remote\n", "remote");
+    std::fs::write(thesis.join("f.txt"), "mine\n").unwrap();
+    let (app, _) = app_in(&sb, false);
+    crate::dispatch::dispatch(
+        &app,
+        Cmd::OpenVault {
+            path: vault.display().to_string(),
+        },
+    )
+    .unwrap();
+    let e = crate::dispatch::dispatch(
+        &app,
+        Cmd::GitPull {
+            root: "thesis".into(),
+            message: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::Git);
+    assert!(
+        e.message.contains("commit first") && e.message.contains("f.txt"),
+        "{}",
+        e.message
+    );
+    assert_eq!(read(&thesis.join("f.txt")), "mine\n");
+    assert!(lock(&app.git.st).states()[0].error.is_some());
+}
+
+#[test]
+fn missing_identity_is_a_clear_error() {
+    let sb = Arc::new(Sandbox::new());
+    let r = sb.init_no_identity("vault");
+    let vault = r.git().path().to_path_buf();
+    std::fs::write(vault.join("a.md"), "a\n").unwrap();
+    let (app, _) = app_in(&sb, false);
+    crate::dispatch::dispatch(
+        &app,
+        Cmd::OpenVault {
+            path: vault.display().to_string(),
+        },
+    )
+    .unwrap();
+    crate::dispatch::dispatch(&app, Cmd::GitEnableBackup).unwrap();
+    let e = crate::dispatch::dispatch(
+        &app,
+        Cmd::GitCommit {
+            root: String::new(),
+            message: "m".into(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::Identity);
+    assert!(
+        e.message.contains("user.name") && e.message.contains("git config"),
+        "{}",
+        e.message
+    );
+    // Nothing was committed.
+    assert!(
+        r.git()
+            .exec(&["rev-parse", "HEAD"], K::Local, None)
+            .unwrap()
+            .code
+            != 0
+    );
+}
+
+#[test]
+fn flush_timeout_abandons_the_operation() {
+    let (fx, first) = Fx::backup(false);
+    fx.app.git.set_flush_timeout(Duration::from_millis(150));
+    fx.open("a.md");
+    commit_push(&first, "a.md", "remote\n", "remote");
+    let e = fx
+        .dispatch(Cmd::GitPull {
+            root: String::new(),
+            message: None,
+        })
+        .unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::Busy);
+    assert_eq!(read(&fx.vault.join("a.md")), "one\ntwo\nthree\n");
+    assert!(!fx.repos()[0].busy);
+}
+
+#[test]
+fn user_commit_and_push_on_a_shared_style_request() {
+    let (fx, _) = Fx::backup(true);
+    std::fs::write(fx.vault.join("n.md"), "n\n").unwrap();
+    fx.dispatch(Cmd::GitCommit {
+        root: ".".into(),
+        message: "my note".into(),
+    })
+    .unwrap();
+    fx.dispatch(Cmd::GitPush { root: ".".into() }).unwrap();
+    assert_eq!(fx.remote_log()[0], "my note");
+    let e = fx
+        .dispatch(Cmd::GitCommit {
+            root: String::new(),
+            message: " ".into(),
+        })
+        .unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::Git);
+    let e = fx
+        .dispatch(Cmd::GitPush {
+            root: "nope".into(),
+        })
+        .unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::NotFound);
+    let _ = &fx.remote;
+}

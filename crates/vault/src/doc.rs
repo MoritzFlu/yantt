@@ -19,6 +19,12 @@ pub enum DiskState {
         /// Hash of the last bytes the core wrote or observed.
         last: ContentHash,
     },
+    /// The file holds git conflict markers (a merge in progress). Saves are
+    /// allowed: the user edits the markers away in the editor.
+    Markers {
+        /// Hash of the bytes the core last wrote or observed (the base of the next save).
+        base_hash: ContentHash,
+    },
 }
 
 #[derive(Debug)]
