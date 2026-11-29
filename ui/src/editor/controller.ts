@@ -3,12 +3,14 @@ import { Transaction } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
 import type { ContentHash, DocId, DocMeta } from "../gen";
 import type { Recovery } from "../gen/Recovery";
+import type { ChangeOrigin } from "../gen/ChangeOrigin";
 import { AutoSaver, type ConflictInfo, type SaveStatus, type SaveTransport } from "./autosave";
 import { Banner, type BannerSpec } from "./banner";
 import { changedRegion, unifiedDiff } from "./diff";
 import { createEditor, setNotePath } from "./editor-view";
 import { markSeenChanges, recoveryBanner, replaceAll } from "./recovery";
-import { addMarksEffects, clearExternalMarks, externalChange, type MarkRange } from "./marks";
+import { addMarksEffects, clearExternalMarks, externalChange, externalMarkCount, markInfo, type MarkRange } from "./marks";
+import { registerChangeHost } from "./changes";
 
 export interface ControllerOptions {
   /** Element that becomes the panel content (banner above the editor). */
@@ -23,6 +25,8 @@ export interface ControllerOptions {
   recovery?: Recovery | null;
   /** Text last seen by the user (marks changes made while the note was closed). */
   seenText?: string | null;
+  /** Origin of the change behind `seenText` (when the app knows it). */
+  seenOrigin?: ChangeOrigin | null;
   /** Dock panel id (stays stable when the file moves). */
   panelId?: string;
   onStatus?: (s: SaveStatus) => void;
@@ -53,6 +57,8 @@ export class EditorController {
   diskHash: ContentHash | null = null;
   private journalTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
+  /** Editor text before the oldest change that still has a mark (for "Show all changes"). */
+  private baseline: string | null = null;
 
   constructor(private readonly o: ControllerOptions) {
     this.path = o.path;
@@ -75,8 +81,27 @@ export class EditorController {
     this.banner.setEscapeHandler(() => this.view.focus());
     this.view.dom.addEventListener("focusin", () => o.onFocus?.(this));
     this.view.dom.addEventListener("focusout", () => void this.saver.flush());
+    registerChangeHost(this.view, { showAll: () => this.showAllChanges() });
     if (o.recovery) this.showRecovery(o.recovery);
-    else if (o.seenText != null) markSeenChanges(this.view, o.seenText);
+    else if (o.seenText != null) {
+      this.baseline = o.seenText;
+      markSeenChanges(this.view, o.seenText, o.seenOrigin);
+    }
+  }
+
+  /** Shows the diff from before the unseen changes to the editor text (the banner's diff pane). */
+  showAllChanges(): void {
+    if (this.bannerState !== "none" || this.baseline === null) return;
+    const before = this.view.state.toText(this.baseline).toJSON();
+    this.banner.show(
+      {
+        text: "Changes since you last looked",
+        actions: [{ label: "Close", key: "c", run: () => this.banner.hide() }],
+      },
+      () => unifiedDiff(before, this.view.state.doc.toJSON()),
+    );
+    this.banner.diffPane.hidden = true;
+    this.banner.toggleDiff();
   }
 
   // --- journal -----------------------------------------------------------
@@ -148,7 +173,7 @@ export class EditorController {
 
   // --- core events -------------------------------------------------------
 
-  onDocChanged(hash: ContentHash, text: string | null): void {
+  onDocChanged(hash: ContentHash, text: string | null, origin?: ChangeOrigin): void {
     // Echo of our own save (also while a recovery or missing banner is shown: it must stay).
     if (hash === this.base && text !== null && ["none", "recovery", "missing"].includes(this.bannerState)) return;
     if (text === null) {
@@ -164,7 +189,7 @@ export class EditorController {
       return;
     }
     // Clean: apply as one undoable transaction (synchronous, so the version cannot change meanwhile).
-    this.applyDisk(text);
+    this.applyDisk(text, origin ?? { kind: "external", op: null, client: null, at: Date.now() });
     this.base = hash;
     this.saver.markSynced(hash);
     this.clearBanner();
@@ -256,7 +281,7 @@ export class EditorController {
   reload(): void {
     if (this.bannerState !== "conflict" || this.diskText === null || this.diskHash === null) return;
     const hash = this.diskHash;
-    this.applyDisk(this.diskText);
+    this.applyDisk(this.diskText, { kind: "reload", op: null, client: null, at: Date.now() });
     this.base = hash;
     this.saver.markSynced(hash);
     this.clearBanner();
@@ -288,7 +313,7 @@ export class EditorController {
   // --- editor content ------------------------------------------------------
 
   /** Applies disk text as one transaction touching only the changed lines; adds marks. */
-  private applyDisk(text: string): void {
+  private applyDisk(text: string, origin: ChangeOrigin): void {
     const state = this.view.state;
     const doc = state.doc;
     const lb = state.lineBreak;
@@ -303,7 +328,7 @@ export class EditorController {
     if (r.endA > r.start && r.endB > r.start) {
       from = doc.line(r.start + 1).from;
       to = doc.line(r.endA).to;
-      mark = { from, to: from + joined.length };
+      mark = { from, to: from + joined.length, info: markInfo(origin, doc.sliceString(from, to), joined) };
     } else if (r.endB === r.start) {
       // Pure deletion of whole lines (with one adjacent line break).
       insert = "";
@@ -318,13 +343,14 @@ export class EditorController {
       // Pure insertion before an existing line.
       from = to = doc.line(r.start + 1).from;
       insert = joined + lb;
-      mark = { from, to: from + joined.length };
+      mark = { from, to: from + joined.length, info: markInfo(origin, null, joined) };
     } else {
       // Pure insertion after the last line.
       from = to = doc.length;
       insert = lb + joined;
-      mark = { from: from + lb.length, to: from + insert.length };
+      mark = { from: from + lb.length, to: from + insert.length, info: markInfo(origin, null, joined) };
     }
+    if (mark && (this.baseline === null || externalMarkCount(this.view) === 0)) this.baseline = this.view.state.sliceDoc();
     this.view.dispatch({
       changes: { from, to, insert },
       // isolateHistory: never merge with neighbouring user edits, so one Ctrl+Z undoes exactly this change.

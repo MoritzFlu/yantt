@@ -47,7 +47,7 @@ fn ctx(what: &str) -> impl Fn(io::Error) -> TransportError + '_ {
 }
 
 impl Conn {
-    fn handshake(stream: UnixStream) -> Result<Self, TransportError> {
+    fn handshake(stream: UnixStream, client: Option<String>) -> Result<Self, TransportError> {
         let writer = stream.try_clone().map_err(ctx("socket"))?;
         let mut c = Self {
             reader: BufReader::new(stream),
@@ -55,7 +55,7 @@ impl Conn {
             v: 0,
             next_id: 1,
         };
-        let mine = Hello::current(env!("CARGO_PKG_VERSION"));
+        let mine = Hello::current(env!("CARGO_PKG_VERSION")).with_client(client);
         c.send(&serde_json::to_value(&mine).expect("hello serialises"))?;
         let line = c.read_line()?;
         let theirs: Hello = serde_json::from_str(&line).map_err(|_| {
@@ -124,13 +124,17 @@ impl Conn {
 }
 
 /// Picks the transport for `root` (canonical).
-pub fn connect(root: &Path, runtime_dir: Option<&Path>) -> Result<Transport, TransportError> {
+pub fn connect(
+    root: &Path,
+    runtime_dir: Option<&Path>,
+    client: Option<String>,
+) -> Result<Transport, TransportError> {
     let Some(rt) = runtime_dir else {
         return Ok(Transport::Direct(None));
     };
     let sock = socket_path(rt, root);
     match UnixStream::connect(&sock) {
-        Ok(s) => return Conn::handshake(s).map(Transport::Socket),
+        Ok(s) => return Conn::handshake(s, client).map(Transport::Socket),
         Err(e)
             if matches!(
                 e.kind(),

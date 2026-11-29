@@ -84,7 +84,7 @@ export function lastFocusedPath(): string | null {
 export function routeCoreEvent(e: CoreEvent): void {
   switch (e.type) {
     case "docChanged":
-      controllerFor(e.data.id)?.onDocChanged(e.data.hash, e.data.text);
+      controllerFor(e.data.id)?.onDocChanged(e.data.hash, e.data.text, e.data.origin);
       break;
     case "docMissing":
       controllerFor(e.data.id)?.onDocMissing();

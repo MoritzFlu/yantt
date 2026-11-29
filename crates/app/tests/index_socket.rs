@@ -500,6 +500,84 @@ fn cli_over_the_socket_search_and_cas_replace_reach_open_documents() {
     wait("index", || paths(&f.app, "replaced") == ["a.md"]);
 }
 
+fn hash_of(f: &Fx, name: &str) -> String {
+    let o = yantt(f, &["--json", "get", name], None);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    v["hash"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn socket_write_origin_reaches_the_open_doc_and_the_seen_snapshot() {
+    use yantt_core_types::OriginKind;
+    let f = fx(&[("a.md", "# A\n\none\n"), ("b.md", "# B\n\none\n")], false);
+    wait("socket", || f.sock().exists());
+    let open = |name: &str| {
+        let r = dispatch(
+            &f.app,
+            Cmd::Open {
+                path: VaultPath::from_rel(name).unwrap(),
+            },
+        )
+        .unwrap();
+        let Reply::Opened {
+            id, seen_origin, ..
+        } = r
+        else {
+            panic!()
+        };
+        (id, seen_origin)
+    };
+    // Open document: DocChanged names client and operation.
+    let (id, _) = open("a.md");
+    let h = hash_of(&f, "a.md");
+    let o = yantt(
+        &f,
+        &["--as", "claude-code", "replace", "a.md", "--expect", &h],
+        Some("# A\n\ntwo\n"),
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    wait("DocChanged with origin", || {
+        f.log.lock().unwrap().iter().any(|e| {
+            matches!(e, CoreEvent::DocChanged { id: i, origin, .. }
+                if *i == id && origin.kind == OriginKind::Socket
+                    && origin.op.as_deref() == Some("replace")
+                    && origin.client.as_deref() == Some("claude-code")
+                    && origin.at > 0)
+        })
+    });
+    // Closed note with a seen snapshot: the origin comes back on reopen.
+    let (id, _) = open("b.md");
+    dispatch(&f.app, Cmd::Close { id }).unwrap();
+    let h = hash_of(&f, "b.md");
+    let o = yantt(
+        &f,
+        &["--as", "agent-x", "replace", "b.md", "--expect", &h],
+        Some("# B\n\ntwo\n"),
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let r = dispatch(
+        &f.app,
+        Cmd::Open {
+            path: VaultPath::from_rel("b.md").unwrap(),
+        },
+    )
+    .unwrap();
+    let Reply::Opened {
+        seen_text,
+        seen_origin,
+        ..
+    } = r
+    else {
+        panic!()
+    };
+    assert_eq!(seen_text.as_deref(), Some("# B\n\none\n"));
+    let o = seen_origin.expect("origin stored with the seen snapshot");
+    assert_eq!(
+        (o.kind, o.client.as_deref()),
+        (OriginKind::Socket, Some("agent-x"))
+    );
+}
+
 #[test]
 fn socket_write_with_a_kept_displaced_file_still_reaches_the_open_doc_and_index() {
     let f = fx(&[("a.md", "# A\n\nwidgets here\n")], false);

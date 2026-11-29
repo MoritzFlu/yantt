@@ -13,6 +13,7 @@ import { livePreview } from "./preview";
 import { previewHighlight } from "./preview/theme";
 import { notePath } from "./preview/note-path";
 import { externalChange, externalMarks } from "./marks";
+import { changeExplain } from "./changes";
 import { DEV } from "../devperf";
 
 const notePathSlot = new WeakMap<EditorView, Compartment>();
@@ -45,8 +46,8 @@ const theme = EditorView.theme({
     maxWidth: "var(--y-editor-width, 72ch)",
     margin: "0 auto",
     padding: "48px 24px",
-    fontFamily: '"iA Writer Quattro", "IBM Plex Sans", system-ui, sans-serif',
-    fontSize: "var(--y-editor-font-size, 16px)",
+    fontFamily: '"Literata", Georgia, "Times New Roman", serif',
+    fontSize: "var(--y-editor-font-size, 17px)",
     lineHeight: "1.6",
     caretColor: "var(--y-editor-cursor)",
   },
@@ -102,7 +103,7 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
       DEV && cfg.highlight === false ? [] : syntaxHighlighting(previewHighlight),
       pathSlot.of(notePath.of(path)),
       preview === "none" ? [] : livePreview(preview === "all" ? undefined : preview),
-      DEV && cfg.marks === false ? [] : externalMarks(),
+      DEV && cfg.marks === false ? [] : [externalMarks(), changeExplain()],
       theme,
   ];
 }

@@ -12,6 +12,7 @@ pub mod indexer;
 mod journal;
 mod layouts;
 mod metrics;
+mod origin;
 mod post_lock;
 mod reveal;
 pub mod socket;

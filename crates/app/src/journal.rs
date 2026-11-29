@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use yantt_core_types::{ContentHash, VaultPath};
+use yantt_core_types::{ChangeOrigin, ContentHash, VaultPath};
 use yantt_vault::fs::{Fs, RealFs};
 
 const VERSION: u32 = 1;
@@ -193,17 +193,49 @@ pub struct Seen {
     pub version: u32,
     pub text: String,
     pub ts: u64,
+    /// Origin of the change that left the disk different from `text` (D38). The
+    /// previous text of each hunk is `text` itself, which the UI diffs against the
+    /// disk. Absent in snapshots of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ChangeOrigin>,
+    /// Hash of the disk content `origin` produced: the origin only counts while the
+    /// file still has exactly this content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_hash: Option<ContentHash>,
+}
+
+fn write_seen_full(dir: &Path, root: &Path, path: &VaultPath, seen: &Seen) -> io::Result<()> {
+    RealFs.create_dir_all(dir)?;
+    let data = serde_json::to_vec(seen).map_err(io::Error::other)?;
+    RealFs.write_atomic(&file(dir, root, path), &data)
 }
 
 fn write_seen_at(dir: &Path, root: &Path, path: &VaultPath, text: &str, ts: u64) -> io::Result<()> {
-    RealFs.create_dir_all(dir)?;
-    let data = serde_json::to_vec(&Seen {
+    let seen = Seen {
         version: VERSION,
         text: text.to_owned(),
         ts,
-    })
-    .map_err(io::Error::other)?;
-    RealFs.write_atomic(&file(dir, root, path), &data)
+        origin: None,
+        origin_hash: None,
+    };
+    write_seen_full(dir, root, path, &seen)
+}
+
+/// Attaches `origin` (which produced disk content `hash`) to the existing seen
+/// snapshot of `path`; without a snapshot nothing is written.
+pub fn set_seen_origin(
+    dir: &Path,
+    root: &Path,
+    path: &VaultPath,
+    origin: &ChangeOrigin,
+    hash: ContentHash,
+) -> io::Result<()> {
+    if let Some(mut s) = read_seen(dir, root, path) {
+        s.origin = Some(origin.clone());
+        s.origin_hash = Some(hash);
+        write_seen_full(dir, root, path, &s)?;
+    }
+    Ok(())
 }
 
 /// Records the current text of `path` as seen, but only if the file still has
@@ -237,7 +269,7 @@ pub fn read_seen(dir: &Path, root: &Path, path: &VaultPath) -> Option<Seen> {
 /// Moves the seen snapshot of `from` to the key of `to`.
 pub fn rekey_seen(dir: &Path, root: &Path, from: &VaultPath, to: &VaultPath) {
     if let Some(s) = read_seen(dir, root, from)
-        && write_seen_at(dir, root, to, &s.text, s.ts).is_ok()
+        && write_seen_full(dir, root, to, &s).is_ok()
     {
         let _ = RealFs.remove(&file(dir, root, from));
     }
@@ -359,6 +391,40 @@ mod tests {
         assert!(read_seen(&dir, &root, &vp("old.md")).is_none());
         // b.md was written "now", so it is far younger than the fake clock's gap.
         assert!(read_seen(&dir, &root, &vp("b.md")).is_some());
+    }
+
+    #[test]
+    fn seen_origin_round_trip_and_old_files_parse() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, root) = (d.path().join("seen"), d.path().join("v"));
+        let a = vp("a.md");
+        // No snapshot: nothing is written.
+        let o = ChangeOrigin {
+            kind: yantt_core_types::OriginKind::Socket,
+            op: Some("replace".into()),
+            client: Some("claude-code".into()),
+            at: 1234,
+        };
+        let h = ContentHash::of(b"new");
+        set_seen_origin(&dir, &root, &a, &o, h).unwrap();
+        assert!(read_seen(&dir, &root, &a).is_none());
+        write_seen_at(&dir, &root, &a, "old\n", 5).unwrap();
+        set_seen_origin(&dir, &root, &a, &o, h).unwrap();
+        let s = read_seen(&dir, &root, &a).unwrap();
+        assert_eq!(
+            (s.text.as_str(), s.origin.as_ref(), s.origin_hash),
+            ("old\n", Some(&o), Some(h))
+        );
+        rekey_seen(&dir, &root, &a, &vp("b.md"));
+        assert_eq!(read_seen(&dir, &root, &vp("b.md")).unwrap().origin, Some(o));
+        // A file of the previous format has no origin fields.
+        std::fs::write(
+            file(&dir, &root, &vp("c.md")),
+            r#"{"version":1,"text":"t","ts":9}"#,
+        )
+        .unwrap();
+        let s = read_seen(&dir, &root, &vp("c.md")).unwrap();
+        assert_eq!((s.origin, s.origin_hash), (None, None));
     }
 
     #[test]

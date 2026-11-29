@@ -177,6 +177,7 @@ fn run_work(
                 hash,
                 recovery,
                 seen_text,
+                seen_origin,
                 ..
             }) = reply
             {
@@ -196,6 +197,8 @@ fn run_work(
                     && s.text != *text
                 {
                     *seen_text = Some(s.text);
+                    // Only an origin recorded for exactly this disk content counts.
+                    *seen_origin = s.origin.filter(|_| s.origin_hash == Some(*hash));
                 }
             }
         }

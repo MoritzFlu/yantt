@@ -60,7 +60,7 @@ fn run_write(
     req: Request,
 ) -> Result<Response, UiError> {
     let resp = op(host, index, req)?;
-    crate::socket::after_write(Some(app), host, index, &resp);
+    crate::socket::after_write(Some(app), host, index, &resp, None);
     Ok(resp)
 }
 

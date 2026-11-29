@@ -249,6 +249,7 @@ fn execute(
             Ok(Reply::Opened {
                 recovery: None,
                 seen_text: None,
+                seen_origin: None,
                 id: opened.id,
                 path: opened.path,
                 text: opened.text,

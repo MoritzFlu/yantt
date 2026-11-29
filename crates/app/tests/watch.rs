@@ -112,7 +112,9 @@ impl Fx {
         self.events()
             .into_iter()
             .filter_map(|e| match e {
-                CoreEvent::DocChanged { id: i, hash, text } if i == id => Some((hash, text)),
+                CoreEvent::DocChanged {
+                    id: i, hash, text, ..
+                } if i == id => Some((hash, text)),
                 _ => None,
             })
             .collect()

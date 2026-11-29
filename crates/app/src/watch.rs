@@ -451,15 +451,20 @@ fn process(
             {
                 continue; // something happened to a document meanwhile: look again
             }
+            let mut origin = None;
             for d in &snap {
                 match &settled {
                     Settled::Stable { bytes, hash } => {
                         if d.missing || *hash != d.disk {
                             v.observe(d.id, Some(*hash));
+                            let origin = origin
+                                .get_or_insert_with(|| crate::origin::take(app, p))
+                                .clone();
                             out.push(CoreEvent::DocChanged {
                                 id: d.id,
                                 hash: *hash,
                                 text: text_of(bytes),
+                                origin,
                             });
                         }
                     }
@@ -629,8 +634,10 @@ mod tests {
         let evs = f.events();
         assert_eq!(evs.len(), 1);
         assert!(
-            matches!(&evs[0], CoreEvent::DocChanged { id: i, hash, text }
-            if *i == id && *hash == ContentHash::of(b"two\n") && text.as_deref() == Some("two\n"))
+            matches!(&evs[0], CoreEvent::DocChanged { id: i, hash, text, origin }
+            if *i == id && *hash == ContentHash::of(b"two\n") && text.as_deref() == Some("two\n")
+                && origin.kind == yantt_core_types::OriginKind::External
+                && origin.client.is_none() && origin.op.is_none())
         );
         // The same bytes again are now an echo.
         f.run(&[WatchEvent::Changed(p)]);

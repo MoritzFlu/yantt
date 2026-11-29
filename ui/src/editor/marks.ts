@@ -1,5 +1,6 @@
 import { Annotation, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
+import type { ChangeOrigin } from "../gen/ChangeOrigin";
 
 /** Marks a transaction as an external (disk) change: it is not a user edit and must not trigger a save. */
 export const externalChange = Annotation.define<boolean>();
@@ -7,29 +8,58 @@ export const externalChange = Annotation.define<boolean>();
 export const FADE_AFTER_MS = 10_000;
 export const FADE_MS = 600;
 
+/** Longest previous text kept per hunk (UTF-16 units of a JS string; close enough to 4 KB for notes). */
+export const PREV_MAX = 4096;
+
+/** What explains a mark (F5): who changed the text, the text it replaced, and what it became. */
+export interface MarkInfo {
+  origin: ChangeOrigin;
+  /** Text this hunk replaced ("" for an insertion); empty and `tooLong` if it was over {@link PREV_MAX}. */
+  prevText: string;
+  tooLong: boolean;
+  /** The hunk was inserted between lines: nothing was replaced (Revert deletes it with a line break). */
+  insertion: boolean;
+  /** The text the hunk consists of (Revert is refused when the range no longer holds exactly this). */
+  newText: string;
+  /** Unix ms of the change. */
+  at: number;
+}
+
+/** Builds a {@link MarkInfo}, applying the size cap. */
+export function markInfo(origin: ChangeOrigin, prev: string | null, newText: string): MarkInfo {
+  const tooLong = prev !== null && prev.length > PREV_MAX;
+  return { origin, prevText: prev === null || tooLong ? "" : prev, tooLong, insertion: prev === null, newText, at: origin.at };
+}
+
 export interface MarkRange {
   from: number;
   to: number;
+  info?: MarkInfo;
 }
 
-const addMarksEffect = StateEffect.define<{ id: number; from: number; to: number }[]>();
+export interface MarkEntry extends MarkRange {
+  id: number;
+  fading: boolean;
+}
+
+const addMarksEffect = StateEffect.define<{ id: number; from: number; to: number; info?: MarkInfo }[]>();
 const fadeMarksEffect = StateEffect.define<number[]>();
 const removeMarksEffect = StateEffect.define<number[]>();
 const clearMarksEffect = StateEffect.define<null>();
 
 let nextId = 1;
 
-function mark(id: number, fading: boolean): Decoration {
-  return Decoration.mark({ class: fading ? "y-mark-external y-mark-fading" : "y-mark-external", id, fading });
+function mark(id: number, fading: boolean, info?: MarkInfo): Decoration {
+  return Decoration.mark({ class: fading ? "y-mark-external y-mark-fading" : "y-mark-external", id, fading, info });
 }
 
-function specOf(d: Decoration): { id: number; fading: boolean } {
-  return d.spec as { id: number; fading: boolean };
+function specOf(d: Decoration): { id: number; fading: boolean; info?: MarkInfo } {
+  return d.spec as { id: number; fading: boolean; info?: MarkInfo };
 }
 
 /** Effects (for use in a transaction) that add marks over ranges in the new document. */
 export function addMarksEffects(ranges: readonly MarkRange[]): StateEffect<unknown>[] {
-  const items = ranges.filter((r) => r.to > r.from).map((r) => ({ id: nextId++, from: r.from, to: r.to }));
+  const items = ranges.filter((r) => r.to > r.from).map((r) => ({ id: nextId++, from: r.from, to: r.to, info: r.info }));
   return items.length ? [addMarksEffect.of(items)] : [];
 }
 
@@ -50,20 +80,20 @@ const marksField = StateField.define<DecorationSet>({
     }
     for (const e of tr.effects) {
       if (e.is(addMarksEffect)) {
-        set = set.update({ add: e.value.map((m) => mark(m.id, false).range(m.from, m.to)), sort: true });
+        set = set.update({ add: e.value.map((m) => mark(m.id, false, m.info).range(m.from, m.to)), sort: true });
       } else if (e.is(fadeMarksEffect)) {
         const ids = new Set(e.value);
-        const re: { from: number; to: number; id: number }[] = [];
+        const re: { from: number; to: number; id: number; info?: MarkInfo }[] = [];
         set = set.update({
           filter: (from, to, d) => {
             if (ids.has(specOf(d).id)) {
-              re.push({ from, to, id: specOf(d).id });
+              re.push({ from, to, id: specOf(d).id, info: specOf(d).info });
               return false;
             }
             return true;
           },
         });
-        set = set.update({ add: re.map((m) => mark(m.id, true).range(m.from, m.to)), sort: true });
+        set = set.update({ add: re.map((m) => mark(m.id, true, m.info).range(m.from, m.to)), sort: true });
       } else if (e.is(removeMarksEffect)) {
         const ids = new Set(e.value);
         set = set.update({ filter: (_f, _t, d) => !ids.has(specOf(d).id) });
@@ -173,9 +203,57 @@ const fader = ViewPlugin.fromClass(
   },
 );
 
+const markListeners = new Set<() => void>();
+
+/** Calls `f` after any editor's set of marks changed (add, fade, remove, edit); returns an unsubscribe. */
+export function onMarksChange(f: () => void): () => void {
+  markListeners.add(f);
+  return () => void markListeners.delete(f);
+}
+
+/** Tells {@link onMarksChange} listeners when the marks of a view changed. */
+const notifier = ViewPlugin.fromClass(
+  class {
+    update(u: { startState: EditorView["state"]; state: EditorView["state"] }): void {
+      if (u.startState.field(marksField) !== u.state.field(marksField)) {
+        queueMicrotask(() => {
+          for (const f of [...markListeners]) f();
+        });
+      }
+    }
+    destroy(): void {
+      queueMicrotask(() => {
+        for (const f of [...markListeners]) f();
+      });
+    }
+  },
+);
+
 /** Extension holding the external-change marks. */
 export function externalMarks(): Extension {
-  return [marksField, fader];
+  return [marksField, fader, notifier];
+}
+
+/** All marks of the state in document order (fading ones included). */
+export function listMarks(state: EditorView["state"]): MarkEntry[] {
+  const out: MarkEntry[] = [];
+  const it = state.field(marksField, false)?.iter();
+  while (it?.value) {
+    const sp = specOf(it.value);
+    out.push({ id: sp.id, from: it.from, to: it.to, fading: sp.fading, info: sp.info });
+    it.next();
+  }
+  return out;
+}
+
+/** The mark covering `pos` (a mark ends before its last character's right edge, so `to` counts). */
+export function markAt(state: EditorView["state"], pos: number): MarkEntry | undefined {
+  return listMarks(state).find((m) => pos >= m.from && pos <= m.to);
+}
+
+/** Marks them as seen: removes the marks with these ids. */
+export function removeMarks(view: EditorView, markIds: readonly number[]): void {
+  if (markIds.length) view.dispatch({ effects: removeMarksEffect.of([...markIds]) });
 }
 
 /** Adds marks over ranges of the current document (for the seen-snapshot feature on open). */

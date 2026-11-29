@@ -5,14 +5,23 @@ import type { Recovery } from "../gen/Recovery";
 import { relativeTime } from "../util/time";
 import type { Banner, BannerSpec } from "./banner";
 import { changedRegion, unifiedDiff } from "./diff";
-import { addExternalMarks } from "./marks";
+import type { ChangeOrigin } from "../gen/ChangeOrigin";
+import { addExternalMarks, markInfo } from "./marks";
 
-/** Marks the lines of the editor text that differ from `seen` (what the user last saw on disk). */
-export function markSeenChanges(view: EditorView, seen: string): void {
+/**
+ * Marks the lines of the editor text that differ from `seen` (what the user last saw on disk).
+ * `origin` explains the change; without one it is an external process (never guessed).
+ */
+export function markSeenChanges(view: EditorView, seen: string, origin?: ChangeOrigin | null): void {
   const state = view.state;
-  const r = changedRegion(state.toText(seen).toJSON(), state.doc.toJSON());
+  const old = state.toText(seen).toJSON();
+  const r = changedRegion(old, state.doc.toJSON());
   if (r.endB <= r.start) return; // nothing added or changed (pure deletion has no text to mark)
-  addExternalMarks(view, [{ from: state.doc.line(r.start + 1).from, to: state.doc.line(r.endB).to }]);
+  const from = state.doc.line(r.start + 1).from;
+  const to = state.doc.line(r.endB).to;
+  const o = origin ?? { kind: "external", op: null, client: null, at: 0 };
+  const prev = r.endA > r.start ? old.slice(r.start, r.endA).join(state.lineBreak) : null;
+  addExternalMarks(view, [{ from, to, info: markInfo(o, prev, state.sliceDoc(from, to)) }]);
 }
 
 /** Replaces the whole editor text as one separate undo step. */

@@ -387,6 +387,9 @@ pub enum Reply {
         /// Text this note had when it was last closed or saved here, if the disk
         /// differs now (an external edit while the note was closed).
         seen_text: Option<String>,
+        /// Origin of the change that made the disk differ from `seen_text`, if the
+        /// app recorded one for exactly this disk content.
+        seen_origin: Option<ChangeOrigin>,
     },
     Saved {
         id: DocId,
@@ -494,6 +497,48 @@ pub enum Reply {
     Ok,
 }
 
+/// Where a change of a file came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum OriginKind {
+    /// An operation of the `yantt` CLI through the app's socket.
+    Socket,
+    /// Any other process writing the file (the default; never attributed).
+    External,
+    /// A git operation of the app (set by the git integration).
+    Git,
+    /// The user reloaded the note from disk.
+    Reload,
+}
+
+/// Provenance of a change (D38).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ChangeOrigin {
+    pub kind: OriginKind,
+    /// The `yantt` operation (`replace`, `append-section`, ...) for `socket`.
+    pub op: Option<String>,
+    /// Name the caller gave (`--as`, `YANTT_CLIENT`) or its parent process name.
+    pub client: Option<String>,
+    /// Unix milliseconds.
+    #[ts(type = "number")]
+    pub at: u64,
+}
+
+impl ChangeOrigin {
+    /// An unattributed change at `at` (Unix ms).
+    pub fn external(at: u64) -> Self {
+        Self {
+            kind: OriginKind::External,
+            op: None,
+            client: None,
+            at,
+        }
+    }
+}
+
 /// Events pushed from the core to the UI.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(
@@ -515,6 +560,8 @@ pub enum CoreEvent {
         id: DocId,
         hash: ContentHash,
         text: Option<String>,
+        /// Who or what changed the file (never guessed: unknown is `external`).
+        origin: ChangeOrigin,
     },
     /// The file of an open document is gone.
     DocMissing {
@@ -645,9 +692,12 @@ mod tests {
             id: DocId(1),
             hash: h,
             text: Some("t".into()),
+            origin: ChangeOrigin::external(5),
         };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["type"], "docChanged");
+        assert_eq!(v["data"]["origin"]["kind"], "external");
+        assert_eq!(v["data"]["origin"]["client"], serde_json::Value::Null);
         assert_eq!(v["data"]["text"], "t");
         assert!(matches!(
             serde_json::from_value::<CoreEvent>(v).unwrap(),
@@ -729,6 +779,7 @@ mod tests {
             hash: ContentHash::of(b"hi\n"),
             recovery: None,
             seen_text: None,
+            seen_origin: None,
         };
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["type"], "opened");
@@ -775,6 +826,7 @@ mod tests {
                 ts: 9,
             }),
             seen_text: Some("s".into()),
+            seen_origin: None,
         };
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["data"]["seenText"], "s");

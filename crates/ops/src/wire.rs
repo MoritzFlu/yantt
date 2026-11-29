@@ -6,7 +6,7 @@
 //! stops. After that every line is a [`RequestEnvelope`], answered by exactly one
 //! [`ReplyEnvelope`] with the same `id`.
 
-use crate::{OpsError, PROTO, Request, Response};
+use crate::{OpsError, PROTO, PROTO_MAX, Request, Response};
 use serde::{Deserialize, Serialize};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,21 @@ pub struct Hello {
     pub proto_max: u32,
     /// Version of the sending program.
     pub app_version: String,
+    /// Name the client gives itself (`--as`, `YANTT_CLIENT`, parent process name);
+    /// absent from older clients and from servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+}
+
+/// Longest accepted client name (characters).
+pub const MAX_CLIENT: usize = 64;
+
+/// A client name as shown to the user: control characters dropped, trimmed,
+/// at most [`MAX_CLIENT`] characters; `None` if nothing is left.
+pub fn clean_client(name: &str) -> Option<String> {
+    let s: String = name.chars().filter(|c| !c.is_control()).collect();
+    let s: String = s.trim().chars().take(MAX_CLIENT).collect();
+    (!s.is_empty()).then_some(s)
 }
 
 impl Hello {
@@ -27,9 +42,16 @@ impl Hello {
     pub fn current(app_version: &str) -> Self {
         Self {
             proto_min: PROTO,
-            proto_max: PROTO,
+            proto_max: PROTO_MAX,
             app_version: app_version.to_owned(),
+            client: None,
         }
+    }
+
+    /// The same hello, naming the client.
+    pub fn with_client(mut self, client: Option<String>) -> Self {
+        self.client = client.as_deref().and_then(clean_client);
+        self
     }
 }
 
@@ -142,10 +164,30 @@ mod tests {
             proto_min: a,
             proto_max: b,
             app_version: String::new(),
+            client: None,
         };
         assert_eq!(negotiate(&h(1, 1), &h(1, 3)), Some(1));
         assert_eq!(negotiate(&h(1, 2), &h(2, 5)), Some(2));
         assert_eq!(negotiate(&h(1, 1), &h(2, 2)), None);
+    }
+
+    #[test]
+    fn hello_client_is_optional_and_cleaned() {
+        let old: Hello =
+            serde_json::from_str(r#"{"proto_min":1,"proto_max":1,"app_version":"t"}"#).unwrap();
+        assert_eq!(old.client, None);
+        assert_eq!(negotiate(&Hello::current("x"), &old), Some(1));
+        let h = Hello::current("x").with_client(Some("  claude\n-code ".into()));
+        assert_eq!(h.client.as_deref(), Some("claude-code"));
+        let s = serde_json::to_string(&h).unwrap();
+        assert_eq!(serde_json::from_str::<Hello>(&s).unwrap(), h);
+        assert!(
+            !serde_json::to_string(&Hello::current("x"))
+                .unwrap()
+                .contains("client")
+        );
+        assert_eq!(clean_client(" \t "), None);
+        assert_eq!(clean_client(&"a".repeat(200)).unwrap().len(), MAX_CLIENT);
     }
 
     #[test]

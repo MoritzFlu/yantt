@@ -145,6 +145,14 @@ pub struct AppState {
     /// saved document do not revive its entry. Guarded by `journal_io`'s order
     /// of use (always taken while it is held).
     pub(crate) tombstones: Mutex<std::collections::HashMap<String, crate::journal::Tombstone>>,
+    /// Origins of changes the app caused itself (socket writes), by path, until the
+    /// watcher's handler reports the change (or they expire); see `origin`.
+    pub(crate) origins: Mutex<
+        std::collections::HashMap<
+            yantt_core_types::VaultPath,
+            (yantt_core_types::ChangeOrigin, Instant),
+        >,
+    >,
     /// Identifies this run of the app in journal entries.
     pub(crate) session: u64,
     /// Weak self reference for background threads.
@@ -190,6 +198,7 @@ impl AppState {
             layouts_io: Mutex::new(()),
             journal_io: Mutex::new(()),
             tombstones: Mutex::new(std::collections::HashMap::new()),
+            origins: Mutex::default(),
             session: crate::journal::now_nanos(),
             self_ref: me.clone(),
         })

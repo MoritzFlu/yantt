@@ -30,6 +30,9 @@ use yantt_vault::{Vault, WriteOutcome};
 
 /// Protocol version of [`Request`] and [`Response`].
 pub const PROTO: u32 = 1;
+/// Highest protocol version spoken. Version 2 only adds the optional `client` of the
+/// hello (provenance of changes); requests and responses are those of version 1.
+pub const PROTO_MAX: u32 = 2;
 
 /// Everything an operation needs.
 pub struct OpsCtx<'a, F: Fs> {

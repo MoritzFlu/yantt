@@ -55,10 +55,19 @@ const HELLO_IDLE: Duration = Duration::from_secs(5);
 const REQUEST_IDLE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(20);
 
+/// Who sent a request: the operation name and the client name of the connection.
+#[derive(Debug, Clone, Default)]
+pub struct Caller {
+    /// Wire name of the operation (`replace`, `append-section`, ...).
+    pub op: String,
+    /// Cleaned client name from the hello, if any.
+    pub client: Option<String>,
+}
+
 /// What the server asks of the application.
 pub trait Backend: Send + Sync + 'static {
-    /// Runs an operation.
-    fn run(&self, req: Request) -> Result<Response, OpsError>;
+    /// Runs an operation for `caller`.
+    fn run(&self, req: Request, caller: &Caller) -> Result<Response, OpsError>;
     /// Active note and selection of the window.
     fn context(&self) -> Result<ContextInfo, OpsError>;
 }
@@ -81,6 +90,7 @@ pub(crate) fn after_write(
     host: &IndexHost,
     index: &yantt_index::Index,
     resp: &Response,
+    caller: Option<&Caller>,
 ) {
     let root = host.root();
     let abs = |p: &yantt_core_types::VaultPath| p.to_path(root);
@@ -104,13 +114,20 @@ pub(crate) fn after_write(
     }
     index.apply(to_index_events(root, &events));
     if let Some(app) = app {
+        // Provenance: the watcher's handler consumes the origin of a path when it
+        // reports the change; what it did not consume is dropped after the call.
+        let paths = crate::origin::written_paths(root, &events);
+        if let Some(c) = caller {
+            crate::origin::record(app, root, &paths, c);
+        }
         let sleeper: Arc<dyn Sleeper> = Arc::new(RealSleeper);
         crate::watch::handle(app, &sleeper, &events);
+        crate::origin::forget(app, &paths);
     }
 }
 
 impl Backend for AppBackend {
-    fn run(&self, req: Request) -> Result<Response, OpsError> {
+    fn run(&self, req: Request, caller: &Caller) -> Result<Response, OpsError> {
         let index = self
             .host
             .wait_index(INDEX_WAIT)
@@ -119,7 +136,7 @@ impl Backend for AppBackend {
             })?;
         let resp = self.host.run_op(&index, req)?;
         let app = self.app.upgrade();
-        after_write(app.as_deref(), &self.host, &index, &resp);
+        after_write(app.as_deref(), &self.host, &index, &resp, Some(caller));
         Ok(resp)
     }
 
@@ -478,6 +495,10 @@ fn serve(stream: UnixStream, cfg: &Config, backend: &dyn Backend, stop: &AtomicB
     let Ok(theirs) = serde_json::from_str::<Hello>(&line) else {
         return;
     };
+    let client = theirs
+        .client
+        .as_deref()
+        .and_then(yantt_ops::wire::clean_client);
     let mine = Hello::current(&cfg.app_version);
     if send(
         &mut writer,
@@ -491,14 +512,14 @@ fn serve(stream: UnixStream, cfg: &Config, backend: &dyn Backend, stop: &AtomicB
         return;
     };
     while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE, stop, Some(REQUEST_IDLE)) {
-        if send(&mut writer, &respond(&line, v, backend)).is_err() {
+        if send(&mut writer, &respond(&line, v, backend, client.as_deref())).is_err() {
             return;
         }
     }
 }
 
 /// The reply to one request line.
-fn respond(line: &str, v: u32, backend: &dyn Backend) -> Value {
+fn respond(line: &str, v: u32, backend: &dyn Backend, client: Option<&str>) -> Value {
     let invalid = |id, msg: String| {
         serde_json::to_value(ReplyEnvelope::new(v, id, Err(OpsError::Invalid { msg })))
             .unwrap_or(Value::Null)
@@ -519,10 +540,17 @@ fn respond(line: &str, v: u32, backend: &dyn Backend) -> Value {
             Err(e) => json!({ "v": v, "id": id, "err": e }),
         };
     }
+    let caller = Caller {
+        op: req
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        client: client.map(str::to_owned),
+    };
     match serde_json::from_value::<Request>(req) {
-        Ok(r) => {
-            serde_json::to_value(ReplyEnvelope::new(v, id, backend.run(r))).unwrap_or(Value::Null)
-        }
+        Ok(r) => serde_json::to_value(ReplyEnvelope::new(v, id, backend.run(r, &caller)))
+            .unwrap_or(Value::Null),
         Err(e) => invalid(id, format!("bad request: {e}")),
     }
 }
@@ -536,7 +564,7 @@ mod tests {
     struct Fake(Mutex<Vec<Request>>);
 
     impl Backend for Fake {
-        fn run(&self, req: Request) -> Result<Response, OpsError> {
+        fn run(&self, req: Request, _: &Caller) -> Result<Response, OpsError> {
             self.0.lock().unwrap().push(req.clone());
             match req {
                 Request::Search { query, .. } if query == "boom" => {
@@ -659,6 +687,7 @@ mod tests {
             proto_min: 99,
             proto_max: 100,
             app_version: "future".into(),
+            client: None,
         };
         send(&mut w, &serde_json::to_value(&theirs).unwrap()).unwrap();
         let hello: Hello = serde_json::from_str(&line(&mut r)).unwrap();

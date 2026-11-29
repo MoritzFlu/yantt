@@ -6,6 +6,14 @@ Prefer it to raw file access: searches are fast, and every write is checked agai
 The folder comes from `--vault DIR`, else `$YANTT_VAULT`, else the folder the app opened last.
 Add `--json` to any command for the raw JSON response.
 
+## Saying who you are
+
+The app marks text that changed under the user and explains it on hover ("Changed by claude-code via yantt replace, 2 minutes ago", with the previous text).
+Give your tool a name with `--as NAME` or `$YANTT_CLIENT`, for example `yantt --as claude-code replace ...`.
+Without either, `yantt` uses the name of its parent process (read from `/proc/<ppid>/comm`, best effort).
+The name is sent when the CLI connects to the running app; direct mode (app closed) has nobody to tell.
+Writes by other programs are shown as made by "an external process": the app never guesses a name for them.
+
 ## Commands
 
 ```sh
@@ -74,6 +82,7 @@ It needs the running app and answers within 2 s; with no window open it fails (e
 Use `yantt` instead of raw file access for searching and editing notes (see docs/agents.md of yantt).
 
 - Find: `yantt search type:meeting topic:tsn words`, `yantt outline <note>`, `yantt backlinks <note>`.
+- Name yourself: `yantt --as <your-tool> ...` (or `YANTT_CLIENT`), so the user sees who changed what.
 - Read: `yantt get <note>[#heading]`; the first line holds the file hash.
 - Edit: `yantt replace|append-section|set-meta <note> --expect <hash> ...` (text on stdin).
   Exit code 3 means the note changed: run `get` again, redo the edit, never reuse the old hash.

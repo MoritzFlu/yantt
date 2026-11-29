@@ -1,0 +1,79 @@
+/* Change cards, gutter bar and counter (F5). Roles only, no colour literals; no animation. */
+.y-change-card {
+  background: var(--y-ui-bg-inset);
+  color: var(--y-ui-fg);
+  border: 1px solid var(--y-ui-border);
+  border-radius: 6px;
+  box-shadow: var(--y-ui-shadow, none);
+  max-width: 420px;
+  padding: 8px 10px;
+  font: 12px/1.4 Inter, system-ui, sans-serif;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.y-change-head {
+  font-weight: 600;
+}
+.y-change-prev {
+  max-height: 9em;
+  overflow: auto;
+  padding: 4px 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--y-mark-external) 12%, transparent);
+  border-left: 2px solid var(--y-mark-external);
+}
+.y-change-prev del {
+  text-decoration: line-through;
+  color: var(--y-ui-fg-muted);
+}
+.y-change-note {
+  color: var(--y-ui-fg-muted);
+  font-style: italic;
+}
+.y-change-status {
+  color: var(--y-ui-fg-muted);
+}
+.y-change-status:empty {
+  display: none;
+}
+.y-change-actions {
+  display: flex;
+  gap: 6px;
+}
+.y-change-btn {
+  font: inherit;
+  color: var(--y-ui-fg);
+  background: color-mix(in srgb, var(--y-ui-fg) 10%, transparent);
+  border: none;
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.y-change-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.y-change-btn:focus-visible {
+  outline: 1px solid var(--y-accent);
+  outline-offset: 1px;
+}
+.cm-editor .cm-gutters {
+  background: transparent;
+  border: none;
+  color: inherit;
+}
+.y-change-gutter {
+  width: 8px;
+  cursor: pointer;
+}
+.y-change-bar {
+  width: 3px;
+  height: 100%;
+  margin-left: 2px;
+  border-radius: 1px;
+  background: var(--y-mark-external);
+}

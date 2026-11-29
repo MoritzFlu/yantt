@@ -38,8 +38,37 @@ struct Cli {
     /// Maximum search hits.
     #[arg(long, global = true, default_value_t = 20, value_name = "N")]
     limit: usize,
+    /// Name shown in the app for changes made by this run (default: $YANTT_CLIENT,
+    /// else the name of the parent process).
+    #[arg(long = "as", global = true, value_name = "NAME")]
+    client: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+/// The name this run gives itself: `--as`, else `$YANTT_CLIENT`, else the name of
+/// the parent process (best effort, Linux `/proc`).
+fn client_name(cli: &Cli) -> Option<String> {
+    let given = cli
+        .client
+        .clone()
+        .or_else(|| std::env::var("YANTT_CLIENT").ok());
+    given
+        .as_deref()
+        .and_then(yantt_ops::wire::clean_client)
+        .or_else(parent_name)
+}
+
+fn parent_name() -> Option<String> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let ppid: u32 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("PPid:"))?
+        .trim()
+        .parse()
+        .ok()?;
+    let comm = std::fs::read_to_string(format!("/proc/{ppid}/comm")).ok()?;
+    yantt_ops::wire::clean_client(&comm)
 }
 
 #[derive(Subcommand)]
@@ -305,7 +334,7 @@ fn run(cli: &Cli) -> Result<ExitCode, Fail> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    let mut transport = transport::connect(&root, runtime.as_deref())?;
+    let mut transport = transport::connect(&root, runtime.as_deref(), client_name(cli))?;
 
     let (resp, raw): (Option<Response>, Value) = match (&mut transport, req) {
         (Transport::Direct(_), None) => {
