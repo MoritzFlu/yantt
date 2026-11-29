@@ -11,7 +11,7 @@ import {
   type Tooltip,
 } from "@codemirror/view";
 import type { ChangeOrigin } from "../gen/ChangeOrigin";
-import { commands, statusItems } from "../registry";
+import { commands, runCommand, statusItems } from "../registry";
 import { refreshStatusBar } from "../shell/statusbar";
 import { relativeTime } from "../util/time";
 import { activeEditor, onActiveEditorChange } from "./controllers";
@@ -47,6 +47,29 @@ export function describeOrigin(o: ChangeOrigin, nowMs: number = Date.now()): str
       return `Changed by ${o.client ?? NONE}${when}`;
   }
 }
+
+const VERBS: Record<string, string> = { replace: "rewrote", append: "added to", prepend: "added to", "append-section": "added to", edit: "edited" };
+
+/** Banner text of a conflict: names the cause of the disk change (D38; an unknown writer is never named). */
+export function conflictText(o: ChangeOrigin | null | undefined): string {
+  const tail = "this note while you had unsaved edits";
+  if (!o) return `An external process changed ${tail}`;
+  switch (o.kind) {
+    case "socket": {
+      const verb = VERBS[(o.op ?? "").replace(/_/g, "-")] ?? "changed";
+      return `${o.client ?? "An external process"} ${verb} ${tail}`;
+    }
+    case "git":
+      return `git ${o.op ?? "pull"} changed ${tail}`;
+    case "local":
+      return `A change made in the app (rename or triage) touched ${tail}`;
+    default:
+      return `${o.client ?? "An external process"} changed ${tail}`;
+  }
+}
+
+/** Key hints shown next to a conflict banner. */
+export const CONFLICT_HINT = "Reload takes the disk version, Keep mine overwrites it. Esc returns to the editor.";
 
 /** Why a revert was refused, or "ok". */
 export type RevertResult = "ok" | "edited" | "too-long" | "gone";
@@ -307,9 +330,10 @@ export function registerChangeFeatures(): void {
         const n = unseenCount(activeEditor()?.view);
         el.hidden = n === 0;
         el.textContent = n === 0 ? "" : `${n} agent change${n === 1 ? "" : "s"}`;
-        el.title = "Jump to the next change (Alt+])";
+        el.title = "Show the changes since you looked (next change: Alt+])";
       },
-      onClick: withView((v) => void gotoChange(v, 1)),
+      // The Changes tab lists every note; without it (no dock) the click jumps to the next change here.
+      onClick: () => (commands.has("view.changes") ? void runCommand("view.changes").catch(() => undefined) : withView((v) => void gotoChange(v, 1))()),
     });
     onMarksChange(refreshStatusBar);
     onActiveEditorChange(refreshStatusBar);

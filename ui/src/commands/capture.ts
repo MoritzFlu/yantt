@@ -3,7 +3,7 @@ import "../styles/capture.css";
 import { dispatch } from "../ipc";
 import { commands } from "../registry";
 import { claimQuickInput, openQuickInput, openTextInput } from "../shell/quickinput";
-import { toast } from "../shell/toast";
+import { toast, toastError } from "../shell/toast";
 import { listFacets, listNotes, type FacetList, type NoteList } from "../notes/cache";
 import { openNoteAt } from "../editor/navigate";
 
@@ -183,7 +183,7 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
       close();
     } catch (e) {
       busy = false;
-      toast(errText(e));
+      toastError(`Could not capture the note: ${errText(e)}`, "Your text is still in the dialog; fix the cause and press Enter again.");
     }
   }
 
@@ -294,7 +294,7 @@ export function newFromTemplate(deps: CaptureDeps = defaultCaptureDeps, today: s
               toast(`Created ${path}`);
               deps.open(path);
             })
-            .catch((e) => toast(errText(e)));
+            .catch((e) => toastError(`Could not create the note: ${errText(e)}`));
         },
       });
     },

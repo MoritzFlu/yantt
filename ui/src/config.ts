@@ -4,7 +4,7 @@ import { dispatch } from "./ipc";
 import { syncUserCommands } from "./commands/user-commands";
 import { commands } from "./registry";
 import { setKeymap } from "./shell/keys";
-import { toast } from "./shell/toast";
+import { toast, toastError } from "./shell/toast";
 import { setStyle } from "./theme";
 import { openNote } from "./views/editor";
 
@@ -55,7 +55,7 @@ export async function loadConfig(hooks: ConfigHooks): Promise<void> {
   const r = await dispatch({ type: "getConfig" });
   if (r.type !== "config") return;
   applyConfig(r.data.config, hooks);
-  if (r.data.config.warnings.length > 0) toast(`Config: ${r.data.config.warnings.join("; ")}`, 8000);
+  if (r.data.config.warnings.length > 0) toastError(`Config: ${r.data.config.warnings.join("; ")}`, "Fix the file and save it; the app reloads it on its own.");
 }
 
 /**
@@ -82,7 +82,7 @@ export function registerPreferenceCommands(): void {
       id,
       title,
       run: () =>
-        openConfigFile(which).catch((e) => toast(e instanceof Error ? e.message : String((e as { message?: unknown })?.message ?? e))),
+        openConfigFile(which).catch((e) => toastError(`Could not open the file: ${e instanceof Error ? e.message : String((e as { message?: unknown })?.message ?? e)}`)),
     });
   }
 }

@@ -9,8 +9,8 @@ pub use doc::{DocId, DocMeta, Eol, detect};
 pub use hash::ContentHash;
 pub use path::{PathError, VaultPath};
 pub use protocol::{
-    BacklinkItem, Candidate, ChangeOrigin, Cmd, CompleteKind, ConfigFileKind, ConfigPayload,
-    CoreEvent, DirEntry, EditorSettings, FacetCount, KeyBind, MetaInput, NoteSummary, OriginKind,
-    OutputMode, Recovery, Reply, SearchHit, ThemePayload, ThemeSummary, UiError, UiErrorKind,
-    UserCommandInfo,
+    BacklinkItem, Candidate, ChangeOrigin, ChangedNote, Cmd, CompleteKind, ConfigFileKind,
+    ConfigPayload, CoreEvent, DirEntry, EditorSettings, FacetCount, KeyBind, MetaInput,
+    NoteSummary, OriginKind, OutputMode, Recovery, Reply, SearchHit, ThemePayload, ThemeSummary,
+    UiError, UiErrorKind, UserCommandInfo,
 };

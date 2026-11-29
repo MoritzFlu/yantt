@@ -88,3 +88,16 @@
   opacity: 0.6;
 }
 .y-triage[hidden] { display: none; }
+/* A note changed since you looked (by an agent or another program): a dot at the row end. */
+.y-tree-row.y-changed::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 10px 0 auto;
+  border-radius: 50%;
+  background: var(--y-mark-external);
+}
+.y-tree-row.y-changed .y-badge {
+  margin-left: 8px;
+}

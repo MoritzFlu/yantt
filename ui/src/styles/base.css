@@ -11,16 +11,53 @@ body {
   font-size: 13px;
 }
 
-.y-toast {
+.y-toasts {
   position: fixed;
   bottom: 40px;
   right: 16px;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(480px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.y-toast {
+  pointer-events: auto;
   background: var(--y-ui-bg-inset);
   color: var(--y-ui-fg);
   border: 1px solid var(--y-ui-border);
   padding: 8px 12px;
   border-radius: 10px;
   box-shadow: 0 8px 28px var(--y-ui-shadow);
+}
+.y-toast-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-color: var(--y-diag-error);
+}
+.y-toast-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.y-toast-close {
+  flex: none;
+  font: inherit;
+  line-height: 1;
+  padding: 0 4px;
+  color: var(--y-ui-fg-muted);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.y-toast-close:hover,
+.y-toast-close:focus-visible {
+  color: var(--y-ui-fg);
+  background: var(--y-ui-selection);
 }
 
 /* Editor settings from config.toml (see config.ts); the CM theme has the defaults. */

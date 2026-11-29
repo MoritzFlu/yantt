@@ -6,7 +6,7 @@ import { autocompletion, type Completion, type CompletionContext, type Completio
 import type { Hover, Syntax } from "../../../registry";
 import { dispatch } from "../../../ipc";
 import { cachedNotes, linkTargetFor, listNotes, onNotesChange, resolveWikiTarget } from "../../../notes/cache";
-import { toast } from "../../../shell/toast";
+import { toast, toastError } from "../../../shell/toast";
 import { openNoteAt, jumpTo } from "../../navigate";
 import type { PreviewFeature } from "../feature";
 import { hide } from "../helpers";
@@ -134,7 +134,7 @@ const domEvents: Extension = EditorView.domEventHandlers({
     const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
     if (pos == null || !wikiNodeAt(view, pos)) return false;
     e.preventDefault();
-    void openWikiLinkAt(view, pos).catch((err) => toast(err instanceof Error ? err.message : String(err)));
+    void openWikiLinkAt(view, pos).catch((err) => toastError(`Could not follow the link: ${err instanceof Error ? err.message : String(err)}`));
     return true;
   },
 });

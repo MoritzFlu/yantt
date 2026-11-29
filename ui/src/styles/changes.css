@@ -77,3 +77,82 @@
   border-radius: 1px;
   background: var(--y-mark-external);
 }
+
+/* "Changes since you looked" tab of the context bar. */
+.y-changes {
+  height: 100%;
+  overflow: auto;
+  padding: 4px 0 8px;
+  box-sizing: border-box;
+}
+.y-changes-empty {
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.y-chg-note {
+  padding: 4px 0;
+}
+.y-chg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 12px;
+}
+.y-chg-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 12px;
+}
+.y-chg-keep {
+  flex: none;
+  font: 11px Inter, system-ui, sans-serif;
+  color: var(--y-ui-fg-muted);
+  background: transparent;
+  border: 1px solid var(--y-ui-border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.y-chg-keep:hover,
+.y-chg-keep:focus-visible {
+  color: var(--y-ui-fg);
+  background: var(--y-ui-selection);
+}
+.y-chg-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 3px 12px 3px 22px;
+  font: 12px/1.35 Inter, system-ui, sans-serif;
+  text-align: left;
+  color: var(--y-ui-fg);
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--y-mark-external);
+  cursor: pointer;
+}
+.y-chg-row:hover {
+  background: var(--y-ui-bg-inset);
+}
+.y-chg-row:focus-visible,
+.y-chg-name:focus-visible {
+  outline: 1px solid var(--y-accent);
+  outline-offset: -1px;
+}
+.y-chg-src {
+  font-weight: 500;
+}
+.y-chg-line {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

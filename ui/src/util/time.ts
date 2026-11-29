@@ -7,3 +7,9 @@ export function relativeTime(tsSecs: number, nowMs: number = Date.now()): string
   if (s < 86400) return unit(Math.floor(s / 3600), "hour");
   return unit(Math.floor(s / 86400), "day");
 }
+
+/** "HH:MM" (local time) of a Unix-seconds timestamp. */
+export function clockTime(tsSecs: number): string {
+  const d = new Date(tsSecs * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}

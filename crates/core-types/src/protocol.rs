@@ -150,6 +150,13 @@ pub enum Cmd {
     /// differences as `docChanged` / `docMissing` events (call on window focus: a
     /// writer that swaps the file atomically can escape the file watcher). Replies `ok`.
     CheckOpenDocs,
+    /// Closed notes whose file differs from what the user last saw (their seen
+    /// snapshot), newest first. Replies `changedNotes`; empty with `indexing` set
+    /// while the index is built.
+    ChangedSinceSeen,
+    /// Record the current text of `path` as seen (the "Keep all" of a closed note).
+    /// Replies `ok`.
+    MarkSeen { path: VaultPath },
 }
 
 /// A frontmatter value: a string or a list of strings.
@@ -403,6 +410,8 @@ pub enum Reply {
         id: DocId,
         disk: ContentHash,
         disk_text: Option<String>,
+        /// Who or what wrote the disk content (`external` if the app did not see it).
+        origin: ChangeOrigin,
     },
     /// The file is gone; save again with `force` to recreate it.
     Missing {
@@ -494,6 +503,11 @@ pub enum Reply {
         items: Vec<Candidate>,
         indexing: bool,
     },
+    /// Result of `changedSinceSeen`.
+    ChangedNotes {
+        notes: Vec<ChangedNote>,
+        indexing: bool,
+    },
     Ok,
 }
 
@@ -510,6 +524,8 @@ pub enum OriginKind {
     Git,
     /// The user reloaded the note from disk.
     Reload,
+    /// The user's own action in the app (triage, rename, capture): never marked.
+    Local,
 }
 
 /// Provenance of a change (D38).
@@ -537,6 +553,22 @@ impl ChangeOrigin {
             at,
         }
     }
+}
+
+/// A closed note that changed since the user last saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ChangedNote {
+    pub path: VaultPath,
+    pub origin: ChangeOrigin,
+    /// Unix milliseconds of the change (the origin's time, else the file's mtime).
+    #[ts(type = "number")]
+    pub at: u64,
+    /// 1-based first line that differs from the seen text.
+    pub line: u32,
+    /// That line as it is now, trimmed to 120 characters (empty if it was deleted).
+    pub snippet: String,
 }
 
 /// Events pushed from the core to the UI.
@@ -670,8 +702,10 @@ mod tests {
             id: DocId(2),
             disk: h,
             disk_text: None,
+            origin: ChangeOrigin::external(0),
         };
         let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["data"]["origin"]["kind"], "external");
         assert_eq!(v["type"], "conflict");
         assert_eq!(v["data"]["diskText"], serde_json::Value::Null);
         assert!(matches!(

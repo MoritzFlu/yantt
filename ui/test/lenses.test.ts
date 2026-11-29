@@ -145,7 +145,7 @@ describe("Explorer lenses", () => {
     await enter();
     await tick();
     await tick();
-    expect([...document.querySelectorAll(".y-toast")].map((t) => t.textContent)).toContain("Note changed on disk — try again");
+    expect([...document.querySelectorAll(".y-toast")].map((t) => t.textContent)).toContain("The note changed on disk before your change was written. Select it again and retry.×");
     expect((lens.notes as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(before);
   });
 

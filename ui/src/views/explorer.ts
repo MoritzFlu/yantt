@@ -3,9 +3,10 @@ import type { DirEntry } from "../gen";
 import { dispatch, onCoreEvent } from "../ipc";
 import { commands, runCommand, views, type View } from "../registry";
 import { mutedMessage } from "../shell/dom";
-import { toast } from "../shell/toast";
+import { toastError } from "../shell/toast";
 import { listFacets, onNotesChange } from "../notes/cache";
-import { anchorOf, isMenuKey } from "../shell/contextmenu";
+import { changesStore, decorateChanged, type ChangesStore } from "../notes/changes";
+import { anchorOf, isMenuKey, openContextMenu } from "../shell/contextmenu";
 import { createNameField } from "../shell/namefield";
 import { validateNoteName } from "../shell/newnote";
 import { defaultFileOps, showFileMenu, type FileOps } from "./filemenu";
@@ -19,6 +20,8 @@ export interface ExplorerDeps {
   lens?: LensDeps;
   /** Side effects of the context menu (rename, move, file manager, clipboard). */
   ops?: FileOps;
+  /** Changes since the user looked (rows of changed notes get a dot); the app-wide store by default. */
+  changes?: () => ChangesStore;
 }
 
 export const openRequests = new EventTarget();
@@ -58,6 +61,9 @@ export class ExplorerTree {
   private readonly lensPanel: LensPanel;
   private lens: Lens = "Folders";
   private offNotes: (() => void) | null = null;
+  private offChanges: (() => void) | null = null;
+  private observer: MutationObserver | null = null;
+  private resizer: ResizeObserver | null = null;
 
   constructor(
     private readonly root: HTMLElement,
@@ -71,11 +77,32 @@ export class ExplorerTree {
       b.className = "y-lens";
       b.textContent = name;
       b.dataset.lens = name;
-      b.title = `Alt+${i + 1}`;
+      b.title = `${name} (Alt+${i + 1})`;
       if (name === "Folders") b.classList.add("active");
       b.addEventListener("click", () => void this.setLens(name));
       strip.appendChild(b);
     });
+    // Lenses that do not fit the width move into this menu (Alt+1..5 and the palette still reach them).
+    const more = document.createElement("button");
+    more.className = "y-lens-more";
+    more.textContent = "⋯";
+    more.title = "More views";
+    more.setAttribute("aria-haspopup", "menu");
+    more.hidden = true;
+    more.addEventListener("click", () => {
+      const r = more.getBoundingClientRect();
+      const items = [...strip.querySelectorAll<HTMLElement>(".y-lens[data-lens][hidden]")].map((b) => ({
+        id: b.dataset.lens!,
+        label: b.textContent ?? "",
+        run: () => void this.setLens(b.dataset.lens as Lens),
+      }));
+      openContextMenu(items, { x: r.left, y: r.bottom }, { returnFocus: more, label: "Explorer views" });
+    });
+    strip.appendChild(more);
+    if (typeof ResizeObserver === "function") {
+      this.resizer = new ResizeObserver(() => this.fitStrip());
+      this.resizer.observe(strip);
+    }
     this.tree = document.createElement("div");
     this.tree.setAttribute("role", "tree");
     this.tree.className = "y-tree";
@@ -86,6 +113,23 @@ export class ExplorerTree {
       if (this.lens !== "Folders") void this.lensPanel.refresh();
     });
     void this.updateInboxBadge();
+    const store = (deps.changes ?? changesStore)();
+    const decorate = (): void => decorateChanged(root, store.byPath());
+    this.offChanges = store.subscribe(decorate);
+    // Rows are rebuilt on expand, refresh and lens switches: dot them again (attribute changes only, no loop).
+    if (typeof MutationObserver === "function") {
+      let queued = false;
+      this.observer = new MutationObserver(() => {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(() => {
+          queued = false;
+          decorate();
+        });
+      });
+      this.observer.observe(root, { childList: true, subtree: true });
+    }
+    decorate();
     this.tree.addEventListener("click", (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
       if (row) void this.activate(row);
@@ -234,6 +278,12 @@ export class ExplorerTree {
   dispose(): void {
     this.offNotes?.();
     this.offNotes = null;
+    this.offChanges?.();
+    this.offChanges = null;
+    this.observer?.disconnect();
+    this.observer = null;
+    this.resizer?.disconnect();
+    this.resizer = null;
     this.root.replaceChildren();
   }
 
@@ -241,10 +291,24 @@ export class ExplorerTree {
     return this.lens;
   }
 
+  /** Hides trailing lens buttons (never the active one) behind the "⋯" button until the strip fits. */
+  fitStrip(): void {
+    const btns = [...this.strip.querySelectorAll<HTMLButtonElement>(".y-lens[data-lens]")];
+    const more = this.strip.querySelector<HTMLButtonElement>(".y-lens-more")!;
+    for (const b of btns) b.hidden = false;
+    more.hidden = true;
+    if (this.strip.scrollWidth <= this.strip.clientWidth) return;
+    more.hidden = false;
+    for (let i = btns.length - 1; i >= 0 && this.strip.scrollWidth > this.strip.clientWidth; i--) {
+      if (btns[i]!.dataset.lens !== this.lens) btns[i]!.hidden = true;
+    }
+  }
+
   /** Switches the Explorer lens (Folders is the file tree; the others come from the index). */
   async setLens(lens: Lens): Promise<void> {
     this.lens = lens;
     for (const b of this.strip.querySelectorAll<HTMLElement>(".y-lens")) b.classList.toggle("active", b.dataset.lens === lens);
+    this.fitStrip();
     this.tree.hidden = lens !== "Folders";
     if (lens === "Folders") this.lensPanel.hide();
     else await this.lensPanel.show(lens);
@@ -259,6 +323,7 @@ export class ExplorerTree {
     } catch {
       b.textContent = "Inbox";
     }
+    this.fitStrip();
   }
 
   private async fetch(dir: string | null): Promise<DirEntry[] | null> {
@@ -268,7 +333,7 @@ export class ExplorerTree {
       if (dir !== null) this.cache.set(dir, entries);
       return entries;
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      toastError(`Could not read the folder: ${e instanceof Error ? e.message : String(e)}`, "Refresh the Explorer to try again.");
       return null;
     }
   }
@@ -442,7 +507,7 @@ export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
             b.className = "y-explorer-open";
             b.textContent = "Open folder…";
             b.addEventListener("click", () => {
-              runCommand("vault.open").catch((e) => toast(e instanceof Error ? e.message : String(e)));
+              runCommand("vault.open").catch((e) => toastError(`Could not open the folder: ${e instanceof Error ? e.message : String(e)}`));
             });
             host.append(m, b);
           } else if (!tree) {

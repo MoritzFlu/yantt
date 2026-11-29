@@ -17,9 +17,10 @@
   color: var(--y-editor-fg);
   background: color-mix(in srgb, var(--y-diag-warn) 20%, var(--y-editor-bg));
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  height: 28px;
+  gap: 2px 8px;
+  min-height: 28px;
   box-sizing: border-box;
   flex: none;
 }
@@ -28,9 +29,20 @@
   display: none;
 }
 .y-banner-text {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 500;
+}
+/* Key hints on their own line below the text and buttons. */
+.y-banner-hint {
+  order: 2;
+  flex: 1 1 100%;
+  opacity: 0.75;
 }
 .y-banner-btn {
+  order: 1;
+  flex: none;
+  white-space: nowrap;
   font: inherit;
   font-size: 12px;
   color: var(--y-editor-fg);

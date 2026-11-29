@@ -123,7 +123,7 @@ describe("recovery on open", () => {
   it("shows a banner, pauses autosave, and Restore makes the doc dirty", async () => {
     const f = fake();
     const c = make(f.transport, { recovery: rec() });
-    expect(c.banner.text).toBe("Unsaved changes from 5 minutes ago were recovered");
+    expect(c.banner.text).toMatch(/^Recovered unsaved text from \d\d:\d\d \(the app closed unexpectedly\)$/);
     expect(c.bannerKind).toBe("recovery");
     await vi.advanceTimersByTimeAsync(5000);
     expect(f.journals.length + f.saves.length).toBe(0);
@@ -155,7 +155,7 @@ describe("recovery on open", () => {
     expect(c.bannerKind).toBe("conflict");
     expect(c.view.state.sliceDoc()).toBe("a\nB\nc\n");
     expect(c.diskText).toBe("a\nb\nc\n");
-    expect(c.banner.text).toBe("Changed on disk");
+    expect(c.banner.text).toBe("An external process changed this note while you had unsaved edits");
     expect(btn(c, "Keep mine")).toBeTruthy();
   });
 

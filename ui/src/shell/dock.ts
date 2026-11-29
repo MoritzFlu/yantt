@@ -97,13 +97,14 @@ export const PANEL_SPECS: Record<string, PanelSpec> = {
   explorer: { component: "explorer", title: "Explorer", side: "left", initialWidth: 260 },
   context: { component: "outline", title: "Outline", side: "right", initialWidth: 300 },
   backlinks: { component: "backlinks", title: "Backlinks", side: "right" },
+  changes: { component: "changes", title: "Changes", side: "right" },
   terminal: { component: "placeholder", title: "Terminal", side: "bottom", initialHeight: 240 },
 };
 
 /** Panels of each side, main panel first. */
 const SIDE_PANELS: Record<Side, string[]> = {
   left: ["explorer"],
-  right: ["context", "backlinks"],
+  right: ["context", "backlinks", "changes"],
   bottom: ["terminal"],
 };
 
@@ -157,6 +158,7 @@ export function defaultLayout(api: DockviewApi): void {
   });
   ensurePanel(api, "context");
   ensurePanel(api, "backlinks");
+  ensurePanel(api, "changes");
   api.getPanel("context")?.api.setActive();
   ensurePanel(api, "terminal");
   api.getPanel("context")?.group.api.setVisible(false);

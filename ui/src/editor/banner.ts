@@ -8,6 +8,8 @@ export interface BannerAction {
 
 export interface BannerSpec {
   text: string;
+  /** Muted key hints after the text (what the buttons do, how to leave). */
+  hint?: string;
   actions: BannerAction[];
 }
 
@@ -53,6 +55,12 @@ export class Banner {
     t.className = "y-banner-text";
     t.textContent = spec.text;
     this.bar.append(t);
+    if (spec.hint) {
+      const h = document.createElement("span");
+      h.className = "y-banner-hint";
+      h.textContent = spec.hint;
+      this.bar.append(h);
+    }
     for (const a of spec.actions) {
       const b = document.createElement("button");
       b.className = "y-banner-btn";

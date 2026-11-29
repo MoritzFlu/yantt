@@ -10,7 +10,7 @@ import { changedRegion, unifiedDiff } from "./diff";
 import { createEditor, setNotePath } from "./editor-view";
 import { markSeenChanges, recoveryBanner, replaceAll } from "./recovery";
 import { addMarksEffects, clearExternalMarks, externalChange, externalMarkCount, markInfo, type MarkRange } from "./marks";
-import { registerChangeHost } from "./changes";
+import { CONFLICT_HINT, conflictText, registerChangeHost } from "./changes";
 
 export interface ControllerOptions {
   /** Element that becomes the panel content (banner above the editor). */
@@ -55,6 +55,8 @@ export class EditorController {
   /** Disk text (and hash) kept while a conflict banner is shown. */
   diskText: string | null = null;
   diskHash: ContentHash | null = null;
+  /** Who wrote the disk text kept while a conflict banner is shown. */
+  diskOrigin: ChangeOrigin | null = null;
   private journalTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   /** Editor text before the oldest change that still has a mark (for "Show all changes"). */
@@ -146,6 +148,7 @@ export class EditorController {
     // The file changed since the journal: recovered text is mine, the opened text is the disk.
     this.diskText = diskText;
     this.diskHash = this.base;
+    this.diskOrigin = this.o.seenOrigin ?? null;
     this.showConflict();
   }
 
@@ -185,6 +188,7 @@ export class EditorController {
     if (this.dirty()) {
       this.diskText = text;
       this.diskHash = hash;
+      this.diskOrigin = origin ?? null;
       this.showConflict();
       return;
     }
@@ -215,6 +219,7 @@ export class EditorController {
     }
     this.diskHash = info.disk;
     this.diskText = info.diskText;
+    this.diskOrigin = info.origin ?? null;
     if (info.diskText === null) this.showBinary();
     else this.showConflict();
   }
@@ -235,7 +240,8 @@ export class EditorController {
     this.setBanner(
       "conflict",
       {
-        text: "Changed on disk",
+        text: conflictText(this.diskOrigin),
+        hint: CONFLICT_HINT,
         actions: [
           { label: "Show changes", key: "d", run: () => this.banner.toggleDiff() },
           { label: "Reload", key: "r", run: () => this.reload() },
@@ -271,6 +277,7 @@ export class EditorController {
     this.bannerState = "none";
     this.diskText = null;
     this.diskHash = null;
+    this.diskOrigin = null;
     this.banner.hide();
     if (was !== "none") this.saver.resume();
   }
@@ -320,6 +327,7 @@ export class EditorController {
     const newLines = state.toText(text).toJSON();
     const r = changedRegion(doc.toJSON(), newLines);
     if (r.endA === r.start && r.endB === r.start) return; // identical
+    const local = origin.kind === "local"; // the user's own action: applied, never marked
     const joined = newLines.slice(r.start, r.endB).join(lb);
     let from: number;
     let to: number;
@@ -350,6 +358,7 @@ export class EditorController {
       insert = lb + joined;
       mark = { from: from + lb.length, to: from + insert.length, info: markInfo(origin, null, joined) };
     }
+    if (local) mark = null;
     if (mark && (this.baseline === null || externalMarkCount(this.view) === 0)) this.baseline = this.view.state.sliceDoc();
     this.view.dispatch({
       changes: { from, to, insert },

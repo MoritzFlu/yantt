@@ -3,4 +3,4 @@
 /**
  * Where a change of a file came from.
  */
-export type OriginKind = "socket" | "external" | "git" | "reload";
+export type OriginKind = "socket" | "external" | "git" | "reload" | "local";

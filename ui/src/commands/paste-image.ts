@@ -1,6 +1,6 @@
 import { dispatch } from "../ipc";
 import { commands } from "../registry";
-import { toast } from "../shell/toast";
+import { toast, toastError } from "../shell/toast";
 
 export function registerPasteImageCommand(getActiveNote: () => string | null): void {
   commands.register("image.paste", {
@@ -17,7 +17,7 @@ export function registerPasteImageCommand(getActiveNote: () => string | null): v
         if (r.type === "imageSaved") toast(`Image saved: ${r.data.path}`);
       } catch (e) {
         const msg = (e as { message?: string } | null)?.message;
-        toast(msg ?? String(e));
+        toastError(`Could not paste the image: ${msg ?? String(e)}`, "Copy an image to the clipboard and try again.");
       }
     },
   });

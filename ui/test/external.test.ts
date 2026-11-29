@@ -212,7 +212,7 @@ describe("save conflict reply", () => {
     edit(c, 0, "X");
     await vi.advanceTimersByTimeAsync(1000);
     expect(f.calls.length).toBe(1);
-    expect(c.banner.text).toBe("Changed on disk");
+    expect(c.banner.text).toBe("An external process changed this note while you had unsaved edits");
     expect(c.diskText).toBe("disk\n");
     expect(c.diskHash).toBe("hd");
     expect(docText(c)).toBe("Xa\nb\nc\n");

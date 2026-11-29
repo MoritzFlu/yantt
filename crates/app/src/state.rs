@@ -153,6 +153,17 @@ pub struct AppState {
             (yantt_core_types::ChangeOrigin, Instant),
         >,
     >,
+    /// Origin of the last change reported per path, with the disk hash it produced
+    /// (answers "who wrote this?" when a save is refused). Bounded.
+    pub(crate) last_origins: Mutex<
+        std::collections::HashMap<
+            yantt_core_types::VaultPath,
+            (
+                yantt_core_types::ChangeOrigin,
+                yantt_core_types::ContentHash,
+            ),
+        >,
+    >,
     /// Identifies this run of the app in journal entries.
     pub(crate) session: u64,
     /// Weak self reference for background threads.
@@ -199,6 +210,7 @@ impl AppState {
             journal_io: Mutex::new(()),
             tombstones: Mutex::new(std::collections::HashMap::new()),
             origins: Mutex::default(),
+            last_origins: Mutex::default(),
             session: crate::journal::now_nanos(),
             self_ref: me.clone(),
         })

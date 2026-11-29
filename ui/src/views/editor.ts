@@ -16,7 +16,7 @@ import {
 import { closePanel, closePanelsWithPrefix, openInCenter, retitlePanel } from "../shell/api";
 import { mutedMessage } from "../shell/dom";
 import { refreshStatusBar } from "../shell/statusbar";
-import { toast } from "../shell/toast";
+import { toastError } from "../shell/toast";
 import { showModal } from "../shell/overlay";
 import { openRequests } from "./explorer";
 import { registerChangeFeatures } from "../editor/changes";
@@ -25,7 +25,7 @@ export const defaultTransport: SaveTransport = {
   async save(id, version, base, force, text) {
     const r = await dispatch({ type: "save", data: { id, version, base, force, text } });
     if (r.type === "saved") return { kind: "saved", version: r.data.version, hash: r.data.hash };
-    if (r.type === "conflict") return { kind: "conflict", disk: r.data.disk, diskText: r.data.diskText };
+    if (r.type === "conflict") return { kind: "conflict", disk: r.data.disk, diskText: r.data.diskText, origin: r.data.origin };
     if (r.type === "missing") return { kind: "missing" };
     throw new Error(`unexpected reply: ${r.type}`);
   },
@@ -247,7 +247,7 @@ class EditorPanel implements View {
       seenOrigin,
       panelId: this.panelId,
       onStatus: () => refreshStatusBar(),
-      onError: (e) => toast(`Save failed: ${errorText(e)}`),
+      onError: (e) => toastError(`Save failed: ${errorText(e)}`, "Your edits are still in the editor and the recovery journal; fix the cause (disk space, permissions) and edit again to retry."),
       onFocus: (c) => {
         setActiveController(c);
         refreshStatusBar();

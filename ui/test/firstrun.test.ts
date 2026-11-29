@@ -5,7 +5,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const ready = vi.fn();
 vi.mock("../src/views/explorer", () => ({ setExplorerVaultReady: (r: boolean) => ready(r) }));
 const toastFn = vi.fn();
-vi.mock("../src/shell/toast", () => ({ toast: (m: string) => toastFn(m) }));
+vi.mock("../src/shell/toast", () => ({ toast: (m: string) => toastFn(m), toastError: (m: string, n?: string) => toastFn(n ? `${m}. ${n}` : m) }));
 
 const order: string[] = [];
 vi.mock("../src/views/editor", () => ({
@@ -93,7 +93,7 @@ describe("chooseVault", () => {
   it("toasts on error", async () => {
     const d = deps({ openVault: vi.fn(async () => { throw new Error("boom"); }) });
     expect(await chooseVault(d)).toBe(false);
-    expect(toastFn).toHaveBeenCalledWith("Could not open folder: boom");
+    expect(toastFn).toHaveBeenCalledWith(expect.stringContaining("Could not open the folder: boom"));
   });
 });
 

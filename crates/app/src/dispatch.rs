@@ -5,7 +5,7 @@ use crate::post_lock::{Effects, FileWork, finish};
 use crate::state::{AppState, Inner, lock, store};
 use std::path::{Path, PathBuf};
 use yantt_core_types::{
-    Cmd, DirEntry, DocId, Reply, ThemePayload, UiError, UiErrorKind, VaultPath,
+    ChangeOrigin, Cmd, DirEntry, DocId, Reply, ThemePayload, UiError, UiErrorKind, VaultPath,
 };
 use yantt_vault::assets::{pasted_image_name, store_image};
 use yantt_vault::firstrun::init_vault;
@@ -307,10 +307,15 @@ fn execute(
                 }) => {
                     // An earlier external text: always kept as a conflict copy.
                     fx.displaced = displaced.map(|p| displaced_job(p, None));
+                    let origin = vault.doc(id).map_or_else(
+                        || ChangeOrigin::external(0),
+                        |d| crate::origin::lookup(app, &d.path, disk),
+                    );
                     Ok(Reply::Conflict {
                         id,
                         disk,
                         disk_text,
+                        origin,
                     })
                 }
                 Ok(SaveOutcome::Missing) => Ok(Reply::Missing { id }),
@@ -419,6 +424,8 @@ fn execute(
         | Cmd::SetMeta { .. }
         | Cmd::Move { .. }
         | Cmd::CreateNote { .. }
+        | Cmd::ChangedSinceSeen
+        | Cmd::MarkSeen { .. }
         | Cmd::ContextReply { .. }
         | Cmd::CheckOpenDocs => unreachable!("handled above"),
     }

@@ -4,7 +4,7 @@ import { appState } from "../app-state";
 import { openContextMenu, type MenuItem } from "../shell/contextmenu";
 import { openNewNotePopover } from "../shell/newnote";
 import { openQuickInput } from "../shell/quickinput";
-import { toast } from "../shell/toast";
+import { toast, toastError } from "../shell/toast";
 import { errText } from "./lenses";
 
 /** The side effects behind the file context menu (injectable for tests). */
@@ -66,7 +66,7 @@ const isNote = (t: FileTarget): boolean => !t.isDir && t.path.toLowerCase().ends
 
 /** The menu entries for one Explorer or lens row. */
 export function buildFileMenu(t: FileTarget, hooks: FileMenuHooks, ops: FileOps = defaultFileOps, at: { x: number; y: number } = { x: 0, y: 0 }): MenuItem[] {
-  const fail = (e: unknown): void => toast(errText(e));
+  const fail = (e: unknown): void => toastError(`Could not show it in the file manager: ${errText(e)}`);
   const root = ops.vaultRoot();
   return [
     { id: "show", label: "Show in File Manager", run: () => void ops.showInFileManager(t.path).catch(fail) },
@@ -93,7 +93,7 @@ async function copy(ops: FileOps, text: string, ok: string): Promise<void> {
     await ops.copy(text);
     toast(ok);
   } catch (e) {
-    toast(`Cannot copy: ${errText(e)}`);
+    toastError(`Could not copy: ${errText(e)}`);
   }
 }
 
@@ -102,7 +102,7 @@ async function moveTo(t: FileTarget, ops: FileOps): Promise<void> {
   try {
     folders = await ops.listFolders();
   } catch (e) {
-    toast(errText(e));
+    toastError(`Could not list the folders: ${errText(e)}`);
     return;
   }
   const file = t.path.slice(t.path.lastIndexOf("/") + 1);
@@ -112,7 +112,7 @@ async function moveTo(t: FileTarget, ops: FileOps): Promise<void> {
     items: () => ["", ...folders].filter((f) => f !== (here ?? "")).map((f) => ({ id: f, label: f === "" ? "/ (vault root)" : f, key: f === "" ? "/ root" : f })),
     onPick: (item) => {
       const to = item.id ? `${item.id}/${file}` : file;
-      void ops.move(t.path, to).catch((e) => toast(errText(e)));
+      void ops.move(t.path, to).catch((e) => toastError(`Could not move ${file}: ${errText(e)}`, "Check that no note of that name exists in the target folder."));
     },
   });
 }

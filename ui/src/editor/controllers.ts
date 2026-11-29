@@ -17,14 +17,33 @@ let activeController: EditorController | null = null;
 let lastFocused: EditorController | null = null;
 let unsubscribe: (() => void) | null = null;
 
+const listListeners = new Set<() => void>();
+
+/** Calls `f` whenever an editor controller is registered or unregistered; returns an unsubscribe. */
+export function onControllersChange(f: () => void): () => void {
+  listListeners.add(f);
+  return () => void listListeners.delete(f);
+}
+
+function notifyList(): void {
+  for (const f of [...listListeners]) f();
+}
+
+/** All open editor controllers. */
+export function allControllers(): EditorController[] {
+  return [...byId.values()];
+}
+
 export function registerController(c: EditorController): void {
   byId.set(c.docId, c);
   tracked.add(c);
+  notifyList();
 }
 
 export function unregisterController(c: EditorController): void {
   if (byId.get(c.docId) === c) byId.delete(c.docId);
   tracked.delete(c);
+  notifyList();
   if (activeController === c) {
     activeController = null;
     notifyActive();

@@ -1,7 +1,8 @@
 import type { UiError } from "../gen";
+import type { ChangeOrigin } from "../gen/ChangeOrigin";
 export type SaveResult =
   | { kind: "saved"; version: number; hash: string }
-  | { kind: "conflict"; disk: string; diskText: string | null }
+  | { kind: "conflict"; disk: string; diskText: string | null; origin?: ChangeOrigin }
   | { kind: "missing" };
 
 export interface SaveTransport {
@@ -14,7 +15,7 @@ export interface SaveTransport {
 }
 
 /** What the disk held when a save was refused. */
-export type ConflictInfo = { kind: "conflict"; disk: string; diskText: string | null } | { kind: "missing" };
+export type ConflictInfo = { kind: "conflict"; disk: string; diskText: string | null; origin?: ChangeOrigin } | { kind: "missing" };
 
 export type SaveStatus = "clean" | "dirty" | "saving" | "conflict" | "error";
 
@@ -180,7 +181,7 @@ export class AutoSaver {
     try {
       const r = await this.transport.save(this.id, sent, this.base, force, this.getText());
       if (r.kind === "conflict" || r.kind === "missing") {
-        this.lastConflict = r.kind === "missing" ? r : { kind: "conflict", disk: r.disk, diskText: r.diskText };
+        this.lastConflict = r.kind === "missing" ? r : { kind: "conflict", disk: r.disk, diskText: r.diskText, ...(r.origin ? { origin: r.origin } : {}) };
         this.setStatus("conflict");
         this.opts.onConflict?.();
         return;

@@ -2,6 +2,7 @@
 import type { BacklinkItem } from "./BacklinkItem";
 import type { Candidate } from "./Candidate";
 import type { ChangeOrigin } from "./ChangeOrigin";
+import type { ChangedNote } from "./ChangedNote";
 import type { ConfigPayload } from "./ConfigPayload";
 import type { ContentHash } from "./ContentHash";
 import type { DirEntry } from "./DirEntry";
@@ -32,7 +33,11 @@ seenText: string | null,
  * Origin of the change that made the disk differ from `seen_text`, if the
  * app recorded one for exactly this disk content.
  */
-seenOrigin: ChangeOrigin | null, } } | { "type": "saved", "data": { id: DocId, version: number, hash: ContentHash, } } | { "type": "conflict", "data": { id: DocId, disk: ContentHash, diskText: string | null, } } | { "type": "missing", "data": { id: DocId, } } | { "type": "theme", "data": { theme: ThemePayload, } } | { "type": "imageSaved", "data": { path: VaultPath, } } | { "type": "metrics", "data": { entries: Array<[string, number]>, } } | { "type": "config", "data": { config: ConfigPayload, } } | { "type": "themes", "data": { themes: Array<ThemeSummary>, } } | { "type": "layouts", "data": { current: unknown, names: Array<string>, } } | { "type": "layout", "data": { layout: unknown, } } | { "type": "path", "data": { path: string, } } | { "type": "searchResults", "data": { hits: Array<SearchHit>, 
+seenOrigin: ChangeOrigin | null, } } | { "type": "saved", "data": { id: DocId, version: number, hash: ContentHash, } } | { "type": "conflict", "data": { id: DocId, disk: ContentHash, diskText: string | null, 
+/**
+ * Who or what wrote the disk content (`external` if the app did not see it).
+ */
+origin: ChangeOrigin, } } | { "type": "missing", "data": { id: DocId, } } | { "type": "theme", "data": { theme: ThemePayload, } } | { "type": "imageSaved", "data": { path: VaultPath, } } | { "type": "metrics", "data": { entries: Array<[string, number]>, } } | { "type": "config", "data": { config: ConfigPayload, } } | { "type": "themes", "data": { themes: Array<ThemeSummary>, } } | { "type": "layouts", "data": { current: unknown, names: Array<string>, } } | { "type": "layout", "data": { layout: unknown, } } | { "type": "path", "data": { path: string, } } | { "type": "searchResults", "data": { hits: Array<SearchHit>, 
 /**
  * Notes matching (those evaluated, if `partial`).
  */
@@ -68,4 +73,4 @@ updated: Array<VaultPath>,
 /**
  * Notes that could not be fixed, with the reason.
  */
-skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "ok" };
+skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "ok" };

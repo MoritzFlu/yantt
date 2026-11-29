@@ -9,6 +9,7 @@
 
 use crate::context::ContextInfo;
 use crate::indexer::IndexHost;
+use crate::socket::Caller;
 use crate::state::AppState;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,7 +61,8 @@ fn run_write(
     req: Request,
 ) -> Result<Response, UiError> {
     let resp = op(host, index, req)?;
-    crate::socket::after_write(Some(app), host, index, &resp, None);
+    // The user's own action: announced as `local`, so open notes apply it unmarked.
+    crate::socket::after_write(Some(app), host, index, &resp, Some(&Caller::local()));
     Ok(resp)
 }
 
@@ -252,6 +254,25 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 _ => Err(unexpected()),
             }
         }
+        Cmd::ChangedSinceSeen => Ok(index.map_or(
+            Reply::ChangedNotes {
+                notes: vec![],
+                indexing: true,
+            },
+            |i| Reply::ChangedNotes {
+                notes: crate::origin::changed_since_seen(app, host.root(), &i),
+                indexing: false,
+            },
+        )),
+        Cmd::MarkSeen { path } => {
+            crate::origin::mark_seen(app, host.root(), &path).map_err(|e| {
+                err(
+                    UiErrorKind::Io,
+                    format!("cannot mark {} as seen: {e}", path.as_str()),
+                )
+            })?;
+            Ok(Reply::Ok)
+        }
         Cmd::RenderTemplate { name, title } => {
             let index = index.ok_or_else(busy)?;
             match op(&host, &index, Request::Template { name, title })? {
@@ -292,6 +313,8 @@ pub(crate) fn is_index_cmd(cmd: &Cmd) -> bool {
             | Cmd::SetMeta { .. }
             | Cmd::Move { .. }
             | Cmd::CreateNote { .. }
+            | Cmd::ChangedSinceSeen
+            | Cmd::MarkSeen { .. }
             | Cmd::Complete { .. }
     )
 }

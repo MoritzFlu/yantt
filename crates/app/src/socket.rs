@@ -62,6 +62,18 @@ pub struct Caller {
     pub op: String,
     /// Cleaned client name from the hello, if any.
     pub client: Option<String>,
+    /// The write is the user's own action in the app (not a socket client).
+    pub local: bool,
+}
+
+impl Caller {
+    /// The user's own action in the app.
+    pub fn local() -> Self {
+        Self {
+            local: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// What the server asks of the application.
@@ -547,6 +559,7 @@ fn respond(line: &str, v: u32, backend: &dyn Backend, client: Option<&str>) -> V
             .unwrap_or_default()
             .to_owned(),
         client: client.map(str::to_owned),
+        local: false,
     };
     match serde_json::from_value::<Request>(req) {
         Ok(r) => serde_json::to_value(ReplyEnvelope::new(v, id, backend.run(r, &caller)))

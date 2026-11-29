@@ -460,6 +460,7 @@ fn process(
                             let origin = origin
                                 .get_or_insert_with(|| crate::origin::take(app, p))
                                 .clone();
+                            crate::origin::remember(app, p, *hash, &origin);
                             out.push(CoreEvent::DocChanged {
                                 id: d.id,
                                 hash: *hash,

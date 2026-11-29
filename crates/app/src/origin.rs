@@ -14,7 +14,8 @@ use crate::state::{AppState, lock};
 use crate::watch::WatchEvent;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use yantt_core_types::{ChangeOrigin, ContentHash, OriginKind, VaultPath};
+use yantt_core_types::{ChangeOrigin, ChangedNote, ContentHash, OriginKind, VaultPath};
+use yantt_index::Index;
 
 /// How long a recorded origin waits for its `DocChanged`.
 pub(crate) const EXPIRY: Duration = Duration::from_secs(5);
@@ -40,7 +41,11 @@ pub(crate) fn written_paths(root: &Path, events: &[WatchEvent]) -> Vec<VaultPath
 /// Records that `caller` wrote `paths` (before the handler looks at them).
 pub(crate) fn record(app: &AppState, root: &Path, paths: &[VaultPath], caller: &Caller) {
     let origin = ChangeOrigin {
-        kind: OriginKind::Socket,
+        kind: if caller.local {
+            OriginKind::Local
+        } else {
+            OriginKind::Socket
+        },
         op: Some(caller.op.clone()).filter(|o| !o.is_empty()),
         client: caller.client.clone(),
         at: now_ms(),
@@ -82,6 +87,103 @@ pub(crate) fn take(app: &AppState, p: &VaultPath) -> ChangeOrigin {
     }
 }
 
+/// Paths remembered in `last_origins` before the oldest half is dropped.
+const REMEMBER_MAX: usize = 512;
+
+/// Remembers that `origin` produced disk content `hash` of `p` (for [`lookup`]).
+pub(crate) fn remember(app: &AppState, p: &VaultPath, hash: ContentHash, origin: &ChangeOrigin) {
+    let mut map = lock(&app.last_origins);
+    if map.len() >= REMEMBER_MAX {
+        map.clear();
+    }
+    map.insert(p.clone(), (origin.clone(), hash));
+}
+
+/// Who wrote the disk content `disk` of `p`, if the app saw it; else an
+/// unattributed change of unknown time.
+pub(crate) fn lookup(app: &AppState, p: &VaultPath, disk: ContentHash) -> ChangeOrigin {
+    match lock(&app.last_origins).get(p) {
+        Some((o, h)) if *h == disk => o.clone(),
+        _ => ChangeOrigin::external(0),
+    }
+}
+
+/// Longest snippet of a changed line.
+const SNIPPET_MAX: usize = 120;
+/// Most notes listed by [`changed_since_seen`].
+const CHANGED_MAX: usize = 200;
+
+/// 1-based first line of `now` that differs from `seen`, and that line trimmed.
+pub(crate) fn first_change(seen: &str, now: &str) -> (u32, String) {
+    let mut a = seen.lines();
+    let mut b = now.lines();
+    let mut n = 0u32;
+    loop {
+        n += 1;
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x == y => {}
+            (_, Some(y)) => return (n, y.trim().chars().take(SNIPPET_MAX).collect()),
+            (Some(_), None) => return (n, String::new()),
+            (None, None) => return (n.saturating_sub(1).max(1), String::new()),
+        }
+    }
+}
+
+/// Closed notes whose file differs from their seen snapshot (what the user last
+/// had in sync), newest first. Notes without a snapshot were never opened and
+/// are not listed; changes the user made through the app (`local`) are not
+/// changes "since you looked".
+pub(crate) fn changed_since_seen(app: &AppState, root: &Path, index: &Index) -> Vec<ChangedNote> {
+    let seen_dir = crate::journal::seen_dir(&app.state_file);
+    let _io = lock(&app.journal_io);
+    let mut out = Vec::new();
+    for n in &index.snapshot().notes {
+        let Some(seen) = crate::journal::read_seen(&seen_dir, root, &n.path) else {
+            continue;
+        };
+        let text = seen.text.as_bytes();
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend_from_slice(text);
+        if n.hash == ContentHash::of(text) || n.hash == ContentHash::of(&bom) {
+            continue;
+        }
+        let mtime = u64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0);
+        let origin = seen
+            .origin
+            .filter(|_| seen.origin_hash == Some(n.hash))
+            .unwrap_or_else(|| ChangeOrigin::external(mtime));
+        if origin.kind == OriginKind::Local {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(n.path.to_path(root)) else {
+            continue;
+        };
+        let (line, snippet) = first_change(&seen.text, &String::from_utf8_lossy(&bytes));
+        let at = if origin.at > 0 { origin.at } else { mtime };
+        out.push(ChangedNote {
+            path: n.path.clone(),
+            origin,
+            at,
+            line,
+            snippet,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.at.cmp(&a.at)
+            .then_with(|| a.path.as_str().cmp(b.path.as_str()))
+    });
+    out.truncate(CHANGED_MAX);
+    out
+}
+
+/// Records the current text of `path` as seen ("Keep all" of a closed note).
+pub(crate) fn mark_seen(app: &AppState, root: &Path, path: &VaultPath) -> std::io::Result<()> {
+    let bytes = std::fs::read(path.to_path(root))?;
+    let seen = crate::journal::seen_dir(&app.state_file);
+    let _io = lock(&app.journal_io);
+    crate::journal::write_seen_if_synced(&seen, root, path, ContentHash::of(&bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +203,7 @@ mod tests {
         let c = Caller {
             op: "replace".into(),
             client: Some("claude-code".into()),
+            local: false,
         };
         record(
             &app,
@@ -119,5 +222,46 @@ mod tests {
             (o, Instant::now().checked_sub(EXPIRY * 2).unwrap()),
         );
         assert_eq!(take(&app, &p).kind, OriginKind::External);
+    }
+
+    #[test]
+    fn local_writes_are_recorded_as_local() {
+        let app = AppState::new(std::env::temp_dir().join("yantt-origin-test/state.json"));
+        let p = VaultPath::from_rel("a.md").unwrap();
+        record(
+            &app,
+            Path::new("/nonexistent"),
+            std::slice::from_ref(&p),
+            &Caller::local(),
+        );
+        let o = take(&app, &p);
+        assert_eq!((o.kind, o.client, o.op), (OriginKind::Local, None, None));
+    }
+
+    #[test]
+    fn lookup_needs_the_matching_disk_hash() {
+        let app = AppState::new(std::env::temp_dir().join("yantt-origin-test/state.json"));
+        let p = VaultPath::from_rel("a.md").unwrap();
+        let h = ContentHash::of(b"x");
+        let o = ChangeOrigin {
+            kind: OriginKind::Socket,
+            op: Some("replace".into()),
+            client: Some("claude-code".into()),
+            at: 7,
+        };
+        remember(&app, &p, h, &o);
+        assert_eq!(lookup(&app, &p, h), o);
+        assert_eq!(
+            lookup(&app, &p, ContentHash::of(b"y")).kind,
+            OriginKind::External
+        );
+        assert_eq!(lookup(&app, &VaultPath::from_rel("b.md").unwrap(), h).at, 0);
+    }
+
+    #[test]
+    fn first_change_finds_the_line() {
+        assert_eq!(first_change("a\nb\nc\n", "a\nB\nc\n"), (2, "B".into()));
+        assert_eq!(first_change("a\n", "a\nnew\n"), (2, "new".into()));
+        assert_eq!(first_change("a\nb\n", "a\n"), (2, String::new()));
     }
 }

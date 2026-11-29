@@ -1,0 +1,136 @@
+import "../styles/changes.css";
+import { commands, views, type View } from "../registry";
+import { openNoteAt } from "../editor/navigate";
+import { getDockApi } from "../shell/api";
+import { ensurePanel } from "../shell/dock";
+import { changesStore, sourceWhen, type ChangeGroup, type ChangesStore } from "../notes/changes";
+
+export interface ChangesDeps {
+  store(): ChangesStore;
+  open(path: string, at: { line: number }): void;
+}
+
+const defaultDeps: ChangesDeps = { store: changesStore, open: (p, at) => openNoteAt(p, at) };
+
+const name = (path: string): string => path.replace(/\.md$/i, "");
+
+/**
+ * "Changes since you looked": one block per note with rows per hunk (source, time, first changed
+ * line). Enter or a click jumps to the line; "Keep all" marks the note's changes as seen.
+ */
+export class ChangesView implements View {
+  readonly id = "changes";
+  private root: HTMLElement | null = null;
+  private off: (() => void) | null = null;
+  private store: ChangesStore | null = null;
+
+  constructor(private readonly deps: ChangesDeps = defaultDeps) {}
+
+  mount(el: HTMLElement): void {
+    const root = document.createElement("div");
+    root.className = "y-changes";
+    root.setAttribute("role", "list");
+    root.setAttribute("aria-label", "Changes since you looked");
+    el.appendChild(root);
+    this.root = root;
+    root.addEventListener("keydown", (e) => this.onKey(e));
+    this.store = this.deps.store();
+    this.off = this.store.subscribe(() => this.render());
+    this.render();
+  }
+
+  dispose(): void {
+    this.off?.();
+    this.off = null;
+    this.root?.remove();
+    this.root = null;
+  }
+
+  state(): unknown {
+    return null;
+  }
+
+  private buttons(): HTMLButtonElement[] {
+    return [...(this.root?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const all = this.buttons();
+    const i = all.indexOf(document.activeElement as HTMLButtonElement);
+    const next = all[Math.max(0, Math.min(all.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+    if (!next) return;
+    e.preventDefault();
+    next.focus();
+  }
+
+  private render(): void {
+    const root = this.root;
+    if (!root || !this.store) return;
+    const hadFocus = root.contains(document.activeElement);
+    const groups = this.store.groups();
+    if (groups.length === 0) {
+      const m = document.createElement("div");
+      m.className = "y-muted y-changes-empty";
+      m.textContent = "Nothing changed since you looked. Edits by agents or other programs show up here.";
+      root.replaceChildren(m);
+      return;
+    }
+    root.replaceChildren(...groups.map((g) => this.group(g)));
+    if (hadFocus) this.buttons()[0]?.focus();
+  }
+
+  private group(g: ChangeGroup): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "y-chg-note";
+    box.setAttribute("role", "listitem");
+    box.dataset.path = g.path;
+    const head = document.createElement("div");
+    head.className = "y-chg-head";
+    const title = document.createElement("span");
+    title.className = "y-chg-name";
+    title.textContent = name(g.path);
+    title.title = g.path;
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "y-chg-keep";
+    keep.textContent = "Keep all";
+    keep.title = `Mark the changes in ${g.path} as seen`;
+    keep.addEventListener("click", () => void this.store?.keepAll(g.path));
+    head.append(title, keep);
+    box.append(head);
+    for (const r of g.rows) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "y-chg-row";
+      b.dataset.path = r.path;
+      b.dataset.line = String(r.line);
+      const src = document.createElement("span");
+      src.className = "y-chg-src";
+      src.textContent = sourceWhen(r.origin, r.at);
+      const line = document.createElement("span");
+      line.className = "y-chg-line y-muted";
+      line.textContent = r.snippet ? `L${r.line} · ${r.snippet}` : `L${r.line}`;
+      b.append(src, line);
+      b.addEventListener("click", () => this.deps.open(r.path, { line: r.line }));
+      box.append(b);
+    }
+    return box;
+  }
+}
+
+/** Shows the Context bar with the Changes tab. */
+export function showChanges(): void {
+  const api = getDockApi();
+  if (!api) return;
+  const panel = ensurePanel(api, "changes");
+  if (!panel) return;
+  panel.group.api.setVisible(true);
+  panel.api.setActive();
+}
+
+export function registerChangesView(deps: ChangesDeps = defaultDeps): void {
+  if (!views.has("changes")) views.register("changes", () => new ChangesView(deps));
+  if (!commands.has("view.changes"))
+    commands.register("view.changes", { id: "view.changes", title: "View: Show Changes Since You Looked", run: () => showChanges() });
+}

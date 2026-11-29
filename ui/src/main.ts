@@ -26,6 +26,8 @@ import { handleCommandFinished, registerCommandOutputView } from "./commands/use
 import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
 import { registerOutlineView } from "./views/outline";
 import { registerBacklinksView } from "./views/backlinks";
+import { registerChangesView } from "./views/changes";
+import { changesStore } from "./notes/changes";
 import { registerCaptureCommands } from "./commands/capture";
 import { installContextReplies } from "./commands/context";
 import { registerFocusCommands } from "./editor/focus";
@@ -43,6 +45,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerEditorView();
   registerOutlineView();
   registerBacklinksView();
+  registerChangesView();
   registerFocusCommands();
   registerReflowCommand();
   registerCommandOutputView();
@@ -108,6 +111,7 @@ async function startBackend(): Promise<void> {
   registerPasteImageCommand(activeNotePath);
   registerCaptureCommands();
   installContextReplies();
+  changesStore();
   installFocusCheck();
   registerFormatCommands();
   registerPreferenceCommands();

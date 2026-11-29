@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ExplorerTree, type ExplorerDeps } from "../src/views/explorer";
 import type { DirEntry } from "../src/gen";
+import { ChangesStore } from "../src/notes/changes";
 
 const e = (path: string, isDir = false): DirEntry => ({ path, name: path.split("/").pop()!, isDir });
 const FS: Record<string, DirEntry[]> = {
@@ -86,7 +87,7 @@ describe("ExplorerTree", () => {
     const l = [...root.querySelectorAll<HTMLButtonElement>(".y-lens")];
     expect(l.map((b) => b.textContent)).toEqual(["Folders", "Topics", "Types", "Inbox", "Recent"]);
     expect(l.every((b) => !b.disabled)).toBe(true);
-    expect(l.map((b) => b.title)).toEqual(["Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5"]);
+    expect(l.map((b) => b.title)).toEqual(["Folders (Alt+1)", "Topics (Alt+2)", "Types (Alt+3)", "Inbox (Alt+4)", "Recent (Alt+5)"]);
   });
 });
 
@@ -128,5 +129,46 @@ describe("ExplorerTree.refreshDir", () => {
     fs[""] = [e("a", true), e("new.md")];
     await tree.refreshDir(null);
     expect(names(root)).toContain("new");
+  });
+
+  it("moves lenses that do not fit into a ⋯ menu and keeps the active one visible", async () => {
+    const { root, tree } = mk();
+    const strip = root.querySelector<HTMLElement>(".y-lens-strip")!;
+    Object.defineProperty(strip, "clientWidth", { value: 100, configurable: true });
+    Object.defineProperty(strip, "scrollWidth", { get: () => strip.querySelectorAll(".y-lens:not([hidden])").length * 30 });
+    const more = strip.querySelector<HTMLButtonElement>(".y-lens-more")!;
+    expect(more.hidden).toBe(true);
+    tree.fitStrip();
+    const hidden = () => [...strip.querySelectorAll<HTMLElement>(".y-lens[hidden]")].map((b) => b.dataset.lens);
+    expect(more.hidden).toBe(false);
+    expect(hidden()).toEqual(["Inbox", "Recent"]);
+    more.click();
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent);
+    expect(items).toEqual(["Inbox", "Recent"]);
+    (document.querySelectorAll('[role="menuitem"]')[1] as HTMLElement).click();
+    await tick();
+    expect(tree.currentLens).toBe("Recent");
+    // The active lens stays visible, the others make room.
+    expect(hidden()).not.toContain("Recent");
+    // Wide enough: everything is back and the button goes.
+    Object.defineProperty(strip, "clientWidth", { value: 400, configurable: true });
+    tree.fitStrip();
+    expect(hidden()).toEqual([]);
+    expect(more.hidden).toBe(true);
+  });
+
+  it("dots the rows of notes changed since you looked and names the source", async () => {
+    const store = new ChangesStore({
+      changed: async () => ({ notes: [{ path: "n.md", origin: { kind: "socket", op: "replace", client: "claude-code", at: Date.now() - 120_000 }, at: Date.now() - 120_000, line: 2, snippet: "x" }], indexing: false }),
+      markSeen: async () => undefined,
+    });
+    await store.refresh();
+    const { root, tree } = mk({ changes: () => store });
+    await tree.load();
+    await tick();
+    const n = rows(root).find((r) => r.dataset.path === "n.md")!;
+    expect(n.classList.contains("y-changed")).toBe(true);
+    expect(n.title).toBe("n.md — Changed by claude-code · 2 minutes ago");
+    expect(rows(root).filter((r) => r.classList.contains("y-changed"))).toHaveLength(1);
   });
 });

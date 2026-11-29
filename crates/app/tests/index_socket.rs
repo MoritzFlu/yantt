@@ -741,3 +741,169 @@ fn switching_vaults_closes_the_old_socket() {
     yantt_app::indexer::shutdown(&f.app);
     assert!(!new.exists(), "socket unlinked on shutdown");
 }
+
+fn open_doc(f: &Fx, name: &str) -> (yantt_core_types::DocId, yantt_core_types::ContentHash) {
+    let r = dispatch(
+        &f.app,
+        Cmd::Open {
+            path: VaultPath::from_rel(name).unwrap(),
+        },
+    )
+    .unwrap();
+    let Reply::Opened { id, hash, .. } = r else {
+        panic!()
+    };
+    (id, hash)
+}
+
+#[test]
+fn ui_writes_are_local_and_not_listed_as_changes_since_seen() {
+    use yantt_core_types::{MetaInput, OriginKind};
+    let f = fx(&[("a.md", "# A\n\none\n"), ("b.md", "# B\n\none\n")], false);
+    wait("socket", || f.sock().exists());
+    f.ready();
+    // Open note: the UI's own SetMeta arrives as a local change.
+    let (id, hash) = open_doc(&f, "a.md");
+    dispatch(
+        &f.app,
+        Cmd::SetMeta {
+            path: VaultPath::from_rel("a.md").unwrap(),
+            expect: hash,
+            key: "type".into(),
+            value: Some(MetaInput::Str("idea".into())),
+        },
+    )
+    .unwrap();
+    wait("local DocChanged", || {
+        f.log.lock().unwrap().iter().any(|e| {
+            matches!(e, CoreEvent::DocChanged { id: i, origin, .. }
+                if *i == id && origin.kind == OriginKind::Local && origin.client.is_none())
+        })
+    });
+    // Closed note changed by the UI: not "changed since you looked".
+    let (idb, hb) = open_doc(&f, "b.md");
+    dispatch(&f.app, Cmd::Close { id: idb }).unwrap();
+    dispatch(
+        &f.app,
+        Cmd::SetMeta {
+            path: VaultPath::from_rel("b.md").unwrap(),
+            expect: hb,
+            key: "type".into(),
+            value: Some(MetaInput::Str("idea".into())),
+        },
+    )
+    .unwrap();
+    let Reply::ChangedNotes { notes, indexing } = dispatch(&f.app, Cmd::ChangedSinceSeen).unwrap()
+    else {
+        panic!()
+    };
+    assert!(!indexing);
+    assert!(notes.iter().all(|n| n.path.as_str() != "b.md"), "{notes:?}");
+}
+
+#[test]
+fn changed_since_seen_lists_closed_notes_with_origin_and_mark_seen_clears_them() {
+    use yantt_core_types::OriginKind;
+    let f = fx(&[("b.md", "# B\n\none\n"), ("c.md", "# C\n\none\n")], false);
+    wait("socket", || f.sock().exists());
+    f.ready();
+    for n in ["b.md", "c.md"] {
+        let (id, _) = open_doc(&f, n);
+        dispatch(&f.app, Cmd::Close { id }).unwrap();
+    }
+    let list = |f: &Fx| {
+        let Reply::ChangedNotes { notes, .. } = dispatch(&f.app, Cmd::ChangedSinceSeen).unwrap()
+        else {
+            panic!()
+        };
+        notes
+    };
+    assert!(list(&f).is_empty());
+    let h = hash_of(&f, "b.md");
+    let o = yantt(
+        &f,
+        &["--as", "agent-x", "replace", "b.md", "--expect", &h],
+        Some("# B\n\ntwo\n"),
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    // An editor-less write by another process is listed as external.
+    f.put("c.md", "# C\n\nchanged by hand\n");
+    wait("both listed", || list(&f).len() == 2);
+    let notes = list(&f);
+    let b = notes.iter().find(|n| n.path.as_str() == "b.md").unwrap();
+    assert_eq!(
+        (
+            b.origin.kind,
+            b.origin.client.as_deref(),
+            b.line,
+            b.snippet.as_str()
+        ),
+        (OriginKind::Socket, Some("agent-x"), 3, "two")
+    );
+    assert!(b.at > 0);
+    let c = notes.iter().find(|n| n.path.as_str() == "c.md").unwrap();
+    assert_eq!(
+        (c.origin.kind, c.origin.client.as_deref()),
+        (OriginKind::External, None)
+    );
+    dispatch(
+        &f.app,
+        Cmd::MarkSeen {
+            path: VaultPath::from_rel("b.md").unwrap(),
+        },
+    )
+    .unwrap();
+    let left: Vec<_> = list(&f)
+        .iter()
+        .map(|n| n.path.as_str().to_owned())
+        .collect();
+    assert_eq!(left, ["c.md"]);
+}
+
+#[test]
+fn refused_save_names_who_wrote_the_disk() {
+    use yantt_core_types::OriginKind;
+    let f = fx(&[("a.md", "# A\n\none\n")], false);
+    wait("socket", || f.sock().exists());
+    f.ready();
+    let (id, hash) = open_doc(&f, "a.md");
+    let o = yantt(
+        &f,
+        &[
+            "--as",
+            "claude-code",
+            "replace",
+            "a.md",
+            "--expect",
+            &hash.to_hex(),
+        ],
+        Some("# A\n\ntwo\n"),
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    wait("DocChanged", || {
+        f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::DocChanged { .. }))
+    });
+    // The editor still has the old base: the save is refused with the cause.
+    let r = dispatch(
+        &f.app,
+        Cmd::Save {
+            id,
+            version: 1,
+            base: hash,
+            force: false,
+            text: "# A\n\nmine\n".into(),
+        },
+    )
+    .unwrap();
+    let Reply::Conflict { origin, .. } = r else {
+        panic!("expected conflict, got {r:?}")
+    };
+    assert_eq!(
+        (origin.kind, origin.client.as_deref(), origin.op.as_deref()),
+        (OriginKind::Socket, Some("claude-code"), Some("replace"))
+    );
+}

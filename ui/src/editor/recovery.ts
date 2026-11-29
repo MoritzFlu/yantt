@@ -2,7 +2,7 @@ import { Transaction } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
 import type { Recovery } from "../gen/Recovery";
-import { relativeTime } from "../util/time";
+import { clockTime } from "../util/time";
 import type { Banner, BannerSpec } from "./banner";
 import { changedRegion, unifiedDiff } from "./diff";
 import type { ChangeOrigin } from "../gen/ChangeOrigin";
@@ -19,6 +19,7 @@ export function markSeenChanges(view: EditorView, seen: string, origin?: ChangeO
   if (r.endB <= r.start) return; // nothing added or changed (pure deletion has no text to mark)
   const from = state.doc.line(r.start + 1).from;
   const to = state.doc.line(r.endB).to;
+  if (origin?.kind === "local") return; // the user's own action (triage, rename): not a change to look at
   const o = origin ?? { kind: "external", op: null, client: null, at: 0 };
   const prev = r.endA > r.start ? old.slice(r.start, r.endA).join(state.lineBreak) : null;
   addExternalMarks(view, [{ from, to, info: markInfo(o, prev, state.sliceDoc(from, to)) }]);
@@ -43,7 +44,8 @@ export function recoveryBanner(
 ): { spec: BannerSpec; diff: () => string[] } {
   return {
     spec: {
-      text: `Unsaved changes from ${relativeTime(rec.ts)} were recovered`,
+      text: `Recovered unsaved text from ${clockTime(rec.ts)} (the app closed unexpectedly)`,
+      hint: "Restore puts it back in the editor, Discard drops it. Esc returns to the editor.",
       actions: [
         { label: "Restore", key: "r", run: on.restore },
         { label: "Show changes", key: "d", run: () => banner.toggleDiff() },

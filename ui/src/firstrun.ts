@@ -3,7 +3,7 @@ import { dispatch } from "./ipc";
 import { appState } from "./app-state";
 import { commands, runCommand } from "./registry";
 import { showModal } from "./shell/overlay";
-import { toast } from "./shell/toast";
+import { toast, toastError } from "./shell/toast";
 import { setExplorerVaultReady } from "./views/explorer";
 import { closeAllEditors, flushAll, unsavedNotes } from "./views/editor";
 
@@ -85,7 +85,7 @@ export async function chooseVault(deps: VaultDeps): Promise<boolean> {
     );
     return true;
   } catch (e) {
-    toast(`Could not open folder: ${e instanceof Error ? e.message : String(e)}`);
+    toastError(`Could not open the folder: ${e instanceof Error ? e.message : String(e)}`, "Check that it exists and is readable, then choose Open Folder again.");
     return false;
   }
 }

@@ -3,7 +3,7 @@ import { dispatch } from "../ipc";
 import { activeEditor, lastFocusedPath } from "../editor/controllers";
 import { commands, views, type View } from "../registry";
 import { openInCenter } from "../shell/api";
-import { toast } from "../shell/toast";
+import { toast, toastError } from "../shell/toast";
 
 /** What a user command needs to know about the editor. */
 export interface UserCommandHost {
@@ -34,7 +34,7 @@ export async function runUserCommand(name: string, host: UserCommandHost = edito
   try {
     await dispatch({ type: "runUserCommand", data: { name, file: host.activeFile(), selection: host.selection() } });
   } catch (e) {
-    toast(`${name}: ${errorText(e)}`, 6000);
+    toastError(`${name} could not be started: ${errorText(e)}`, "Check the command line in config.toml.");
   }
 }
 
@@ -140,7 +140,8 @@ export function resetCommandOutput(): void {
 /** Shows a finished command: a toast for notify mode or short output, else the output panel. */
 export function handleCommandFinished(r: CommandResult & { outputMode: UserCommandInfo["output"] }): void {
   if (r.outputMode === "notify" || r.output.length <= TOAST_MAX_CHARS) {
-    toast(summarise(r), 6000);
+    if (r.status === 0) toast(summarise(r), 6000);
+    else toastError(summarise(r));
     return;
   }
   latest = { name: r.name, status: r.status, output: r.output };

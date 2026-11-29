@@ -4,7 +4,7 @@ import { invalidateNotes, listFacets, listNotes, type FacetList, type NoteList }
 import { openQuickInput, type Item } from "../shell/quickinput";
 import { BASE_TYPES } from "../commands/capture";
 import { anchorOf, isMenuKey } from "../shell/contextmenu";
-import { toast } from "../shell/toast";
+import { toast, toastError } from "../shell/toast";
 import { relativeTime } from "../util/time";
 
 export const LENS_NAMES = ["Folders", "Topics", "Types", "Inbox", "Recent"] as const;
@@ -193,12 +193,12 @@ export class LensPanel {
       all = n.notes;
       facets = f;
     } catch (e) {
-      toast(errText(e));
+      toastError(`Could not read the note index: ${errText(e)}`, "Try again in a moment.");
       return;
     }
     const note = all.find((n) => n.path === path);
     if (!note) {
-      toast(`${path} is not in the index`);
+      toastError(`${path} is not in the index`, "Refresh the Explorer and select it again.");
       return;
     }
     const run = (p: Promise<void>): void =>
@@ -208,8 +208,8 @@ export class LensPanel {
           if (isStaleError(e)) {
             invalidateNotes();
             void this.refresh();
-            toast("Note changed on disk — try again");
-          } else toast(errText(e));
+            toastError("The note changed on disk before your change was written", "Select it again and retry.");
+          } else toastError(`Could not apply the change: ${errText(e)}`);
         });
     const pick = (placeholder: string, known: string[], what: string, onPick: (v: string) => void, free: boolean): void => {
       openQuickInput({

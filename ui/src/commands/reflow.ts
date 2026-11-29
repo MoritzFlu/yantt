@@ -2,7 +2,7 @@ import { EditorState, Text, type ChangeSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { commands } from "../registry";
 import { activeEditor } from "../editor/controllers";
-import { toast } from "../shell/toast";
+import { toastError } from "../shell/toast";
 import { reflow } from "../editor/reflow";
 
 /**
@@ -45,7 +45,7 @@ export function reflowChanges(state: EditorState): ChangeSpec[] | null {
 export function reflowSelection(view: EditorView): number {
   const changes = reflowChanges(view.state);
   if (changes === null) {
-    toast("Cannot reflow: mixed line endings");
+    toastError("Cannot reflow: the note mixes line endings", "Make them uniform first.");
     return 0;
   }
   if (changes.length === 0) return 0;

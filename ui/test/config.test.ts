@@ -144,6 +144,6 @@ describe("loadConfig", () => {
     });
     await loadConfig({ setTheme: () => {} });
     expect(document.getElementById("y-user-css")?.textContent).toBe("p{}");
-    expect(document.querySelector(".y-toast")?.textContent).toBe("Config: config.toml:3:1: bad");
+    expect(document.querySelector(".y-toast-error .y-toast-text")?.textContent).toMatch(/^Config: config\.toml:3:1: bad\. Fix the file/);
   });
 });

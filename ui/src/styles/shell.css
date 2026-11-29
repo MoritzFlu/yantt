@@ -322,17 +322,35 @@
 }
 .y-lens-strip {
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 4px 8px;
+  flex-wrap: nowrap;
+  gap: 1px;
+  padding: 4px;
+  overflow: hidden;
+  flex: none;
 }
-.y-lens {
+.y-lens,
+.y-lens-more {
   all: unset;
+  box-sizing: border-box;
+  flex: none;
+  white-space: nowrap;
   cursor: pointer;
   padding: 2px 6px;
   font-size: 12px;
   border-radius: 6px;
   color: var(--y-ui-fg-muted);
+}
+.y-lens[hidden],
+.y-lens-more[hidden] {
+  display: none;
+}
+.y-lens-more {
+  margin-left: auto;
+}
+.y-lens:focus-visible,
+.y-lens-more:focus-visible {
+  outline: 1px solid var(--y-accent);
+  outline-offset: -1px;
 }
 .y-lens.active {
   color: var(--y-ui-fg);

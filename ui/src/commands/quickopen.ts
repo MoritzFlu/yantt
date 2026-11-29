@@ -4,7 +4,7 @@ import { listNotes, type NoteList } from "../notes/cache";
 import { openNoteAt, type At } from "../editor/navigate";
 import { commands, runCommand, type Command } from "../registry";
 import { bindingFor } from "../shell/keys";
-import { toast } from "../shell/toast";
+import { toastError } from "../shell/toast";
 import { openQuickInput, type Item, type QuickInputMode } from "../shell/quickinput";
 
 const RECENT_MAX = 5;
@@ -31,7 +31,7 @@ function runPicked(item: Item): void {
   const dedup = recent.filter((id) => !seen.has(id) && seen.add(id));
   recent.length = 0;
   recent.push(...dedup.slice(0, RECENT_MAX));
-  runCommand(item.id).catch((e) => toast(e instanceof Error ? e.message : String(e)));
+  runCommand(item.id).catch((e) => toastError(`${item.label} failed: ${e instanceof Error ? e.message : String(e)}`));
 }
 
 export const commandMode: QuickInputMode = {

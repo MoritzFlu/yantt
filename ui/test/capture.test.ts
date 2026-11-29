@@ -86,7 +86,7 @@ describe("capture card", () => {
     type(q<HTMLInputElement>(".y-cc-title"), "A");
     key(q(".y-cc-title"), "Enter");
     await tick();
-    expect(toasts()).toContain("boom");
+    expect(toasts().some((t) => t?.includes("Could not capture the note: boom."))).toBe(true);
     expect(document.querySelector(".y-cc")).not.toBeNull();
   });
 

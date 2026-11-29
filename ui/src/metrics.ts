@@ -2,7 +2,7 @@ import { dispatch } from "./ipc";
 import { commands } from "./registry";
 import { createEditor } from "./editor/editor-view";
 import { showModal } from "./shell/overlay";
-import { toast } from "./shell/toast";
+import { toast, toastError } from "./shell/toast";
 import type { Reply } from "./gen";
 
 type MetricEntries = Extract<Reply, { type: "metrics" }>["data"]["entries"];
@@ -94,7 +94,7 @@ function showMetrics(entries: MetricEntries): void {
         run: () =>
           navigator.clipboard.writeText(markdownTable(entries)).then(
             () => toast("Copied"),
-            () => toast("Copy failed"),
+            () => toastError("Could not copy to the clipboard"),
           ),
       },
       { label: "Close", primary: true, run: (close) => close() },
