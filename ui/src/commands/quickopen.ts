@@ -135,6 +135,7 @@ export function registerQuickInputCommands(deps: QuickOpenDeps = defaultListDeps
       id: "workbench.palette",
       title: "Show All Commands",
       keybinding: "Ctrl+Shift+P",
+      global: true,
       run: () => void openPalette(),
     });
   if (!commands.has("workbench.quickOpen"))
@@ -142,6 +143,7 @@ export function registerQuickInputCommands(deps: QuickOpenDeps = defaultListDeps
       id: "workbench.quickOpen",
       title: "Go to File…",
       keybinding: "Ctrl+P",
+      global: true,
       run: () => void openQuickOpen(deps),
     });
 }

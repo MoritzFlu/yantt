@@ -21,6 +21,11 @@ export interface Command {
   run: () => void | Promise<void>;
   when?: () => boolean;
   keybinding?: string;
+  /**
+   * D49: a global command keeps its key even while a terminal has the focus.
+   * Without it the terminal gets every key except Ctrl+Shift+* chords.
+   */
+  global?: boolean;
 }
 
 export interface StatusItem {

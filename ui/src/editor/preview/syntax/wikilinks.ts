@@ -17,7 +17,7 @@ const linkMark = Decoration.mark({ class: "y-wikilink" });
 const unresolvedMark = Decoration.mark({ class: "y-wikilink y-wikilink-unresolved" });
 
 /** Offset just after the closing `---` line of a leading frontmatter block, or 0. */
-function frontmatterEnd(state: EditorState): number {
+export function frontmatterEnd(state: EditorState): number {
   const doc = state.doc;
   if (doc.lines < 2 || doc.line(1).text.trimEnd() !== "---") return 0;
   for (let i = 2; i <= Math.min(doc.lines, 500); i++) {

@@ -20,6 +20,7 @@ import { toastError } from "../shell/toast";
 import { showModal } from "../shell/overlay";
 import { openRequests } from "./explorer";
 import { registerChangeFeatures } from "../editor/changes";
+import { registerCitationCommands } from "../editor/preview/syntax/citations";
 
 export const defaultTransport: SaveTransport = {
   async save(id, version, base, force, text) {
@@ -319,6 +320,7 @@ export function registerEditorView(transport: SaveTransport = defaultTransport):
   }
 
   registerChangeFeatures();
+  registerCitationCommands();
 
   statusItems.register("save-status", {
     id: "save-status",

@@ -110,6 +110,12 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             return Ok(Reply::Metrics { entries });
         }
         Cmd::ContextReply { .. } => return crate::index_cmds::handle(app, cmd),
+        _ if crate::cite_cmds::is_cite_cmd(&cmd) => {
+            if matches!(cmd, Cmd::CiteLiteratureNote { .. }) {
+                ensure_open(app);
+            }
+            return crate::cite_cmds::handle(app, cmd);
+        }
         Cmd::CheckOpenDocs => {
             crate::watch::check_open_docs(app);
             return Ok(Reply::Ok);
@@ -481,7 +487,11 @@ fn execute(
         | Cmd::GitAbortMerge { .. }
         | Cmd::OverleafAdd { .. }
         | Cmd::OverleafPush { .. }
-        | Cmd::GitFlushDone { .. } => unreachable!("handled above"),
+        | Cmd::GitFlushDone { .. }
+        | Cmd::CiteSearch { .. }
+        | Cmd::CiteInfo { .. }
+        | Cmd::CiteOpenPdf { .. }
+        | Cmd::CiteLiteratureNote { .. } => unreachable!("handled above"),
     }
 }
 

@@ -35,12 +35,14 @@ want, nothing else.
 - Every change says who made it: a note an agent, git or another program changed
   is marked in the editor and listed in the Changes panel with the first changed
   line, so you see what happened while you were away.
+- Citations from Zotero: type `@` to search your library (Better BibTeX; the last
+  result is cached and an auto-export file works when Zotero is closed), `[@key]`
+  pills with a hover card (open the PDF, create a literature note in `lit/`).
 - Command palette (`Ctrl+Shift+P`), quick-open (`Ctrl+P`), named layouts.
 - Configurable in `~/.config/yantt/`: settings, keymap, `user.css`, own themes,
   own commands (run without a shell).
 
-Planned: Zotero `@` citations,
-integrated terminal. See [`docs/design/`](docs/design/).
+Planned: integrated terminal. See [`docs/design/`](docs/design/).
 
 ## Run
 

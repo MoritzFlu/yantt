@@ -4,6 +4,7 @@ import { activeEditor, lastFocusedPath } from "../editor/controllers";
 import { commands, views, type View } from "../registry";
 import { openInCenter } from "../shell/api";
 import { toast, toastError } from "../shell/toast";
+import { showCommandOutput } from "../views/terminal";
 
 /** What a user command needs to know about the editor. */
 export interface UserCommandHost {
@@ -139,6 +140,12 @@ export function resetCommandOutput(): void {
 
 /** Shows a finished command: a toast for notify mode or short output, else the output panel. */
 export function handleCommandFinished(r: CommandResult & { outputMode: UserCommandInfo["output"] }): void {
+  if (r.outputMode === "terminal") {
+    // A read-only tab in the terminal panel; no PTY, nothing can be typed into it.
+    const tail = r.status === 0 ? "" : `\n[${r.status === null ? "killed or failed" : `exit ${r.status}`}]`;
+    void showCommandOutput(r.name, r.output + tail);
+    return;
+  }
   if (r.outputMode === "notify" || r.output.length <= TOAST_MAX_CHARS) {
     if (r.status === 0) toast(summarise(r), 6000);
     else toastError(summarise(r));

@@ -1,0 +1,115 @@
+//! HTTP client for Zotero's local server (blocking, short timeouts).
+
+use crate::model::{Attachment, Entry, ZError};
+use crate::parse;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// Where Zotero's local server listens by default.
+pub const DEFAULT_URL: &str = "http://localhost:23119";
+const RPC_PATH: &str = "/better-bibtex/json-rpc";
+const PING_PATH: &str = "/connector/ping";
+/// Answers larger than this are refused.
+const MAX_BODY: u64 = 256 * 1024 * 1024;
+
+/// A client for one Zotero server.
+#[derive(Debug, Clone)]
+pub struct Client {
+    base: String,
+    timeout: Duration,
+    bulk_timeout: Duration,
+}
+
+fn map_err(e: ureq::Error) -> ZError {
+    match e {
+        ureq::Error::Timeout(_) => ZError::Timeout,
+        ureq::Error::StatusCode(c) => ZError::Http(c),
+        ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => ZError::Timeout,
+        other => ZError::Unreachable(other.to_string()),
+    }
+}
+
+impl Client {
+    /// A client for `base` (e.g. `http://localhost:23119`) with 1 s timeouts; the
+    /// full-library fetch may take 10 s.
+    #[must_use]
+    pub fn new(base: &str) -> Self {
+        Self::with_timeouts(base, Duration::from_secs(1), Duration::from_secs(10))
+    }
+
+    /// As [`Client::new`] with explicit timeouts (`timeout` for ping, attachments and
+    /// single lookups, `bulk_timeout` for the full result set).
+    #[must_use]
+    pub fn with_timeouts(base: &str, timeout: Duration, bulk_timeout: Duration) -> Self {
+        Self {
+            base: base.trim().trim_end_matches('/').to_owned(),
+            timeout,
+            bulk_timeout,
+        }
+    }
+
+    fn agent(&self, total: Duration) -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(self.timeout.min(total)))
+            .timeout_global(Some(total))
+            .http_status_as_error(true)
+            .build()
+            .into()
+    }
+
+    fn read(resp: &mut ureq::http::Response<ureq::Body>) -> Result<String, ZError> {
+        resp.body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_string()
+            .map_err(map_err)
+    }
+
+    /// Whether Zotero's connector server answers (`GET /connector/ping`).
+    #[must_use]
+    pub fn ping(&self) -> bool {
+        self.agent(self.timeout)
+            .get(&format!("{}{PING_PATH}", self.base))
+            .call()
+            .is_ok()
+    }
+
+    fn rpc(&self, method: &str, params: &Value, total: Duration) -> Result<Value, ZError> {
+        let body = json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string();
+        let mut resp = self
+            .agent(total)
+            .post(&format!("{}{RPC_PATH}", self.base))
+            .header("Accept", "application/json")
+            .content_type("application/json")
+            .send(body)
+            .map_err(map_err)?;
+        parse::rpc_result(&Self::read(&mut resp)?)
+    }
+
+    /// `item.search(terms)`: quick search; an empty string returns every item.
+    /// Items without a citation key are dropped.
+    ///
+    /// # Errors
+    /// See [`ZError`].
+    pub fn search(&self, terms: &str) -> Result<Vec<Entry>, ZError> {
+        let total = if terms.trim().is_empty() {
+            self.bulk_timeout
+        } else {
+            self.timeout
+        };
+        let v = self.rpc("item.search", &json!([terms]), total)?;
+        if !v.is_array() {
+            return Err(ZError::Protocol("item.search result is not a list".into()));
+        }
+        Ok(parse::csl_entries(&v))
+    }
+
+    /// `item.attachments(citekey)`: all attachments of the item.
+    ///
+    /// # Errors
+    /// See [`ZError`]; an unknown key is an RPC error (-32602).
+    pub fn attachments(&self, citekey: &str) -> Result<Vec<Attachment>, ZError> {
+        let v = self.rpc("item.attachments", &json!([citekey]), self.timeout)?;
+        Ok(parse::attachments(&v))
+    }
+}

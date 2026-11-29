@@ -10,9 +10,10 @@
 mod devhook;
 
 use std::sync::Arc;
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager};
 use yantt_app::assets::ScopeOp;
-use yantt_app::{dispatch, state};
+use yantt_app::{dispatch, state, terminal};
 use yantt_core_types::{Cmd, CoreEvent, Reply, UiError, UiErrorKind};
 
 /// Emits a core event to the UI.
@@ -49,6 +50,104 @@ mod commands {
         }
         Ok(reply)
     }
+
+    fn app_err(e: impl std::fmt::Display) -> UiError {
+        UiError {
+            kind: UiErrorKind::Internal,
+            message: e.to_string(),
+        }
+    }
+
+    /// Opens a terminal; its raw output goes to `on_data` (an ArrayBuffer per message).
+    /// `Channel` is not part of `Cmd`, hence a command of its own. The terminal
+    /// commands below are synchronous on purpose: they only queue work, and Tauri
+    /// runs synchronous commands in invocation order (keystrokes must not reorder).
+    #[tauri::command]
+    pub async fn term_open(
+        state: tauri::State<'_, Arc<state::AppState>>,
+        argv: Option<Vec<String>>,
+        cols: u16,
+        rows: u16,
+        on_data: Channel<InvokeResponseBody>,
+    ) -> Result<u32, UiError> {
+        let st = Arc::clone(state.inner());
+        tauri::async_runtime::spawn_blocking(move || {
+            terminal::open(
+                &st,
+                argv,
+                cols,
+                rows,
+                Box::new(move |bytes| {
+                    if let Err(e) = on_data.send(InvokeResponseBody::Raw(bytes)) {
+                        eprintln!("yantt: cannot send terminal output: {e}");
+                    }
+                }),
+            )
+        })
+        .await
+        .map_err(app_err)?
+    }
+
+    #[tauri::command]
+    pub fn term_write(
+        state: tauri::State<'_, Arc<state::AppState>>,
+        id: u32,
+        data: String,
+        binary: bool,
+    ) -> Result<(), UiError> {
+        terminal::write(&state, id, &data, binary)
+    }
+
+    #[tauri::command]
+    pub fn term_resize(
+        state: tauri::State<'_, Arc<state::AppState>>,
+        id: u32,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), UiError> {
+        terminal::resize(&state, id, cols, rows)
+    }
+
+    #[tauri::command]
+    pub fn term_ack(
+        state: tauri::State<'_, Arc<state::AppState>>,
+        id: u32,
+        bytes: usize,
+    ) -> Result<(), UiError> {
+        terminal::ack(&state, id, bytes)
+    }
+
+    #[tauri::command]
+    pub fn term_close(
+        state: tauri::State<'_, Arc<state::AppState>>,
+        id: u32,
+    ) -> Result<(), UiError> {
+        terminal::close(&state, id)
+    }
+
+    /// Name of the terminal's foreground process (for "Claude: Send Selection").
+    #[tauri::command]
+    pub fn term_foreground(
+        state: tauri::State<'_, Arc<state::AppState>>,
+        id: u32,
+    ) -> Result<Option<String>, UiError> {
+        terminal::foreground(&state, id)
+    }
+}
+
+macro_rules! handlers {
+    ($($extra:path),*) => {
+        tauri::generate_handler![
+            commands::dispatch,
+            commands::term_open,
+            commands::term_write,
+            commands::term_resize,
+            commands::term_ack,
+            commands::term_close,
+            commands::term_foreground
+            $(, $extra)*
+        ]
+    };
 }
 
 fn main() {
@@ -83,12 +182,9 @@ fn main() {
     #[cfg(all(feature = "devhook", debug_assertions))]
     let builder = builder
         .plugin(devhook::plugin())
-        .invoke_handler(tauri::generate_handler![
-            commands::dispatch,
-            devhook::devhook_result
-        ]);
+        .invoke_handler(handlers![devhook::devhook_result]);
     #[cfg(not(all(feature = "devhook", debug_assertions)))]
-    let builder = builder.invoke_handler(tauri::generate_handler![commands::dispatch]);
+    let builder = builder.invoke_handler(handlers![]);
     let app = builder
         .build(tauri::generate_context!())
         .expect("error while building YANTT");
@@ -96,6 +192,8 @@ fn main() {
         if matches!(event, tauri::RunEvent::Exit) {
             // Unlink the socket and release the lock.
             yantt_app::indexer::shutdown(&for_exit);
+            // SIGHUP, then SIGKILL after 2 s, for every terminal's process group.
+            for_exit.terminals.shutdown();
         }
     });
 }

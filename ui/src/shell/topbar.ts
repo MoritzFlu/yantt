@@ -4,6 +4,7 @@ import { runCommand } from "../registry";
 import { ensurePanel, type Dock } from "./dock";
 import { icon, type IconName } from "./icons";
 import { bindingFor } from "./keys";
+import { terminalShown } from "../views/terminal";
 
 /** The panels the segmented control toggles. */
 export type SegmentId = "files" | "links" | "context" | "git" | "terminal";
@@ -56,7 +57,12 @@ export function segmentActive(dock: Dock, id: SegmentId): boolean {
 /** Toggles segment `id`; Links, Context and Git share the context bar and switch its tab first. */
 export function toggleSegment(dock: Dock, id: SegmentId): void {
   if (id === "files") return dock.toggle("left");
-  if (id === "terminal") return dock.toggle("bottom");
+  if (id === "terminal") {
+    dock.toggle("bottom");
+    // F1: the first time it opens, a terminal is started (no PTY runs while it is hidden).
+    if (!dock.isHidden("bottom")) terminalShown();
+    return;
+  }
   const panel = RIGHT_PANEL[id];
   if (rightShows(dock.api, panel)) return dock.toggle("right");
   if (dock.isHidden("right")) dock.toggle("right");

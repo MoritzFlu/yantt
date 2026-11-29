@@ -92,3 +92,55 @@
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 0.92em;
 }
+
+/* citations: [@key] and @key as pills; dimmed when Zotero does not know the key */
+.y-cite {
+  color: var(--y-syn-link);
+  background: var(--y-syn-code-bg);
+  border-radius: 4px;
+  padding: 0 3px;
+  cursor: help;
+}
+.y-cite-unresolved {
+  opacity: 0.6;
+  text-decoration: underline dashed;
+  text-underline-offset: 3px;
+}
+.y-cite-card {
+  background: var(--y-ui-bg-inset);
+  color: var(--y-ui-fg);
+  border: 1px solid var(--y-ui-border);
+  border-radius: 6px;
+  max-width: 420px;
+  padding: 8px 10px;
+  font: 12px/1.4 Inter, system-ui, sans-serif;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.y-cite-title { font-weight: 600; }
+.y-cite-meta { color: var(--y-ui-fg-muted); }
+.y-cite-key { color: var(--y-ui-fg-muted); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11px; }
+.y-cite-actions { display: flex; gap: 6px; margin-top: 4px; }
+.y-cite-btn {
+  font: inherit;
+  color: var(--y-ui-fg);
+  background: var(--y-ui-bg);
+  border: 1px solid var(--y-ui-border);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.y-cite-btn:hover:not(:disabled) { background: var(--y-ui-selection); }
+.y-cite-btn:disabled { opacity: 0.5; cursor: default; }
+.y-cite-btn:focus-visible { outline: 1px solid var(--y-accent); outline-offset: 1px; }
+/* inert last row of the @ popup while Zotero is offline */
+.cm-tooltip-autocomplete > ul > li.y-cite-footer {
+  color: var(--y-ui-fg-muted) !important;
+  font-style: italic;
+  border-top: 1px solid var(--y-ui-border);
+}
+.cm-tooltip-autocomplete > ul > li.y-cite-footer[aria-selected] {
+  background: transparent !important;
+  color: var(--y-ui-fg-muted) !important;
+}

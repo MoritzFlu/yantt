@@ -54,7 +54,7 @@ fn op(host: &IndexHost, index: &Index, req: Request) -> Result<Response, UiError
 
 /// Runs a writing operation and reports the written paths like the socket backend
 /// does, so open documents and the index see the change before the reply.
-fn run_write(
+pub(crate) fn run_write(
     app: &AppState,
     host: &IndexHost,
     index: &Index,

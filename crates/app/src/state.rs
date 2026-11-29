@@ -173,6 +173,10 @@ pub struct AppState {
     pub(crate) session: u64,
     /// Git integration: repository map, status cache, operation gate, scheduler.
     pub(crate) git: crate::git::GitHost,
+    /// Integrated terminals.
+    pub terminals: crate::terminal::Terminals,
+    /// Bibliography (Zotero) state.
+    pub(crate) cite: crate::cite_cmds::CiteHost,
     /// Weak self reference for background threads.
     pub self_ref: Weak<AppState>,
 }
@@ -220,6 +224,8 @@ impl AppState {
             last_origins: Mutex::default(),
             session: crate::journal::now_nanos(),
             git: crate::git::GitHost::default(),
+            terminals: crate::terminal::Terminals::default(),
+            cite: crate::cite_cmds::CiteHost::default(),
             self_ref: me.clone(),
         })
     }

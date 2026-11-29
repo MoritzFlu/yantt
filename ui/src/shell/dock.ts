@@ -99,7 +99,7 @@ export const PANEL_SPECS: Record<string, PanelSpec> = {
   backlinks: { component: "backlinks", title: "Backlinks", side: "right" },
   changes: { component: "changes", title: "Changes", side: "right" },
   git: { component: "git", title: "Git", side: "right" },
-  terminal: { component: "placeholder", title: "Terminal", side: "bottom", initialHeight: 240 },
+  terminal: { component: "terminal", title: "Terminal", side: "bottom", initialHeight: 240 },
 };
 
 /** Panels of each side, main panel first. */

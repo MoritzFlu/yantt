@@ -3,4 +3,4 @@
 /**
  * Where the output of a user command goes.
  */
-export type OutputMode = "notify" | "buffer";
+export type OutputMode = "notify" | "buffer" | "terminal";

@@ -77,6 +77,28 @@ impl Default for EditorConfig {
     }
 }
 
+/// Zotero section of `config.toml` (`[zotero]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ZoteroConfig {
+    /// Base URL of Zotero's local server (Better BibTeX JSON-RPC lives under it).
+    pub url: String,
+    /// Better BibTeX auto-export file (CSL-JSON or BibTeX) read when Zotero is not running.
+    pub export_path: Option<String>,
+    /// Vault folder of literature notes.
+    pub literature_dir: String,
+}
+
+impl Default for ZoteroConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://localhost:23119".to_owned(),
+            export_path: None,
+            literature_dir: "lit".to_owned(),
+        }
+    }
+}
+
 /// A user command from `[[commands]]`. `run` is split into arguments by the app
 /// (shell-words syntax) and never passed to a shell.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -116,6 +138,9 @@ pub struct Config {
     /// Preferred theme id.
     #[serde(default)]
     pub theme: Option<String>,
+    /// Zotero integration.
+    #[serde(default)]
+    pub zotero: ZoteroConfig,
     /// User commands.
     #[serde(default)]
     pub commands: Vec<UserCommand>,
@@ -127,6 +152,7 @@ impl Default for Config {
             version: 1,
             editor: EditorConfig::default(),
             theme: None,
+            zotero: ZoteroConfig::default(),
             commands: Vec::new(),
         }
     }
@@ -254,6 +280,15 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # Width of the text column in characters.
 # line_width_ch = 72
 
+# Zotero: citations (`@` completion, [@key] pills, hover card). YANTT talks to
+# the Better BibTeX plug-in of the running Zotero on this machine; no API key.
+# [zotero]
+# url = "http://localhost:23119"
+# Better BibTeX auto-export (CSL JSON or BibTeX) used when Zotero is not running:
+# export_path = "/home/me/Zotero/library.json"
+# Folder of literature notes created from the citation card:
+# literature_dir = "lit"
+
 # User commands appear in the command palette as "Run: <name>".
 # `run` is split into arguments like a shell would split it (quotes work), but
 # it is never run by a shell: no pipes, redirects, variables or globbing.
@@ -269,7 +304,8 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # name = "Word count"
 # run = "wc -w {file}"
 # key = "Ctrl+Alt+W"      # optional key binding
-# output = "notify"       # "notify" (toast) or "buffer" ("Command output" panel)
+# output = "notify"       # "notify" (toast), "buffer" ("Command output" panel) or
+#                         # "terminal" (a read-only tab in the terminal panel; no shell)
 # timeout_s = 30          # the process is killed after this many seconds
 "##;
 
@@ -409,13 +445,22 @@ fn unknown_keys(
 fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
     unknown_keys(
         t,
-        &["version", "editor", "theme", "commands"],
+        &["version", "editor", "theme", "zotero", "commands"],
         "",
         name,
         out,
     );
     if let Some(toml::Value::Table(e)) = t.get("editor") {
         unknown_keys(e, &["font_size", "line_width_ch"], "editor.", name, out);
+    }
+    if let Some(toml::Value::Table(z)) = t.get("zotero") {
+        unknown_keys(
+            z,
+            &["url", "export_path", "literature_dir"],
+            "zotero.",
+            name,
+            out,
+        );
     }
     if let Some(toml::Value::Array(cmds)) = t.get("commands") {
         for c in cmds.iter().filter_map(toml::Value::as_table) {
@@ -555,6 +600,19 @@ appearance = "light"
 "##;
 
     #[test]
+    fn command_output_terminal_mode() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "[[commands]]\nname = \"T\"\nrun = \"true\"\noutput = \"terminal\"\n",
+        );
+        let s = load(d.path());
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        assert_eq!(s.config.commands[0].output, OutputMode::Terminal);
+    }
+
+    #[test]
     fn defaults_when_missing() {
         let d = tempfile::tempdir().unwrap();
         let s = load(&d.path().join("nope"));
@@ -570,6 +628,26 @@ appearance = "light"
             ["paper", "ink", "catppuccin-latte", "catppuccin-mocha"]
         );
         assert!(s.themes.iter().all(|t| t.builtin));
+    }
+
+    #[test]
+    fn zotero_section_defaults_and_overrides() {
+        let d = tempfile::tempdir().unwrap();
+        let s = load(d.path());
+        assert_eq!(s.config.zotero.url, "http://localhost:23119");
+        assert_eq!(s.config.zotero.literature_dir, "lit");
+        assert!(s.config.zotero.export_path.is_none());
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "[zotero]\nurl = \"http://127.0.0.1:9\"\nexport_path = \"/x/lib.json\"\nliterature_dir = \"refs\"\nbogus = 1\n",
+        );
+        let s = load(d.path());
+        assert_eq!(s.config.zotero.url, "http://127.0.0.1:9");
+        assert_eq!(s.config.zotero.export_path.as_deref(), Some("/x/lib.json"));
+        assert_eq!(s.config.zotero.literature_dir, "refs");
+        assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
+        assert!(s.warnings[0].contains("zotero.bogus"));
     }
 
     #[test]

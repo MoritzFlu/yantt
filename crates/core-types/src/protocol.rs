@@ -245,6 +245,49 @@ pub enum Cmd {
         #[ts(type = "number")]
         id: u64,
     },
+    /// Fuzzy search of the bibliography (Zotero via Better BibTeX; the local cache
+    /// or the configured export file when Zotero is not running). Answers at once
+    /// from what is known and refreshes in the background. Replies `citeResults`.
+    CiteSearch { query: String, limit: u32 },
+    /// One bibliography entry by citation key. Replies `citeInfo`.
+    CiteInfo { citekey: String },
+    /// Open the PDF of the entry in Zotero (`zotero://open-pdf/...` through
+    /// `xdg-open`). Replies `ok`; fails if there is no PDF or no opener.
+    CiteOpenPdf { citekey: String },
+    /// Create the literature note `<zotero.literature_dir>/<citekey>.md`, or find the
+    /// existing one (never overwritten). Replies `literatureNote`.
+    CiteLiteratureNote { citekey: String },
+}
+
+/// Where a bibliography result set came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum CiteSource {
+    /// Fetched from the running Zotero in this session.
+    Zotero,
+    /// The configured Better BibTeX auto-export file.
+    Export,
+    /// The cache of an earlier Zotero result.
+    Cache,
+}
+
+/// A bibliography entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CiteItem {
+    pub citekey: String,
+    pub title: String,
+    /// Full names, "Given Family".
+    pub authors: Vec<String>,
+    /// "Smith", "Smith & Jones" or "Smith et al.".
+    pub short_authors: String,
+    pub year: Option<String>,
+    /// Zotero item key, when known.
+    pub key: Option<String>,
+    /// Whether a PDF is known to exist; null when the source does not say.
+    pub has_pdf: Option<bool>,
 }
 
 /// How a repository is committed.
@@ -423,6 +466,9 @@ pub enum OutputMode {
     Notify,
     /// A "Command output" panel.
     Buffer,
+    /// A read-only terminal tab in the bottom panel (no PTY: the captured output
+    /// is only displayed).
+    Terminal,
 }
 
 /// Editor settings from `config.toml`.
@@ -658,6 +704,23 @@ pub enum Reply {
         items: Vec<Candidate>,
         indexing: bool,
     },
+    /// Result of `citeSearch`.
+    CiteResults {
+        items: Vec<CiteItem>,
+        source: CiteSource,
+        /// The last attempt to reach Zotero failed.
+        offline: bool,
+    },
+    /// Result of `citeInfo`; `item` is null for an unknown key.
+    CiteInfo {
+        item: Option<CiteItem>,
+        offline: bool,
+    },
+    /// Result of `citeLiteratureNote`: the note to open; `created` is false if it existed.
+    LiteratureNote {
+        path: VaultPath,
+        created: bool,
+    },
     /// Result of `changedNotes`.
     ChangedNotes {
         notes: Vec<ChangedNote>,
@@ -819,6 +882,12 @@ pub enum CoreEvent {
         status: Option<i32>,
         output: String,
         output_mode: OutputMode,
+    },
+    /// The process of a terminal ended (`code` is `None` if it was killed by a
+    /// signal). All of its output has been sent on the terminal's channel before.
+    TermExited {
+        id: u32,
+        code: Option<i32>,
     },
 }
 

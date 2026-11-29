@@ -3,6 +3,8 @@ import type { BacklinkItem } from "./BacklinkItem";
 import type { Candidate } from "./Candidate";
 import type { ChangeOrigin } from "./ChangeOrigin";
 import type { ChangedNote } from "./ChangedNote";
+import type { CiteItem } from "./CiteItem";
+import type { CiteSource } from "./CiteSource";
 import type { ConfigPayload } from "./ConfigPayload";
 import type { ContentHash } from "./ContentHash";
 import type { DirEntry } from "./DirEntry";
@@ -74,4 +76,8 @@ updated: Array<VaultPath>,
 /**
  * Notes that could not be fixed, with the reason.
  */
-skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "ok" };
+skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "citeResults", "data": { items: Array<CiteItem>, source: CiteSource, 
+/**
+ * The last attempt to reach Zotero failed.
+ */
+offline: boolean, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "ok" };

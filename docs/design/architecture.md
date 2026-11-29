@@ -286,6 +286,43 @@ with `Busy`.
 Status: M3 implemented on branch `m3-index-ops`; M4 (git, Overleaf, provenance) on `fb1-feedback`. Open: add/remove/rename updates
 ~90 ms (D25), cold build 0.7 s (D17').
 
+## Terminal and Send to Claude (M5)
+**Invariants.** 20: YANTT never builds shell command lines and never synthesises
+Enter or other control input into a user's shell; the terminal is an interactive
+shell the user drives, and pastes are sanitised (ESC, C0 except tab and newline,
+C1, the paste-end marker). 21: a paste to Claude only goes to a terminal whose
+foreground process is `claude`. A user command with `output = "terminal"` shows its
+captured output in a read-only xterm tab without a PTY; it still runs without a
+shell (see `usercmd.rs`).
+
+**`term` crate.** `Pty` trait (write, resize, ack, `foreground_process_name`,
+close) over `portable-pty` 0.9. A program runs as the PTY's own argv (no shell),
+or the login shell (`$SHELL`, else `/bin/sh`, `-l`) in the vault with
+`NOTES_VAULT`, `TERM=xterm-256color`, `COLORTERM=truecolor`. A reader thread feeds
+a bounded queue (8 chunks); the emitter coalesces up to 8 ms or 64 KiB. Output is
+acknowledged by the UI (xterm write callback); above 1 MiB unacknowledged the
+emitter pauses, the queue fills and the child blocks in the kernel. Close: SIGHUP
+(+SIGCONT) to the process group, SIGKILL after 2 s, reap; also for every terminal
+on `RunEvent::Exit`. The foreground process is `tcgetpgrp` of the master and
+`/proc/<pid>/comm`.
+
+**App and UI.** `terminal.rs` keeps the registry. Output goes on a Tauri `Channel`
+(raw bytes, ordered) given to `term_open`, which is a command of its own because
+`Cmd` cannot carry a channel; `term_write`, `term_resize`, `term_ack`,
+`term_close` and `term_foreground` are synchronous commands (invocation order is
+keystroke order); the end of a process is `CoreEvent::TermExited`. The UI uses
+xterm.js 6 (DOM renderer; no WebGL on WebKitGTK) with fit, unicode11 and web-links
+addons, one xterm per tab in the bottom panel, the palette from the theme's
+terminal roles (live on `themeChanged`), a debounced resize, and terminals are not
+restored after a restart (D44). Key policy (D49): a focused terminal receives every
+key except Ctrl+Shift+* and keys of commands flagged `global` (palette, quick
+open). "Claude: Send Selection" (Ctrl+Alt+L) builds `@path#La-b` plus the fenced
+selection, sanitises it and pastes it as a bracketed paste (`\n` becomes `\r`) into
+the most recently focused terminal running `claude`; otherwise it starts `claude`
+in a new terminal and pastes once the program has enabled bracketed paste (5 s
+limit, then a toast and nothing is sent). Without bracketed paste a multi-line
+send is refused. Enter is never sent.
+
 ## Git, Overleaf and provenance (M4)
 **Invariants.** Shared repositories are never committed or pushed automatically
 (17). A pull never loses user text (18): dirty documents are flushed first, a
@@ -522,9 +559,9 @@ Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`.
 - **M3 (M) done:** index + search (frontmatter facets, dates), `ops` + `yantt`
   CLI + agent socket, templates, capture/inbox, quick-open, lenses, wiki-links,
   backlinks, rename fix-ups (move).
-- **M4 (M):** terminal (portable-pty + xterm.js), context.json, `yantt` CLI
-  for agents.
-- **M5 (M):** Zotero `@` autocomplete + cache + hover card.
+- **M4 (M):** context.json, `yantt` CLI for agents, git/Overleaf.
+- **M5 (M):** terminal (portable-pty + xterm.js), send selection to Claude,
+  Zotero `@` autocomplete + cache + hover card.
 - **M6 (M):** image paste/resize (drag handle on the right edge writes
   `width`; align via context menu/command; Shift keeps aspect), rename with
   link fix-ups, polish.

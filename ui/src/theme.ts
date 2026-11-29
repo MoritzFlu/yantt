@@ -76,8 +76,17 @@ export interface XtermTheme {
 
 let currentXterm: XtermTheme | null = null;
 
+const xtermListeners = new Set<(t: XtermTheme | null) => void>();
+
 export function setXtermTheme(t: XtermTheme | null): void {
   currentXterm = t;
+  for (const f of [...xtermListeners]) f(t);
+}
+
+/** Calls `f` whenever the terminal palette changes (live theme switch); returns the unsubscribe. */
+export function onXtermTheme(f: (t: XtermTheme | null) => void): () => void {
+  xtermListeners.add(f);
+  return () => xtermListeners.delete(f);
 }
 
 export function xtermTheme(): XtermTheme | null {
