@@ -135,6 +135,14 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             ensure_open(app);
             return crate::git::handle_cmd(app, cmd);
         }
+        _ if crate::runner_cmds::is_runner_cmd(&cmd) => {
+            ensure_open(app);
+            return crate::runner_cmds::handle(app, cmd);
+        }
+        _ if crate::drop_cmds::is_drop_cmd(&cmd) => {
+            ensure_open(app);
+            return crate::drop_cmds::handle(app, cmd);
+        }
         _ if crate::todo_cmds::is_todo_cmd(&cmd) => {
             ensure_open(app);
             return crate::todo_cmds::handle(app, cmd);
@@ -341,6 +349,13 @@ fn execute(
                 }) => {
                     fx.displaced = displaced.map(|p| displaced_job(p, Some(base)));
                     if let Some(d) = vault.doc(id) {
+                        fx.lint = Some(crate::lint_host::LintJob {
+                            id,
+                            version,
+                            text: text.clone(),
+                            root: vault.root().to_path_buf(),
+                            file: vault.root().join(d.path.as_str()),
+                        });
                         fx.files.push(FileWork::Saved {
                             root: vault.root().to_path_buf(),
                             path: d.path,
@@ -509,7 +524,15 @@ fn execute(
         | Cmd::TodoMove { .. }
         | Cmd::TodoGroupCreate { .. }
         | Cmd::TodoGroupRename { .. }
-        | Cmd::TodoGroupDelete { .. } => unreachable!("handled above"),
+        | Cmd::TodoGroupDelete { .. }
+        | Cmd::DropFiles { .. }
+        | Cmd::JobList
+        | Cmd::JobCancel { .. }
+        | Cmd::PlotStatus { .. }
+        | Cmd::PlotRun { .. }
+        | Cmd::ExportBib { .. }
+        | Cmd::ExportTargets
+        | Cmd::ExportPandoc { .. } => unreachable!("handled above"),
     }
 }
 

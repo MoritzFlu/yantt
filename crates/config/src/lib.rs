@@ -5,6 +5,8 @@
 //! content (when the previous snapshot is passed) and adds a warning with
 //! `file:line:col`. Unknown keys are reported as warnings and otherwise ignored.
 
+pub mod lint;
+pub mod m6;
 pub mod notes;
 
 use serde::Deserialize;
@@ -185,6 +187,15 @@ pub struct Config {
     /// User commands.
     #[serde(default)]
     pub commands: Vec<UserCommand>,
+    /// Lint tools and rules.
+    #[serde(default)]
+    pub lint: lint::LintConfig,
+    /// Plot scripts.
+    #[serde(default)]
+    pub plot: m6::PlotConfig,
+    /// Exports.
+    #[serde(default)]
+    pub export: m6::ExportConfig,
 }
 
 impl Default for Config {
@@ -195,6 +206,9 @@ impl Default for Config {
             theme: None,
             zotero: ZoteroConfig::default(),
             commands: Vec::new(),
+            lint: lint::LintConfig::default(),
+            plot: m6::PlotConfig::default(),
+            export: m6::ExportConfig::default(),
         }
     }
 }
@@ -331,6 +345,31 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # Folder of literature notes created from the citation card:
 # literature_dir = "lit"
 
+# Lint runs after a note is saved (never while typing) and underlines findings;
+# F8 / Shift+F8 jump between them, Ctrl+. offers the quick fixes.
+# Regex rules (per line; "replace" adds a quick fix, $1 refers to groups):
+#
+# [[lint.rule]]
+# name = "double-space"
+# pattern = "  +"
+# message = "Use a single space"
+# severity = "warning"    # "error", "warning", "info" or "hint"
+# replace = " "
+#
+# External checkers. Vale runs as a command (never through a shell); a
+# LanguageTool server must be on this machine unless allow_remote = true.
+#
+# [[lint.tool]]
+# name = "vale"
+# kind = "vale"
+# command = "vale"
+#
+# [[lint.tool]]
+# name = "languagetool"
+# kind = "languagetool"
+# url = "http://localhost:8081"
+# language = "en-US"      # default "auto"
+
 # User commands appear in the command palette as "Run: <name>".
 # `run` is split into arguments like a shell would split it (quotes work), but
 # it is never run by a shell: no pipes, redirects, variables or globbing.
@@ -349,6 +388,21 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # output = "notify"       # "notify" (toast), "buffer" ("Command output" panel) or
 #                         # "terminal" (a read-only tab in the terminal panel; no shell)
 # timeout_s = 30          # the process is killed after this many seconds
+
+# Plots: `<!-- plot: script=plots/fig.py out=fig.png -->` blocks run on demand
+# ("Plot: Run"), after you confirmed the exact script. Python comes from here.
+# [plot]
+# python = "/home/me/venvs/notes/bin/python"
+# venv = "/home/me/venvs/notes"
+# timeout_s = 60
+
+# Pandoc export ("Export: Pandoc...") and .bib export. Exports only write files:
+# they never run git. Templates and filters under templates/export/ are trusted code.
+# [export]
+# subfolder = "yantt"
+# pandoc = "pandoc"
+# lua_filters = []
+# defaults = "/home/me/pandoc/defaults.yaml"
 "##;
 
 const DEFAULT_KEYMAP: &str = r#"# YANTT key bindings. Each [[bind]] gives a command (see the command palette;
@@ -401,6 +455,7 @@ pub fn load_with(dir: &Path, prev: Option<&ConfigSnapshot>) -> ConfigSnapshot {
     };
     let (themes, user_themes) = load_themes(&dir.join(THEMES_DIR), prev, &mut warnings);
     dedupe_commands(&mut config, &mut warnings);
+    lint::validate(&mut config.lint, &mut warnings);
     let z = &mut config.zotero;
     if !z.allow_remote && !is_loopback_url(&z.url) {
         let m = format!(
@@ -496,7 +551,9 @@ fn unknown_keys(
 fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
     unknown_keys(
         t,
-        &["version", "editor", "theme", "zotero", "commands"],
+        &[
+            "version", "editor", "theme", "zotero", "commands", "lint", "plot", "export",
+        ],
         "",
         name,
         out,
@@ -522,6 +579,21 @@ fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
                 name,
                 out,
             );
+        }
+    }
+    for (key, known) in [("plot", m6::PLOT_KEYS), ("export", m6::EXPORT_KEYS)] {
+        if let Some(toml::Value::Table(e)) = t.get(key) {
+            unknown_keys(e, known, &format!("{key}."), name, out);
+        }
+    }
+    if let Some(toml::Value::Table(l)) = t.get("lint") {
+        unknown_keys(l, &["tool", "rule"], "lint.", name, out);
+        for (key, known) in [("tool", lint::TOOL_KEYS), ("rule", lint::RULE_KEYS)] {
+            if let Some(toml::Value::Array(a)) = l.get(key) {
+                for e in a.iter().filter_map(toml::Value::as_table) {
+                    unknown_keys(e, known, &format!("lint.{key}."), name, out);
+                }
+            }
         }
     }
     if let Some(v) = t.get("version").and_then(toml::Value::as_integer)

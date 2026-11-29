@@ -2,14 +2,23 @@
 
 pub mod date;
 pub mod doc;
+pub mod drop;
 pub mod hash;
+pub mod jobs;
+pub mod lint;
 pub mod path;
 pub mod protocol;
 pub mod todo;
 
 pub use date::{CivilDate, parse_when};
 pub use doc::{DocId, DocMeta, Eol, detect};
+pub use drop::{DropItem, DropKind};
 pub use hash::ContentHash;
+pub use jobs::{
+    BibExported, ExportFormat, ExportTargets, JobInfo, JobState, PlotBlockInfo, PlotConfirm,
+    PlotFile, PlotState,
+};
+pub use lint::{DiagFix, DiagItem, DiagSeverity};
 pub use path::{PathError, VaultPath};
 pub use protocol::{
     BacklinkItem, Candidate, ChangeOrigin, ChangedNote, Cmd, CompleteKind, ConfigFileKind,

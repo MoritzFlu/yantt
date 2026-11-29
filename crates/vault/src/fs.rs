@@ -25,6 +25,13 @@ pub trait Fs: Send + Sync {
     fn write_atomic(&self, p: &Path, data: &[u8]) -> io::Result<()>;
     /// Create `p` only if it does not exist (O_EXCL). Returns Ok(false) if it existed.
     fn create_new(&self, p: &Path, data: &[u8]) -> io::Result<bool>;
+    /// As [`Fs::create_new`], with the content streamed from `src` (a partial file is
+    /// removed on failure). The default reads everything into memory.
+    fn create_new_from(&self, p: &Path, src: &mut dyn io::Read) -> io::Result<bool> {
+        let mut data = Vec::new();
+        src.read_to_end(&mut data)?;
+        self.create_new(p, &data)
+    }
     /// Create a directory and all its parents.
     fn create_dir_all(&self, p: &Path) -> io::Result<()>;
     /// Sorted by name; skips entries whose name is not UTF-8.
@@ -218,6 +225,25 @@ impl Fs for RealFs {
         };
         f.write_all(data)?;
         f.sync_all()?;
+        Ok(true)
+    }
+
+    fn create_new_from(&self, p: &Path, src: &mut dyn io::Read) -> io::Result<bool> {
+        let mut f = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(p)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let r = io::copy(src, &mut f).and_then(|_| f.sync_all());
+        if let Err(e) = r {
+            drop(f);
+            let _ = std::fs::remove_file(p);
+            return Err(e);
+        }
         Ok(true)
     }
 

@@ -114,6 +114,9 @@ export function routeCoreEvent(e: CoreEvent): void {
     case "saveReplayed":
       void controllerFor(e.data.id)?.onSaveReplayed(e.data.version, e.data.outcome, e.data.hash);
       break;
+    case "diagnostics":
+      controllerFor(e.data.doc)?.onDiagnostics(e.data.version, e.data.items);
+      break;
     case "gitFlushRequest":
       void flushUnder(e.data.root, e.data.id);
       break;

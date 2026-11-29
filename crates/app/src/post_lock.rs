@@ -48,6 +48,8 @@ pub(crate) struct Effects {
     pub files: Vec<FileWork>,
     /// A layouts operation; its reply replaces the command's reply.
     pub layouts: Option<(PathBuf, crate::layouts::Op)>,
+    /// A note was saved: lint it (after the lock is released).
+    pub lint: Option<crate::lint_host::LintJob>,
 }
 
 /// Runs the effects of a command (the state lock must not be held: starting a
@@ -69,6 +71,9 @@ pub(crate) fn finish(
             app.conflicts_dir(),
             app.emitter(),
         ));
+    }
+    if let Some(job) = fx.lint {
+        crate::lint_host::schedule(app, job);
     }
     if let Some((root, op)) = fx.layouts {
         return layouts_reply(app, &root, op, reply);

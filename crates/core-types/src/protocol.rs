@@ -113,6 +113,14 @@ pub enum Cmd {
     DeleteLayout { name: String },
     /// Spike: clipboard image to `assets/`.
     PasteImage { note: VaultPath },
+    /// Files dropped on a note: images go to `assets/` (unless already in the vault),
+    /// other files are only linked. Images over 20 MB come back as `confirm` and are
+    /// copied only when sent again with `allow_large`.
+    DropFiles {
+        note: VaultPath,
+        paths: Vec<String>,
+        allow_large: bool,
+    },
     /// Record a UI timing metric.
     ReportMetric { name: String, value_ms: f64 },
     /// Return recorded metrics.
@@ -134,6 +142,36 @@ pub enum Cmd {
         name: String,
         file: Option<VaultPath>,
         selection: Option<String>,
+    },
+    /// Background jobs (queued, running and recently finished). Replies `jobs`.
+    JobList,
+    /// Cancel a queued or running job (a running one has its process group killed).
+    /// Replies `ok`.
+    JobCancel { id: u32 },
+    /// Plot markers of `note` with their state. `text` is the editor text (it may be
+    /// unsaved); files are hashed from disk. Replies `plotStatus`.
+    PlotStatus { note: VaultPath, text: String },
+    /// Run plot marker number `index` of `note`. A script that is new or changed
+    /// since it was trusted is not run: the reply is `plotNeedsConfirm`; send the
+    /// same command again with its `hash` as `confirm` to trust and run it. Replies
+    /// `jobStarted`.
+    PlotRun {
+        note: VaultPath,
+        text: String,
+        index: u32,
+        confirm: Option<String>,
+    },
+    /// Write the `.bib` of the notes cited by `scope` (a note or a folder) to `target`
+    /// (a vault path; an existing file is replaced only if it is not newer than what
+    /// we read). Replies `bibExported`.
+    ExportBib { scope: VaultPath, target: VaultPath },
+    /// Overleaf repositories and the export subfolder. Replies `exportTargets`.
+    ExportTargets,
+    /// Convert `note` with Pandoc into `target_dir` (a vault folder). Replies `jobStarted`.
+    ExportPandoc {
+        note: VaultPath,
+        format: crate::ExportFormat,
+        target_dir: VaultPath,
     },
     /// Search the index (query syntax of `yantt search`). Replies `searchResults`;
     /// while the index is still being built the hits are empty and `indexing` is set.
@@ -697,8 +735,29 @@ pub enum Reply {
     Theme {
         theme: ThemePayload,
     },
+    Jobs {
+        jobs: Vec<crate::JobInfo>,
+    },
+    JobStarted {
+        id: u32,
+    },
+    PlotStatus {
+        blocks: Vec<crate::PlotBlockInfo>,
+    },
+    PlotNeedsConfirm {
+        confirm: crate::PlotConfirm,
+    },
+    BibExported {
+        result: crate::BibExported,
+    },
+    ExportTargets {
+        targets: crate::ExportTargets,
+    },
     ImageSaved {
         path: VaultPath,
+    },
+    Dropped {
+        items: Vec<crate::DropItem>,
     },
     Metrics {
         entries: Vec<(String, f64)>,
@@ -981,6 +1040,22 @@ pub enum CoreEvent {
         status: Option<i32>,
         output: String,
         output_mode: OutputMode,
+    },
+    /// Lint findings of the text saved as `version` of document `doc` (sent after
+    /// a save; the UI drops it if the editor has moved on to another version).
+    Diagnostics {
+        doc: DocId,
+        #[ts(type = "number")]
+        version: u64,
+        items: Vec<crate::lint::DiagItem>,
+    },
+    /// A background job changed state.
+    Job {
+        job: crate::JobInfo,
+    },
+    /// Plot outputs of `note` changed (refresh the stale badges).
+    PlotsChanged {
+        note: VaultPath,
     },
     /// The process of a terminal ended (`code` is `None` if it was killed by a
     /// signal). All of its output has been sent on the terminal's channel before.

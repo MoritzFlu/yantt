@@ -16,7 +16,7 @@ Commands:
 import json, os, socket, subprocess, sys
 
 GUI_DIR = os.environ.get("GUI_DIR") or f"{os.environ.get('TMPDIR', '/tmp')}/yantt-gui-{os.getuid()}"
-SOCK = f"/tmp/yantt-gui-run-{os.getuid()}/devhook.sock"
+SOCK = os.environ.get("GUI_RUN_DIR", f"/tmp/yantt-gui-run-{os.getuid()}") + "/devhook.sock"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

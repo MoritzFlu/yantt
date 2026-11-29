@@ -158,3 +158,15 @@
   color: var(--chip, var(--y-ui-fg-muted));
   background: color-mix(in srgb, var(--chip, var(--y-ui-fg-muted)) 18%, transparent);
 }
+
+/* image resize handle, align buttons and keyboard mode (src/editor/preview/syntax/image-controls.ts) */
+.y-img[data-y-controls] { position: relative; }
+.y-img[data-y-controls]:focus { outline: 2px solid var(--y-accent); outline-offset: 2px; }
+.y-img-handle { position: absolute; right: -4px; bottom: -4px; width: 12px; height: 12px; border-radius: 3px; background: var(--y-accent); border: 2px solid var(--y-editor-bg); cursor: nwse-resize; opacity: 0; touch-action: none; }
+.y-img-bar { position: absolute; left: 4px; top: 4px; display: none; gap: 2px; padding: 2px; border-radius: 4px; background: var(--y-ui-bg); border: 1px solid var(--y-ui-border); }
+.y-img[data-y-controls]:hover .y-img-handle, .y-img[data-y-controls]:focus .y-img-handle, .y-img-dragging .y-img-handle, .y-img-keys .y-img-handle { opacity: 1; }
+.y-img[data-y-controls]:hover .y-img-bar, .y-img[data-y-controls]:focus .y-img-bar, .y-img-keys .y-img-bar { display: inline-flex; }
+.y-img-align { font: inherit; font-size: 12px; line-height: 1; padding: 3px 6px; border: 0; border-radius: 3px; background: transparent; color: var(--y-ui-fg); cursor: pointer; }
+.y-img-align:hover, .y-img-align[aria-pressed="true"] { background: var(--y-accent); color: var(--y-ui-bg); }
+.y-img-keys { outline: 2px dashed var(--y-accent); outline-offset: 2px; }
+.y-dropping .cm-editor { outline: 2px dashed var(--y-accent); outline-offset: -4px; }

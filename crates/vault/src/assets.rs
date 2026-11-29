@@ -71,6 +71,53 @@ pub fn store_image<F: Fs>(
     unreachable!("u32 range exhausted")
 }
 
+/// File extensions that count as images when dropped.
+pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
+
+/// Whether a file name has an image extension.
+#[must_use]
+pub fn is_image_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, e)| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Copies the image file `src` (streamed, never read whole) to `assets/<name>`, adding
+/// `-2`, `-3`, ... if the name exists. Never overwrites. The name is the sanitised stem
+/// plus the lower-cased extension.
+///
+/// # Errors
+/// `src` cannot be read, or `assets/` cannot be written (a symlink leaving the vault included).
+pub fn store_image_file<F: Fs>(fs: &F, root: &Path, src: &Path) -> Result<VaultPath, VaultError> {
+    let file = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io_err(src, std::io::Error::other("file name is not UTF-8")))?;
+    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, "png"));
+    let base = sanitise(stem);
+    let ext = ext.to_ascii_lowercase();
+    let dir_rel = VaultPath::from_rel("assets")?;
+    let dir = fs.guard(root, &dir_rel)?;
+    fs.create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+    for n in 1u32.. {
+        let name = if n == 1 {
+            format!("{base}.{ext}")
+        } else {
+            format!("{base}-{n}.{ext}")
+        };
+        let rel = VaultPath::from_rel(&format!("assets/{name}"))?;
+        let abs = fs.guard(root, &rel)?;
+        // Reopen per attempt: a collision is detected by create_new before any byte is read.
+        let mut f = std::fs::File::open(src).map_err(|e| io_err(src, e))?;
+        if fs
+            .create_new_from(&abs, &mut f)
+            .map_err(|e| io_err(&abs, e))?
+        {
+            return Ok(rel);
+        }
+    }
+    unreachable!("u32 range exhausted")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,5 +172,29 @@ mod tests {
         let r = store_image(&RealFs, &root, "x.png", b"p");
         assert!(matches!(r, Err(VaultError::Path(PathError::Escapes))));
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn dropped_files_are_streamed_into_assets_without_overwriting() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("v");
+        std::fs::create_dir(&root).unwrap();
+        let src = t.path().join("My Photo.JPG");
+        std::fs::write(&src, b"jpegdata").unwrap();
+        let a = store_image_file(&RealFs, &root, &src).unwrap();
+        let b = store_image_file(&RealFs, &root, &src).unwrap();
+        assert_eq!(a.as_str(), "assets/my-photo.jpg");
+        assert_eq!(b.as_str(), "assets/my-photo-2.jpg");
+        assert_eq!(
+            std::fs::read(root.join("assets/my-photo-2.jpg")).unwrap(),
+            b"jpegdata"
+        );
+        assert!(store_image_file(&RealFs, &root, &t.path().join("missing.png")).is_err());
+        assert!(
+            is_image_name("a.PNG")
+                && is_image_name("b.webp")
+                && !is_image_name("c.pdf")
+                && !is_image_name("png")
+        );
     }
 }

@@ -14,9 +14,10 @@ import { wikiLinkFeature } from "./syntax/wikilinks";
 import { frontmatterFeature } from "./syntax/frontmatter";
 import { citationFeature } from "./syntax/citations";
 import { fieldFeature } from "./syntax/fields";
+import { plotFeature } from "./syntax/plots";
 
 /** The built-in preview features, in registration order. */
-const features: PreviewFeature[] = [inlineFeature, structureFeature, linkFeature, imageFeature, colourFeature, mathFeature, wikiLinkFeature, frontmatterFeature, citationFeature, fieldFeature];
+const features: PreviewFeature[] = [inlineFeature, structureFeature, linkFeature, imageFeature, colourFeature, mathFeature, wikiLinkFeature, frontmatterFeature, citationFeature, fieldFeature, plotFeature];
 
 let registered = false;
 

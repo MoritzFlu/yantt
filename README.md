@@ -38,6 +38,12 @@ want, nothing else.
 - Citations from Zotero: type `@` to search your library (Better BibTeX; the last
   result is cached and an auto-export file works when Zotero is closed), `[@key]`
   pills with a hover card (open the PDF, create a literature note in `lit/`).
+- Runs things for you, but only when you say so: user commands and a small job
+  runner (spinner in the status pill, a Jobs list with cancel); plots from a
+  Python script named in a `<!-- plot: ... -->` comment (a stale badge, the exact
+  script confirmed first, no code runs at startup); a `.bib` of the keys a note
+  or folder cites (Better BibTeX); Pandoc export to `.tex`, `.pdf` or `.docx`
+  into a folder or an Overleaf repository (files only, never a commit or push).
 - Integrated terminal (bottom panel, a shell in the notes folder; xterm.js). Pastes
   are sanitised. "Claude: Send Selection" (`Ctrl+Alt+L`) pastes `@file#Lx-y` and the
   selection into a terminal running `claude` (or starts one); it only pastes, you

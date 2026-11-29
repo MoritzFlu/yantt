@@ -12,6 +12,12 @@ const PING_PATH: &str = "/connector/ping";
 /// Answers larger than this are refused.
 const MAX_BODY: u64 = 256 * 1024 * 1024;
 
+/// GUID of the "Better BibLaTeX" translator (`translators/Better BibLaTeX.json` of
+/// retorquere/zotero-better-bibtex, `translatorID`).
+pub const BETTER_BIBLATEX_GUID: &str = "f895aa0d-f28e-47fe-b247-2ea77c6ed583";
+/// GUID of the "Better BibTeX" translator (same place, `Better BibTeX.json`).
+pub const BETTER_BIBTEX_GUID: &str = "ca65189f-8815-4afe-8c8b-8c7c15f0edca";
+
 /// A client for one Zotero server.
 #[derive(Debug, Clone)]
 pub struct Client {
@@ -112,4 +118,41 @@ impl Client {
         let v = self.rpc("item.attachments", &json!([citekey]), self.timeout)?;
         Ok(parse::attachments(&v))
     }
+
+    /// `item.export(citekeys, translator)`: the bibliography text of exactly these
+    /// items. `translator` is a name or GUID of a Better BibTeX translator (pass a
+    /// GUID: it does not depend on the label). Better BibTeX refuses the whole
+    /// request if a key is unknown (`not found: a, b`, code -32602) or ambiguous; see
+    /// [`missing_keys`] to read the unknown keys from that error.
+    ///
+    /// # Errors
+    /// See [`ZError`].
+    pub fn export(&self, citekeys: &[String], translator: &str) -> Result<String, ZError> {
+        let v = self.rpc(
+            "item.export",
+            &json!([citekeys, translator]),
+            self.bulk_timeout,
+        )?;
+        v.as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| ZError::Protocol("item.export result is not text".into()))
+    }
+}
+
+/// The unknown keys named by an `item.export` error (`not found: a, b`), if any.
+#[must_use]
+pub fn missing_keys(e: &ZError) -> Vec<String> {
+    let ZError::Rpc { message, .. } = e else {
+        return Vec::new();
+    };
+    message
+        .lines()
+        .find_map(|l| l.strip_prefix("not found:"))
+        .map(|l| {
+            l.split(',')
+                .map(|k| k.trim().to_owned())
+                .filter(|k| !k.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }

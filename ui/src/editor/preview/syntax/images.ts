@@ -1,4 +1,6 @@
-import { Decoration, WidgetType } from "@codemirror/view";
+import { Decoration, type EditorView, WidgetType, keymap } from "@codemirror/view";
+import { Prec } from "@codemirror/state";
+import { attachImageControls, enterImageMode } from "./image-controls";
 import type { EditorState, Range } from "@codemirror/state";
 import type { SyntaxNodeRef } from "@lezer/common";
 import type { BlockSyntax, Syntax } from "../../../registry";
@@ -104,7 +106,7 @@ class ImageWidget extends WidgetType {
   eq(o: ImageWidget): boolean {
     return o.key === this.key;
   }
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const { src, alt, width, align } = this.spec;
     const wrap = document.createElement(this.block ? "div" : "span");
     wrap.className = "y-img" + (this.block ? " y-img-block" : "") + (align ? ` y-img-${align}` : "");
@@ -114,8 +116,13 @@ class ImageWidget extends WidgetType {
       const img = document.createElement("img");
       img.src = url;
       img.alt = alt;
-      if (width) img.style.width = /^\d+$/.test(width) ? `${width}px` : width;
+      if (width && /%$/.test(width)) {
+        // A percentage is of the text column: the wrapper takes it, the image fills the wrapper.
+        wrap.style.width = width;
+        img.style.width = "100%";
+      } else if (width) img.style.width = /^\d+$/.test(width) ? `${width}px` : width;
       wrap.append(img);
+      attachImageControls(view, wrap, img, { width, align });
     } else {
       const box = document.createElement("span");
       box.className = "y-img-missing";
@@ -202,9 +209,16 @@ export const htmlImageSyntax: Syntax = {
     const revealed = ctx.revealed(n.from, n.to);
     // A standalone HTML block is shown by the block widget unless revealed.
     if (!revealed && n.name === "HTMLBlock") return [];
+    // A plugin may not replace line breaks: a tag over several lines stays source (the block widget shows it).
+    if (!revealed && /[\r\n]/.test(ctx.state.sliceDoc(n.from, n.to))) return [];
     return place(n.from, n.to, widget(spec, { dir: noteDir(ctx.state) }), revealed);
   },
 };
 
 /** Markdown and HTML images, inline or as block widgets. */
-export const imageFeature: PreviewFeature = { syntaxes: [imageSyntax, htmlImageSyntax], blocks: imageBlocks };
+export const imageFeature: PreviewFeature = {
+  syntaxes: [imageSyntax, htmlImageSyntax],
+  blocks: imageBlocks,
+  // Enter on a selected image starts the keyboard resize mode (see image-controls.ts).
+  extensions: [Prec.high(keymap.of([{ key: "Enter", run: enterImageMode }]))],
+};

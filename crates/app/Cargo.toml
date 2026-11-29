@@ -38,16 +38,19 @@ yantt-ops = { path = "../ops" }
 yantt-vcs = { path = "../vcs" }
 yantt-zotero = { path = "../zotero" }
 yantt-term = { path = "../term" }
+yantt-runner = { path = "../runner" }
+yantt-lint = { path = "../lint" }
 jiff = "1.0.3"
 shell-words = { workspace = true }
 rustix = { workspace = true, features = ["process", "net"] }
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 png = "0.18.1"
 notify = { workspace = true }
+regex = { workspace = true }
+tempfile = { workspace = true }
 notify-debouncer-full = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 yantt-vcs = { path = "../vcs", features = ["test-util"] }
 yantt-zotero = { path = "../zotero", features = ["test-util"] }
 yantt-ops = { path = "../ops" }

@@ -1,0 +1,23 @@
+/* Job indicator in the status pill. Roles only, no colour literals. */
+.y-job-spinner {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  vertical-align: -1px;
+  border: 2px solid var(--y-ui-fg-muted);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: y-job-spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .y-job-spinner {
+    animation: none;
+    border-top-color: var(--y-ui-fg-muted);
+  }
+}
+@keyframes y-job-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

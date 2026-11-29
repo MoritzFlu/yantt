@@ -14,6 +14,7 @@ toml.workspace = true
 yantt-core-types = { path = "../core-types" }
 yantt-theme = { path = "../theme" }
 dirs = "7.0.0"
+regex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

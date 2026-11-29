@@ -244,6 +244,8 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
 
 export interface TextInputOptions {
   placeholder: string;
+  /** Text the box starts with (selected, so typing replaces it). */
+  initial?: string;
   onSubmit: (text: string) => void;
 }
 
@@ -260,6 +262,7 @@ export function openTextInput(opts: TextInputOptions, root: HTMLElement = docume
   input.spellcheck = false;
   input.autocomplete = "off";
   input.placeholder = opts.placeholder;
+  input.value = opts.initial ?? "";
   box.append(input);
   backdrop.append(box);
   let closed = false;
@@ -288,5 +291,6 @@ export function openTextInput(opts: TextInputOptions, root: HTMLElement = docume
   });
   root.append(backdrop);
   input.focus();
+  if (opts.initial) input.select();
   return close;
 }

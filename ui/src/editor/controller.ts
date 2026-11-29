@@ -12,6 +12,8 @@ import { markSeenChanges, recoveryBanner, replaceAll } from "./recovery";
 import { addMarksEffects, clearExternalMarks, externalChange, externalMarkCount, markInfo, type MarkRange } from "./marks";
 import { CONFLICT_HINT, conflictText, registerChangeHost } from "./changes";
 import { blockAt, conflictMode, findConflicts, gotoNextConflict, onConflictDocChange, setConflictMode, takeSide, type Side } from "./conflict";
+import { showDiagnostics } from "./lint";
+import type { DiagItem } from "../gen/DiagItem";
 import { gitStore, upstreamName, type GitStore } from "../git/store";
 import { dispatch } from "../ipc";
 import { toast, toastError } from "../shell/toast";
@@ -482,6 +484,15 @@ export class EditorController {
       annotations: [externalChange.of(true), Transaction.addToHistory.of(true), isolateHistory.of("full")],
       effects: addMarksEffects(mark ? [mark] : []),
     });
+  }
+
+  /**
+   * Lint findings of the text saved as `version`: shown only while the editor still holds
+   * that text (any edit since bumps the version), otherwise dropped; the next save lints again.
+   */
+  onDiagnostics(version: number, items: DiagItem[]): void {
+    if (this.disposed || this.saver.currentVersion !== version) return;
+    showDiagnostics(this.view, items);
   }
 
   clearMarks(): void {

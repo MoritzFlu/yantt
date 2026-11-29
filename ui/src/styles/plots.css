@@ -1,0 +1,41 @@
+/* Plot markers: a badge above the marker comment. Roles only, no colour literals. */
+.y-plot-badge {
+  display: inline-block;
+  margin: 2px 0;
+  padding: 1px 8px;
+  font: 11px/1.5 Inter, system-ui, sans-serif;
+  color: var(--y-ui-fg-muted);
+  background: var(--y-ui-bg-inset);
+  border: 1px solid var(--y-ui-border, transparent);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.y-plot-badge[data-state="stale"] {
+  color: var(--y-ui-fg);
+  border-color: var(--y-ui-fg-muted);
+}
+.y-plot-badge[data-state="invalid"] {
+  text-decoration: underline wavy;
+}
+.y-plot-badge:hover {
+  color: var(--y-ui-fg);
+}
+.y-plot-confirm pre {
+  max-height: 260px;
+  overflow: auto;
+  margin: 6px 0;
+  padding: 6px 8px;
+  background: var(--y-ui-bg-inset);
+  border-radius: 6px;
+  font: 12px/1.4 "JetBrains Mono", monospace;
+  white-space: pre;
+}
+.y-plot-confirm ul {
+  margin: 4px 0;
+  padding-left: 18px;
+  font: 12px/1.4 "JetBrains Mono", monospace;
+}
+.y-plot-confirm p {
+  margin: 6px 0;
+  color: var(--y-ui-fg-muted);
+}

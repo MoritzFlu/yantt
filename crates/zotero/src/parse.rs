@@ -401,3 +401,55 @@ fn split_authors(s: &str) -> Vec<(String, String)> {
         })
         .collect()
 }
+
+/// The entries of a BibTeX/BibLaTeX text as `(citation key, verbatim text)`, in file
+/// order. Only entries (`@type{key, ...}`) are returned; `@comment`, `@string` and
+/// `@preamble` are skipped. Braces and quotes inside values are balanced by brace
+/// counting, so a `}` inside a quoted or braced value does not end the entry early.
+#[must_use]
+pub fn bib_blocks(text: &str) -> Vec<(String, String)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(off) = text[i..].find('@') {
+        let at = i + off;
+        // Only at the start of a line (after blanks).
+        if !text[..at]
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        {
+            i = at + 1;
+            continue;
+        }
+        let Some(open) = text[at..].find('{').map(|o| at + o) else {
+            break;
+        };
+        let kind = text[at + 1..open].trim().to_ascii_lowercase();
+        let mut depth = 0usize;
+        let mut end = None;
+        for (j, &c) in b.iter().enumerate().skip(open) {
+            if c == b'{' {
+                depth += 1;
+            } else if c == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(j + 1);
+                    break;
+                }
+            }
+        }
+        let Some(end) = end else { break };
+        if !matches!(kind.as_str(), "comment" | "string" | "preamble") {
+            let body = &text[open + 1..end - 1];
+            let key = body.split(',').next().unwrap_or("").trim();
+            if !key.is_empty() {
+                out.push((key.to_owned(), text[at..end].to_owned()));
+            }
+        }
+        i = end;
+    }
+    out
+}

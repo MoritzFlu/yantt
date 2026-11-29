@@ -177,6 +177,10 @@ pub struct AppState {
     pub terminals: crate::terminal::Terminals,
     /// Bibliography (Zotero) state.
     pub(crate) cite: crate::cite_cmds::CiteHost,
+    /// Lint lane (runs after saves).
+    pub(crate) lint: crate::lint_host::LintHost,
+    /// Background jobs (user commands, plots, exports).
+    pub runner: yantt_runner::Runner,
     /// Weak self reference for background threads.
     pub self_ref: Weak<AppState>,
 }
@@ -192,7 +196,7 @@ impl AppState {
     pub fn with_config_dir(state_file: PathBuf, config_dir: PathBuf) -> Arc<Self> {
         let persisted = load(&state_file);
         let config = yantt_config::load(&config_dir);
-        Arc::new_cyclic(|me| Self {
+        Arc::new_cyclic(|me: &Weak<Self>| Self {
             state_file,
             inner: Mutex::new(Inner {
                 persisted,
@@ -226,6 +230,16 @@ impl AppState {
             git: crate::git::GitHost::default(),
             terminals: crate::terminal::Terminals::default(),
             cite: crate::cite_cmds::CiteHost::default(),
+            lint: crate::lint_host::LintHost::default(),
+            runner: {
+                let me = me.clone();
+                yantt_runner::Runner::new(Arc::new(move |job| {
+                    if let Some(a) = me.upgrade() {
+                        let emit = a.emitter();
+                        emit(CoreEvent::Job { job });
+                    }
+                }))
+            },
             self_ref: me.clone(),
         })
     }
