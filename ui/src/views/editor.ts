@@ -19,6 +19,7 @@ import { refreshStatusBar } from "../shell/statusbar";
 import { toast } from "../shell/toast";
 import { showModal } from "../shell/overlay";
 import { openRequests } from "./explorer";
+import { registerChangeFeatures } from "../editor/changes";
 
 export const defaultTransport: SaveTransport = {
   async save(id, version, base, force, text) {
@@ -227,7 +228,7 @@ class EditorPanel implements View {
       root.appendChild(message("Could not open file."));
       return;
     }
-    const { id, text, meta, hash, recovery, seenText } = reply.data;
+    const { id, text, meta, hash, recovery, seenText, seenOrigin } = reply.data;
     this.docId = id;
     if (this.disposed) {
       void dispatch({ type: "close", data: { id } }).catch(() => {});
@@ -243,6 +244,7 @@ class EditorPanel implements View {
       transport: this.transport,
       recovery,
       seenText,
+      seenOrigin,
       panelId: this.panelId,
       onStatus: () => refreshStatusBar(),
       onError: (e) => toast(`Save failed: ${errorText(e)}`),
@@ -313,6 +315,8 @@ export function registerEditorView(transport: SaveTransport = defaultTransport):
       run: () => activeEditor()?.clearMarks(),
     });
   }
+
+  registerChangeFeatures();
 
   statusItems.register("save-status", {
     id: "save-status",

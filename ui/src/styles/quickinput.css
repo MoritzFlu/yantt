@@ -8,7 +8,8 @@
   background: var(--y-ui-bg-inset);
   color: var(--y-ui-fg);
   border: 1px solid var(--y-ui-border);
-  border-radius: 8px;
+  border-radius: 10px;
+  box-shadow: 0 8px 28px var(--y-ui-shadow);
   overflow: hidden;
   font: 13px Inter, system-ui, sans-serif;
   animation: y-qi-in 100ms ease-out;

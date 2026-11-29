@@ -143,7 +143,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(themes.len(), 4);
+        assert_eq!(themes.len(), 5);
         let log = capture(&app);
         config_changed(&app);
         assert!(

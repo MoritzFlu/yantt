@@ -12,7 +12,7 @@
 .y-strong { font-weight: 700; }
 .y-strike { text-decoration: line-through; }
 .y-mark { background: var(--y-syn-mark-bg); }
-.y-code { font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 0.92em; background: var(--y-syn-code-bg); color: var(--y-syn-code); border-radius: 3px; }
+.y-code { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.92em; background: var(--y-syn-code-bg); color: var(--y-syn-code); border-radius: 3px; }
 
 /* lists, tasks */
 .y-bullet { color: var(--y-syn-list-marker); display: inline-block; width: 1.1em; text-align: center; }
@@ -77,7 +77,7 @@
 .y-frontmatter-raw {
   display: block;
   white-space: pre-wrap;
-  font-family: ui-monospace, "JetBrains Mono", monospace;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
 }
 .y-fm-chip {
   background: var(--y-ui-bg-inset);
@@ -89,6 +89,6 @@
 .y-fm-created { font-variant-numeric: tabular-nums; }
 .y-frontmatter-src {
   color: var(--y-ui-fg-muted);
-  font-family: ui-monospace, "JetBrains Mono", monospace;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 0.92em;
 }

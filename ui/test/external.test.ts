@@ -49,7 +49,7 @@ function make(transport: SaveTransport, text = "a\nb\nc\n", id = 1, extra: Parti
 
 const docText = (c: EditorController): string => c.view.state.sliceDoc();
 const edit = (c: EditorController, at: number, s: string): void => c.view.dispatch({ changes: { from: at, insert: s } });
-const changed = (id: number, hash: string, text: string | null): void => emitCoreEvent({ type: "docChanged", data: { id, hash, text } });
+const changed = (id: number, hash: string, text: string | null): void => emitCoreEvent({ type: "docChanged", data: { id, hash, text, origin: { kind: "external", op: null, client: null, at: 1 } } });
 const btn = (c: EditorController, label: string): HTMLButtonElement =>
   [...c.banner.bar.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent!.startsWith(label))!;
 

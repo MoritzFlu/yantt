@@ -88,6 +88,46 @@ export function prefersDark(): boolean {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
 }
 
+const PICKED_KEY = "yantt.themePicked";
+
+/** Whether the user picked a theme explicitly (otherwise Paper/Ink follow the system). */
+export function isThemePicked(store: Pick<Storage, "getItem"> = localStorage): boolean {
+  try {
+    return store.getItem(PICKED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function markThemePicked(store: Pick<Storage, "setItem"> = localStorage): void {
+  try {
+    store.setItem(PICKED_KEY, "1");
+  } catch {
+    /* storage unavailable: the choice lasts for this run only */
+  }
+}
+
+/** The default theme for the system appearance: Paper (light) or Ink (dark). */
+export function defaultThemeId(dark: boolean = prefersDark()): string {
+  return dark ? "ink" : "paper";
+}
+
+/** The theme the toggle switches to: the other half of the current pair. */
+export function pairedThemeId(id: string, appearance: "light" | "dark"): string {
+  switch (id) {
+    case "paper":
+      return "ink";
+    case "ink":
+      return "paper";
+    case "catppuccin-latte":
+      return "catppuccin-mocha";
+    case "catppuccin-mocha":
+      return "catppuccin-latte";
+    default:
+      return defaultThemeId(appearance === "light");
+  }
+}
+
 const XTERM_KEYS = [
   "foreground", "background", "cursor", "selectionBackground",
   "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",

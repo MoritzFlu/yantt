@@ -25,7 +25,7 @@ pub const USER_CSS_FILE: &str = "user.css";
 /// Directory of user themes.
 pub const THEMES_DIR: &str = "themes";
 
-const DEFAULT_FONT_SIZE: u16 = 16;
+const DEFAULT_FONT_SIZE: u16 = 17;
 const DEFAULT_LINE_WIDTH: u16 = 72;
 const DEFAULT_TIMEOUT_S: u64 = 30;
 
@@ -244,13 +244,13 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # version = 1
 
 # Id of the theme to use when none was picked from the command palette.
-# Builtin ids: "default", "catppuccin-latte", "catppuccin-mocha".
+# Builtin ids: "paper", "ink", "catppuccin-latte", "catppuccin-mocha".
 # Your own themes go to themes/<id>.toml next to this file.
-# theme = "default"
+# theme = "paper"
 
 # [editor]
 # Font size of the editor text in px.
-# font_size = 16
+# font_size = 17
 # Width of the text column in characters.
 # line_width_ch = 72
 
@@ -559,13 +559,16 @@ appearance = "light"
         let d = tempfile::tempdir().unwrap();
         let s = load(&d.path().join("nope"));
         assert_eq!(s.config, Config::default());
-        assert_eq!(s.config.editor.font_size, 16);
+        assert_eq!(s.config.editor.font_size, 17);
         assert_eq!(s.config.editor.line_width_ch, 72);
         assert!(s.keymap.bind.is_empty());
         assert!(s.user_css.is_none());
         assert!(s.warnings.is_empty());
         let ids: Vec<_> = s.themes.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["default", "catppuccin-latte", "catppuccin-mocha"]);
+        assert_eq!(
+            ids,
+            ["paper", "ink", "catppuccin-latte", "catppuccin-mocha"]
+        );
         assert!(s.themes.iter().all(|t| t.builtin));
     }
 
@@ -671,16 +674,16 @@ run = "true"
     fn user_theme_listed_and_overrides_builtin() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), "themes/mine.toml", THEME);
-        write(d.path(), "themes/default.toml", THEME);
+        write(d.path(), "themes/ink.toml", THEME);
         let s = load(d.path());
         let mine = s.themes.iter().find(|t| t.id == "mine").unwrap();
         assert!(!mine.builtin);
         assert_eq!(mine.title, "Mine");
         assert_eq!(mine.appearance, "light");
-        let def = s.themes.iter().find(|t| t.id == "default").unwrap();
+        let def = s.themes.iter().find(|t| t.id == "ink").unwrap();
         assert!(!def.builtin);
         assert_eq!(def.title, "Mine");
-        assert_eq!(s.themes.len(), 4);
+        assert_eq!(s.themes.len(), 5);
         assert_eq!(s.warnings.len(), 1);
         assert!(s.warnings[0].contains("replaces the builtin"));
         assert_eq!(

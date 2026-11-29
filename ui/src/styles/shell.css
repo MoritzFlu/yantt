@@ -1,106 +1,302 @@
+/* Desk & sheets (D37): the desk is the app background, groups float on it as rounded sheets. */
 #app {
   display: grid;
-  grid-template-columns: 40px 1fr;
-  grid-template-rows: 1fr 22px;
+  grid-template-rows: 40px minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
+  background: var(--y-ui-desk);
 }
 
-.y-activity {
-  grid-column: 1;
+/* Top bar: vault switcher, panel segments, search field, theme and settings. */
+.y-topbar {
   grid-row: 1;
-  background: var(--y-ui-bg-alt);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-.y-activity-top,
-.y-activity-bottom {
-  display: flex;
-  flex-direction: column;
-}
-.y-activity-item {
-  all: unset;
-  box-sizing: border-box;
-  width: 40px;
-  height: 40px;
   display: flex;
   align-items: center;
-  justify-content: center;
-  cursor: pointer;
+  gap: 12px;
+  padding: 0 10px;
+  min-width: 0;
   color: var(--y-ui-fg-muted);
-  border-left: 2px solid transparent;
+  user-select: none;
 }
-.y-activity-item:hover,
-.y-activity-item.active {
+.y-topbar-left,
+.y-topbar-mid,
+.y-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.y-topbar-centre {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+.y-topbar button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.y-topbar button:focus-visible {
+  outline: 2px solid var(--y-accent);
+  outline-offset: 1px;
+}
+.y-vault {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--y-ui-fg);
+  font-weight: 600;
+  transition: background 120ms ease;
+}
+.y-vault:hover {
+  background: var(--y-tab-hover-bg);
+}
+.y-vault-icon,
+.y-vault-chev {
+  display: inline-flex;
+  color: var(--y-ui-fg-muted);
+}
+.y-vault-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.y-segments {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--y-segment-bg);
+  border-radius: 9px;
+}
+.y-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  transition: background 120ms ease, color 120ms ease;
+}
+.y-segment:hover {
   color: var(--y-ui-fg);
 }
-.y-activity-item.active {
-  border-left-color: var(--y-accent);
+.y-segment.active {
+  background: var(--y-segment-active-bg);
+  border-color: var(--y-ui-border);
+  color: var(--y-ui-fg);
+}
+.y-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: min(100%, 380px);
+  height: 28px;
+  padding: 0 10px;
+  background: var(--y-segment-bg);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  text-align: left;
+  transition: border-color 120ms ease;
+}
+.y-search:hover {
+  border-color: var(--y-ui-border);
+}
+.y-search-icon {
+  display: inline-flex;
+}
+.y-search-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.y-search-key {
+  font: 11px "Inter", system-ui, sans-serif;
+  padding: 1px 6px;
+  border: 1px solid var(--y-ui-border);
+  border-radius: 5px;
+}
+.y-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  transition: background 120ms ease, color 120ms ease;
+}
+.y-icon-btn:hover {
+  background: var(--y-tab-hover-bg);
+  color: var(--y-ui-fg);
 }
 
 .y-dock {
-  grid-column: 2;
-  grid-row: 1;
+  grid-row: 2;
   min-width: 0;
   min-height: 0;
-  background: var(--y-ui-bg);
+  padding: 0 5px 5px;
 }
 
-.y-status {
-  grid-column: 1 / span 2;
-  grid-row: 2;
+/* Status pill: bottom-right corner of the active editor group (see statusbar.ts). */
+.y-status-pill {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  z-index: 5;
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 10px;
+  height: 20px;
   box-sizing: border-box;
-  padding: 0 8px;
-  font-size: 12px;
-  background: var(--y-panel-status-bg);
-  color: var(--y-panel-status-fg);
+  padding: 0 10px;
+  font-size: 11px;
+  color: var(--y-ui-fg-muted);
+  background: var(--y-pill-bg);
+  border: 1px solid var(--y-ui-border);
+  border-radius: 10px;
+  backdrop-filter: blur(6px);
+}
+.y-status-pill[hidden] {
+  display: none;
 }
 .y-status-left,
 .y-status-right {
   display: flex;
-  gap: 12px;
+  gap: 10px;
 }
 .y-status-item.clickable {
   cursor: pointer;
 }
 
-/* dockview theme: only --dv-* variables, driven by --y-* */
+/* dockview theme: only --dv-* variables and structure, driven by --y-* */
 .dockview-theme-yantt {
-  --dv-tabs-and-actions-container-height: 35px;
+  --dv-tabs-and-actions-container-height: 38px;
   --dv-tabs-and-actions-container-font-size: 13px;
   --dv-tab-font-size: 13px;
-  --dv-border-radius: 0px;
-  --dv-tab-margin: 0;
+  --dv-border-radius: 10px;
+  --dv-tab-border-radius: 8px;
+  --dv-tab-margin-block: 4px;
+  --dv-tab-margin-inline: 1px;
+  --dv-tab-margin: var(--dv-tab-margin-block) var(--dv-tab-margin-inline);
   --dv-spacing-padding: 0px;
   --dv-sash-color: transparent;
-  --dv-active-sash-color: transparent;
+  --dv-active-sash-color: var(--y-ui-border);
+  --dv-active-sash-transition-duration: 120ms;
   --dv-separator-border: transparent;
   --dv-tab-divider-color: transparent;
-  --dv-paneview-header-border-color: transparent;
-  --dv-group-view-background-color: var(--y-editor-bg);
-  --dv-tabs-and-actions-container-background-color: var(--y-ui-bg);
-  --dv-activegroup-visiblepanel-tab-background-color: var(--y-ui-bg);
-  --dv-activegroup-hiddenpanel-tab-background-color: var(--y-ui-bg);
-  --dv-inactivegroup-visiblepanel-tab-background-color: var(--y-ui-bg);
-  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--y-ui-bg);
+  --dv-paneview-header-border-color: var(--y-ui-border);
+  --dv-background-color: var(--y-ui-desk);
+  --dv-group-view-background-color: var(--y-ui-sheet);
+  --dv-tabs-and-actions-container-background-color: var(--y-ui-sheet);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--y-tab-active-bg);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--y-tab-active-bg);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
   --dv-activegroup-visiblepanel-tab-color: var(--y-ui-fg);
   --dv-activegroup-hiddenpanel-tab-color: var(--y-ui-fg-muted);
-  --dv-inactivegroup-visiblepanel-tab-color: var(--y-ui-fg-muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--y-ui-fg);
   --dv-inactivegroup-hiddenpanel-tab-color: var(--y-ui-fg-muted);
   --dv-drag-over-background-color: var(--y-ui-selection);
   --dv-drag-over-border-color: transparent;
-  --dv-tabs-container-scrollbar-color: var(--y-ui-fg-muted);
+  --dv-tabs-container-scrollbar-color: var(--y-ui-border);
   --dv-icon-hover-background-color: var(--y-ui-selection);
+  --dv-floating-box-shadow: 0 8px 28px var(--y-ui-shadow);
+  --dv-floating-border: 1px solid var(--y-ui-border);
   font-family: "Inter", system-ui, sans-serif;
   font-size: 13px;
   height: 100%;
 }
+/* Gutters: every view that directly holds a group gets 3 px each side (6 px between sheets). */
+.dockview-theme-yantt .dv-view:has(> .dv-groupview) {
+  box-sizing: border-box;
+  padding: 3px;
+}
+.dockview-theme-yantt .dv-groupview {
+  position: relative;
+  box-sizing: border-box;
+  background: var(--y-ui-sheet);
+  border: 1px solid var(--y-ui-border);
+  border-radius: var(--dv-border-radius);
+  overflow: hidden;
+}
+.dockview-theme-yantt .dv-groupview .dv-tabs-and-actions-container {
+  padding: 0 6px;
+  box-shadow: none;
+}
 .dockview-theme-yantt .dv-tab {
-  height: 35px;
+  display: flex;
+  align-items: center;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 6px 0 10px;
+  border-radius: var(--dv-tab-border-radius);
+  transition: background 120ms ease, color 120ms ease;
+}
+.dockview-theme-yantt .dv-tab:hover {
+  background: var(--y-tab-hover-bg);
+}
+.dockview-theme-yantt .dv-tab.dv-active-tab:hover {
+  background: var(--y-tab-active-bg);
+}
+.dockview-theme-yantt .dv-tab .dv-default-tab {
+  gap: 2px;
+}
+.dockview-theme-yantt .dv-tab.dv-active-tab .dv-default-tab .dv-default-tab-action,
+.dockview-theme-yantt .dv-tab.dv-inactive-tab .dv-default-tab .dv-default-tab-action {
+  visibility: hidden;
+  border-radius: 5px;
+}
+.dockview-theme-yantt .dv-tab:hover .dv-default-tab .dv-default-tab-action,
+.dockview-theme-yantt .dv-tab:focus-within .dv-default-tab .dv-default-tab-action {
+  visibility: visible;
+}
+.dockview-theme-yantt .dv-tab .dv-default-tab .dv-default-tab-action svg {
+  width: 12px;
+  height: 12px;
+}
+/* Side groups (no editor): a 28 px header, small caps, instead of pill tabs. */
+.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) {
+  --dv-activegroup-visiblepanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
+}
+.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tabs-and-actions-container {
+  height: 28px;
+  padding: 0 6px;
+}
+.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab {
+  height: 24px;
+  padding: 0 6px;
+  background: transparent;
+  color: var(--y-ui-fg-muted);
+  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab.dv-active-tab {
+  background: transparent;
+  color: var(--y-ui-fg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .y-vault,
+  .y-segment,
+  .y-search,
+  .y-icon-btn,
+  .dockview-theme-yantt .dv-tab {
+    transition: none;
+  }
 }
 
 .y-view {
@@ -122,11 +318,12 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--y-ui-bg);
+  background: var(--y-ui-sheet);
 }
 .y-lens-strip {
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 2px;
   padding: 4px 8px;
 }
 .y-lens {
@@ -134,6 +331,7 @@
   cursor: pointer;
   padding: 2px 6px;
   font-size: 12px;
+  border-radius: 6px;
   color: var(--y-ui-fg-muted);
 }
 .y-lens.active {
@@ -163,7 +361,8 @@
   color: var(--y-ui-fg);
   border: 1px solid var(--y-ui-border);
   padding: 24px;
-  border-radius: 8px;
+  border-radius: 10px;
+  box-shadow: 0 8px 28px var(--y-ui-shadow);
   min-width: 320px;
   max-width: 420px;
 }

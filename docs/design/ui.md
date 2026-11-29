@@ -1,29 +1,24 @@
 # UI design (consensus of styles A/B/C after cross-critique, 2026-11-27)
 
-Base: A's VS Code skeleton · navigation: C's lenses + context bar · surface: B's calm writing look.
+Base: C's lenses + context bar · surface: B's calm writing look · visual identity: "Desk & sheets" (D37, see "Visual identity").
 
 ```
-┌──┬──────────────────┬─────────────────────────────────────────────┐
-│▣ │ EXPLORER  ▾Folders│ meeting-tsn-sync.md   related-work-ebpf.md │  text-only tabs
-│⌕ │ Folders Topics    │                                             │
-│⎇ │ Types Inbox(3)    │        # TSN sync with Siemens              │
-│  │ Recent            │        ‹meeting› ‹tsn› ‹time-sync›   chips  │
-│  │ ▸ inbox        3  │                                             │
-│  │ ▾ projects        │        Discussed gPTP drift over 802.1AS…   │
-│  │   ▸ tsn           │        see [@kurose2021] ‹pill›             │
-│  │   ▸ satellites    │        - [ ] send trace to Max              │
-│  │ ▸ related-work    │                                             │
-│  │ ▸ docs (shared ⎇) │          (centred 72ch column)              │
-│⚙ │                   │                                             │
-├──┴──────────────────┴─────────────────────────────────────────────┤
-│ ⎇ main ↑1 · docs ↓2   inbox 3   412 words   ◌ lint 0      Ln 12   │  quiet status bar
-└───────────────────────────────────────────────────────────────────┘
-Hidden by default: right Context bar (Ctrl+Alt+B: type/topic chips, outline,
-backlinks, citations, tasks) and bottom panel (Ctrl+J: terminal, problems).
+ ⌂ notes ▾   [ Files | Links | Context | Terminal ]     ⌕ Search notes and commands  Ctrl+P      ☾  ⚙
+┌─────────────────┐ ┌────────────────────────────────────────┐ ┌────────────────┐
+│ EXPLORER        │ │ ( meeting-tsn-sync ) related-work   [+]│ │ OUTLINE  LINKS │
+│ Folders Topics  │ │                                        │ │                │
+│ ▸ inbox       3 │ │      # TSN sync with Siemens           │ │                │
+│ ▾ projects      │ │      ‹meeting› ‹tsn›  chips            │ │                │
+│   ▸ tsn         │ │      Discussed gPTP drift over 802.1AS │ │                │
+│ ▸ related-work  │ │      see [@kurose2021] ‹pill›          │ │                │
+│                 │ │                         ( 412 words )  │ │                │
+└─────────────────┘ └────────────────────────────────────────┘ └────────────────┘
+ sheets float on the desk (6-8 px gutters); status items sit in a pill, bottom right of the editor
+Context bar (Links/Context) and terminal are hidden by default (Ctrl+Alt+B, Ctrl+J).
 ```
 
 ## Layout
-- Activity bar (40 px): Explorer, Search, Git; settings at bottom. Tasks/Citations live in the Context bar or palette.
+- Top bar (40 px, on the desk): vault switcher (opens "Notes: Open Folder…"), segmented control Files | Links | Context | Terminal, a search field (button styled as input; shows the quick-open key, opens quick-open), theme toggle and settings on the right. The segments toggle the Explorer, the Backlinks or Outline tab of the Context bar, and the terminal; they follow panel presence (also when a panel is closed from its tab), are buttons with `aria-pressed`, and re-add a closed panel. There is no activity bar and no full-width status bar. Tasks/Citations live in the Context bar or palette.
 - Explorer has lens switcher: Folders (default) / Topics / Types / Inbox / Recent (Alt+1..5). Topics/Types built from frontmatter values in use; "untagged" bucket.
 - Lenses read the index: Topics and Types group notes by frontmatter value (with counts and an "untagged" bucket), Inbox lists `inbox/` newest first (badge = count), Recent the 50 latest by modification time. Notes appear lazily under each group.
 - Inbox lens keyboard triage on the selected note: T set type, # add topic, M move to folder (also as buttons above the list). T and # write frontmatter, M renames with link fix-ups; all by CAS on the file hash, so a changed file is reported, not overwritten.
@@ -39,21 +34,37 @@ backlinks, citations, tasks) and bottom panel (Ctrl+J: terminal, problems).
 - Backlinks view (right Context bar): notes linking to the active note, path and line; click opens at that line. Shows "indexing…" until the first index build is done.
 - Chips under the title (dim); clicking filters the Explorer lens; editable in Context bar.
 - External change: thin in-editor banner (Show changes / Reload / Keep mine), keyboard-driven, autosave paused; agent-changed text gets a fading mark until seen. Git conflict banner: Next, Take mine/theirs, Mark resolved.
-- Git: per-repo sections (backup vs shared) in Git view, dots in Explorer, repo badges, status-bar summary per repo.
+- Git: per-repo sections (backup vs shared) in Git view, dots in Explorer, repo badges, a status-pill summary per repo.
 - `@` citation popup → pill; hover card: Open PDF / Create literature note.
 - Image: click → corner handle (snap 25/50/75/100 %, Alt free) + align buttons; writes `<img src width align>`.
 - Focus mode Ctrl+K Z (a chord: Ctrl+K arms for 1.5 s; Escape or a timeout disarms; a second stroke that matches no chord is passed on to the editor): other paragraphs dimmed, the cursor paragraph normal; typewriter scrolling is a separate toggle, off by default.
 - Outline: "View: Show Outline" opens the heading tree of the active note in the right Context bar; click or Enter jumps to the heading.
 - Edit commands: "Edit: Reflow to Sentence per Line" (explicit, never on save; only whitespace and blockquote/list continuation prefixes change; code, math, tables, HTML, headings and list markers are untouched). "Format: Text Colour…" wraps the selection in `<span style="color:NAME">` (red, orange, yellow, green, blue, purple, gray); "Format: Highlight" wraps in `==…==`.
 - Live preview: markup of the lines touched by the selection is shown raw, elsewhere hidden. `- [ ]` / `- [x]` render as a checkbox that toggles on click (one-character edit). Images (`![]()` or `<img src width align alt>`) render in place; `width` (px or %) and `align` (left/center/right) come from the `<img>` tag; remote images show a placeholder.
-- Status bar items open their panels on click.
+- Status items (registered through `statusItems`) render in a translucent pill at the bottom right of the active editor group and open their panels on click; the pill is hidden while all items are empty.
 
-## Visual language
-- Fonts: UI Inter 13 px; editor iA Writer Quattro (fallback IBM Plex Sans) 16–17 px, line-height 1.6; code/terminal JetBrains Mono 13 px.
-- 4 px grid, rows 24–28 px, tabs 35 px; regions separated by background shade (Catppuccin crust/mantle/base), no borders.
-- Icons: Lucide 16 px.
-- One accent (focus, active tab, cursor); other colours only via roles `mark.external`, `diag.*`, `syn.*` (editor syntax and code highlighting), `text.*` (the seven text colours `text.red` … `text.gray`, used by colour spans), git dots; neutral chips (no per-topic hues). No colour literals in `ui/`.
-- Motion ≤ 120 ms; mark fade 600 ms; none while typing; respects reduced-motion.
+## Visual identity
+"Desk & sheets": the app is a warm desk; the Explorer, editor groups, Context bar and terminal are rounded sheets lying on it.
+- Surfaces: roles `ui.desk` (app background, top bar) and `ui.sheet` (every dockview group); sheets have radius 10, a 1 px hairline (`ui.border`) and 6-8 px gutters (3 px padding on each side of a group's view, 5 px at the window edge). Shadows only on overlays (quick-input, menus, popovers, toasts, modals, floating groups) through `ui.shadow`; sheets are flat.
+- Top bar: 40 px, no border; segmented control with `segment.bg` track and `segment.activeBg` thumb; icon buttons 28 px, radius 8.
+- Tabs: 30 px strip inside a 38 px header, pill tabs (radius 8), the active tab filled with `tab.activeBg`, hover `tab.hoverBg`, no accent line, close button only on hover or focus, a "+" pill at the end of the strip (the new-note field). Side groups (no editor) use a 28 px header with 11 px small caps, tracking .06em, instead of pills.
+- Status: a 20 px pill (`pill.bg`, blurred) in the bottom-right corner of the active editor group; no status bar.
+- Typography (bundled, SIL OFL 1.1, variable woff2, Latin subset, `ui/src/fonts/`; CSP `font-src 'self'`): UI Inter 13 px; editor prose Literata 17 px / 1.6 in a centred 72ch column; code and terminal JetBrains Mono.
+- Palettes: default light **Paper** (desk #ece6da, sheet #faf7f0, text #2b2722, accent terracotta #b4532a, link #2f6f73) and dark **Ink** (desk #14130f, sheet #1f1d18, text #e6e0d3, accent #e08a5c, link #7fb8b0). The default pair follows `prefers-color-scheme` until the user picks a theme (Theme: ... command or the top-bar toggle, which switches within the pair: Paper/Ink, Latte/Mocha). Catppuccin Latte/Mocha stay (desk = crust, sheet = base, tabs and segments from surface0/mantle).
+- Icons: Lucide (ISC), 24 px grid drawn at stroke 1.5, 14-16 px; no codicons.
+- One accent (focus ring, cursor, list markers); other colours only via roles `mark.external`, `diag.*`, `syn.*`, `text.*` (the seven text colours used by colour spans), git dots; neutral chips (no per-topic hues). No colour literals in `ui/` (lint). Panel look comes from `--y-*` roles; dockview only through `--dv-*` variables set in `styles/shell.css`.
+- Motion 120 ms (hover, segment, tab); mark fade 600 ms; none while typing; none under `prefers-reduced-motion`.
+
+### Must not resemble VS Code
+- No activity bar of stacked icons on the left, no full-width coloured status bar, no breadcrumb row, no sidebar-title bar with `...` actions.
+- No square, border-separated panes with a 1 px divider grid; no edge-to-edge tab strip with a top or bottom accent line on the active tab and no `x` on every tab.
+- No VS Code blue (`#007acc`) status bar or accent, no Dark+/Light+ greys and no Codicons; no 35 px tabs, 22 px status bar or 48 px activity bar metrics.
+- No monospace editor font for prose and no Segoe UI / system-ui look: Inter for chrome, Literata for text.
+- The command surface is a top-bar search field plus the quick-input box, not a centred title-bar command centre; panels are toggled from a labelled segmented control, not from icon-only rails.
+
+## Visual language (rules kept from the first design)
+- 4 px grid, rows 24-28 px.
+- Code/terminal font JetBrains Mono 13 px; editor line-height 1.6.
 
 ## Cost notes
-dockview gives groups/tabs/split/floating/layout JSON; hand-built: activity bar + side bars + status bar (~3 d), quick-input (~2 d), lens navigator (~2–3 d), context bar (~2 d), chips (~1 d).
+dockview gives groups/tabs/split/floating/layout JSON; hand-built: top bar + status pill (~2 d), quick-input (~2 d), lens navigator (~2–3 d), context bar (~2 d), chips (~1 d).

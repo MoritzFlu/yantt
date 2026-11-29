@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 /// Role names every theme must define, in canonical order.
 pub const REQUIRED_ROLES: &[&str] = &[
     "ui.bg",
-    "ui.bgAlt",
     "ui.bgInset",
     "ui.fg",
     "ui.fgMuted",
     "ui.border",
     "ui.selection",
+    "ui.desk",
+    "ui.sheet",
+    "ui.shadow",
     "accent",
     "editor.bg",
     "editor.fg",
@@ -50,10 +52,11 @@ pub const REQUIRED_ROLES: &[&str] = &[
     "git.added",
     "git.modified",
     "git.conflict",
-    "panel.tabActive",
-    "panel.tabInactive",
-    "panel.statusBg",
-    "panel.statusFg",
+    "tab.activeBg",
+    "tab.hoverBg",
+    "segment.bg",
+    "segment.activeBg",
+    "pill.bg",
     "term.fg",
     "term.bg",
     "term.cursor",
@@ -76,9 +79,10 @@ pub const REQUIRED_ROLES: &[&str] = &[
 ];
 
 /// Identifiers of the built-in themes.
-pub const BUILTIN_IDS: &[&str] = &["default", "catppuccin-latte", "catppuccin-mocha"];
+pub const BUILTIN_IDS: &[&str] = &["paper", "ink", "catppuccin-latte", "catppuccin-mocha"];
 
-const DEFAULT_SRC: &str = include_str!("../themes/default.toml");
+const PAPER_SRC: &str = include_str!("../themes/paper.toml");
+const INK_SRC: &str = include_str!("../themes/ink.toml");
 const LATTE_SRC: &str = include_str!("../themes/catppuccin-latte.toml");
 const MOCHA_SRC: &str = include_str!("../themes/catppuccin-mocha.toml");
 
@@ -249,7 +253,7 @@ pub fn parse(id: &str, toml_src: &str, fallback: Option<&Theme>) -> Result<Theme
 fn parse_default() -> Result<Theme, ThemeError> {
     // The built-in default defines every role, so no fallback is needed
     // (and none is consulted); an incomplete default would fail the tests.
-    let raw_roles_complete = parse_complete("default", DEFAULT_SRC)?;
+    let raw_roles_complete = parse_complete("ink", INK_SRC)?;
     Ok(raw_roles_complete)
 }
 
@@ -268,7 +272,8 @@ fn parse_complete(id: &str, src: &str) -> Result<Theme, ThemeError> {
 #[must_use]
 pub fn builtin(id: &str) -> Option<Theme> {
     let src = match id {
-        "default" => DEFAULT_SRC,
+        "paper" => PAPER_SRC,
+        "ink" => INK_SRC,
         "catppuccin-latte" => LATTE_SRC,
         "catppuccin-mocha" => MOCHA_SRC,
         _ => return None,
@@ -277,23 +282,23 @@ pub fn builtin(id: &str) -> Option<Theme> {
 }
 
 const DOCKVIEW_MAP: &[(&str, &str)] = &[
-    ("--dv-background-color", "ui.bg"),
-    ("--dv-group-view-background-color", "editor.bg"),
+    ("--dv-background-color", "ui.desk"),
+    ("--dv-group-view-background-color", "ui.sheet"),
     (
         "--dv-tabs-and-actions-container-background-color",
-        "ui.bgAlt",
+        "ui.sheet",
     ),
     (
         "--dv-activegroup-visiblepanel-tab-background-color",
-        "panel.tabActive",
+        "tab.activeBg",
     ),
     (
         "--dv-inactivegroup-visiblepanel-tab-background-color",
-        "panel.tabInactive",
+        "tab.activeBg",
     ),
     ("--dv-activegroup-visiblepanel-tab-color", "ui.fg"),
     ("--dv-inactivegroup-visiblepanel-tab-color", "ui.fgMuted"),
-    ("--dv-separator-border", "ui.border"),
+    ("--dv-separator-border", "ui.desk"),
     ("--dv-paneview-header-border-color", "ui.border"),
     ("--dv-drag-over-background-color", "ui.selection"),
 ];
@@ -443,6 +448,20 @@ mod tests {
     }
 
     #[test]
+    fn paper_and_ink_palettes() {
+        let p = builtin("paper").unwrap();
+        assert_eq!(p.appearance, Appearance::Light);
+        assert_eq!(p.colour("ui.desk").unwrap().to_css(), "#ece6da");
+        assert_eq!(p.colour("ui.sheet").unwrap().to_css(), "#faf7f0");
+        assert_eq!(p.colour("accent").unwrap().to_css(), "#b4532a");
+        let i = builtin("ink").unwrap();
+        assert_eq!(i.appearance, Appearance::Dark);
+        assert_eq!(i.colour("ui.desk").unwrap().to_css(), "#14130f");
+        assert_eq!(i.colour("ui.sheet").unwrap().to_css(), "#1f1d18");
+        assert_eq!(i.colour("accent").unwrap().to_css(), "#e08a5c");
+    }
+
+    #[test]
     fn errors() {
         assert!(matches!(
             parse("t", &with_roles("accent = \"@nope\""), None),
@@ -481,10 +500,7 @@ mod tests {
         assert_eq!(t.colour("ui.fg"), mocha.colour("ui.fg"));
         // No fallback: built-in default fills the rest.
         let t = parse("p", &src, None).unwrap();
-        assert_eq!(
-            t.colour("ui.fg"),
-            builtin("default").unwrap().colour("ui.fg")
-        );
+        assert_eq!(t.colour("ui.fg"), builtin("ink").unwrap().colour("ui.fg"));
     }
 
     #[test]
@@ -493,13 +509,14 @@ mod tests {
         let v = t.css_vars();
         let get = |k: &str| v.iter().find(|(n, _)| n == k).map(|(_, c)| c.as_str());
         assert_eq!(get("--y-editor-bg"), Some("#1e1e2e"));
-        assert_eq!(get("--y-ui-bg-alt"), Some("#11111b"));
+        assert_eq!(get("--y-ui-desk"), Some("#11111b"));
+        assert_eq!(get("--y-ui-sheet"), Some("#1e1e2e"));
         assert_eq!(get("--y-term-ansi15"), Some("#a6adc8"));
         assert_eq!(get("--y-syn-code-bg"), Some("#313244"));
         assert!(get("--y-syn-list-marker").is_some());
         assert!(get("--y-text-purple").is_some());
         assert_eq!(v.iter().filter(|(n, _)| n.starts_with("--dv-")).count(), 10);
-        assert_eq!(get("--dv-background-color"), get("--y-ui-bg"));
+        assert_eq!(get("--dv-background-color"), get("--y-ui-desk"));
         assert_eq!(
             get("--dv-drag-over-background-color"),
             get("--y-ui-selection")

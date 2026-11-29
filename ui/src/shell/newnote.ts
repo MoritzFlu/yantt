@@ -1,3 +1,4 @@
+import { icon } from "./icons";
 import { dispatch } from "../ipc";
 import { errText } from "../views/lenses";
 import { activeNotePath } from "../views/editor";
@@ -94,7 +95,7 @@ export function createNewNoteAction(visible: () => boolean): { element: HTMLElem
   const btn = document.createElement("button");
   btn.className = "y-newnote-btn";
   btn.type = "button";
-  btn.textContent = "+";
+  btn.innerHTML = icon("plus", 16);
   btn.title = "New note";
   btn.setAttribute("aria-label", "New note");
   element.append(btn);

@@ -1,18 +1,19 @@
+import "./styles/fonts.css";
 import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/preview.css";
 import "katex/dist/katex.css";
 import "./styles/math.css";
 import { buildShell } from "./shell/layout";
-import { buildActivityBar, setActiveItem } from "./shell/activitybar";
+import { buildTopbar, type Topbar } from "./shell/topbar";
 import { createDock, registerShellCommands, registerViews } from "./shell/dock";
-import { refreshStatusBar, renderStatusBar } from "./shell/statusbar";
+import { mountStatusPill } from "./shell/statusbar";
 import { installKeybindings } from "./shell/keys";
 import { registerQuickInputCommands } from "./commands/quickopen";
-import { commands, statusItems } from "./registry";
+import { commands } from "./registry";
 import { connectTauri } from "./bridge";
 import { disableInvoke, dispatch, onCoreEvent } from "./ipc";
-import { applyTheme, prefersDark, setXtermTheme, toXtermTheme } from "./theme";
+import { applyTheme, defaultThemeId, isThemePicked, markThemePicked, pairedThemeId, prefersDark, setXtermTheme, toXtermTheme } from "./theme";
 import { toast } from "./shell/toast";
 import { appState } from "./app-state";
 import { registerVaultCommands, showWelcome, tauriVaultDeps } from "./firstrun";
@@ -45,21 +46,17 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerFocusCommands();
   registerReflowCommand();
   registerCommandOutputView();
-  buildActivityBar(shell.activity);
-  const dock = createDock(shell.dock, (side, visible) => {
-    if (side === "left") setActiveItem(shell.activity, "explorer", visible);
-  });
+  let bar: Topbar | undefined;
+  const dock = createDock(shell.dock, () => bar?.refresh());
   registerShellCommands(dock);
-  statusItems.register("yantt", {
-    id: "yantt",
-    side: "left",
-    priority: 0,
-    render: (el) => {
-      el.textContent = "yantt";
-    },
+  bar = buildTopbar(shell.topbar, dock);
+  topbar = bar;
+  mountStatusPill(dock.api);
+  commands.register("theme.toggle", {
+    id: "theme.toggle",
+    title: "Theme: Toggle Light/Dark",
+    run: () => setTheme(pairedThemeId(currentTheme.id, currentTheme.appearance)),
   });
-  renderStatusBar(shell.status);
-  refreshStatusBar();
   registerQuickInputCommands();
   installKeybindings();
   // Waits for the backend (or its absence) before reading the saved layout.
@@ -67,14 +64,32 @@ window.addEventListener("DOMContentLoaded", async () => {
   await startBackend();
 });
 
+let topbar: Topbar | undefined;
+let currentTheme = { id: "", appearance: "dark" as "light" | "dark" };
+
 function useTheme(t: ThemePayload): void {
   applyTheme(t.cssVars);
   setXtermTheme(toXtermTheme(t.xterm));
+  currentTheme = { id: t.id, appearance: t.appearance === "light" ? "light" : "dark" };
+  topbar?.setAppearance(currentTheme.appearance);
 }
 
-async function setTheme(id: string): Promise<void> {
+async function applyThemeId(id: string): Promise<void> {
   const r: Reply = await dispatch({ type: "setTheme", data: { id } });
   if (r.type === "theme") useTheme(r.data.theme);
+}
+
+/** The user picked a theme: it sticks and no longer follows the system appearance. */
+async function setTheme(id: string): Promise<void> {
+  markThemePicked();
+  await applyThemeId(id);
+}
+
+/** Until a theme is picked the default pair follows prefers-color-scheme. */
+async function followSystemTheme(): Promise<void> {
+  if (isThemePicked()) return;
+  const id = defaultThemeId();
+  if (id !== currentTheme.id) await applyThemeId(id);
 }
 
 async function startBackend(): Promise<void> {
@@ -115,5 +130,6 @@ async function startBackend(): Promise<void> {
         break;
     }
   });
-  if (!prefersDark() && r.data.theme.id === "catppuccin-mocha") await setTheme("catppuccin-latte");
+  await followSystemTheme().catch((e) => console.warn("cannot apply default theme", e));
+  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => void followSystemTheme());
 }

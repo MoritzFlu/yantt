@@ -12,7 +12,7 @@ plain folders, an editor that stays out of the way, and exactly the features I
 want, nothing else.
 
 - Notes are plain `.md` files; saving never touches bytes you did not edit.
-- VS Code-like layout with movable panels, Catppuccin themes.
+- "Desk & sheets" look (Paper and Ink themes, Inter, Literata, JetBrains Mono) with movable panels; Catppuccin themes too.
 - Built with agents (Claude Code) in mind: plain files and a `CLAUDE.md` in the notes folder.
 - Agents can edit open notes: changes show up live and highlighted; a save never
   overwrites an edit it has not seen, and unsaved text survives crashes.

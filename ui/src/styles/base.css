@@ -5,7 +5,7 @@
 body {
   margin: 0;
   height: 100vh;
-  background: var(--y-ui-bg);
+  background: var(--y-ui-desk);
   color: var(--y-ui-fg);
   font-family: "Inter", system-ui, sans-serif;
   font-size: 13px;
@@ -13,13 +13,14 @@ body {
 
 .y-toast {
   position: fixed;
-  bottom: 32px;
+  bottom: 40px;
   right: 16px;
   background: var(--y-ui-bg-inset);
   color: var(--y-ui-fg);
   border: 1px solid var(--y-ui-border);
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: 10px;
+  box-shadow: 0 8px 28px var(--y-ui-shadow);
 }
 
 /* Editor settings from config.toml (see config.ts); the CM theme has the defaults. */
@@ -38,7 +39,7 @@ body {
 }
 .y-command-output pre {
   margin: 0;
-  font-family: ui-monospace, monospace;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
