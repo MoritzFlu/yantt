@@ -1,5 +1,5 @@
 import { createDockview } from "dockview-core/dist/dockview-core.js";
-import type { DockviewApi, IContentRenderer, GroupPanelPartInitParameters } from "dockview-core";
+import type { AddPanelOptions, DockviewApi, IContentRenderer, IDockviewPanel, GroupPanelPartInitParameters } from "dockview-core";
 import { commands, views, type View } from "../registry";
 import {
   STORAGE_KEY,
@@ -13,12 +13,32 @@ import {
   type StoredLayout,
 } from "./persist";
 import { toast } from "./toast";
+import { createNewNoteAction, createNewNoteField, runNewNote } from "./newnote";
 import { setDockApi } from "./api";
 import { registerGroupCommands } from "./editor-groups";
 import { registerLayoutCommands } from "./layouts";
 
 type Side = keyof StoredLayout["hidden"];
-const PANEL_FOR: Record<Side, string> = { left: "explorer", right: "context", bottom: "terminal" };
+
+function welcomeView(): View {
+  let root: HTMLElement | null = null;
+  return {
+    id: "welcome",
+    mount(el) {
+      root = document.createElement("div");
+      root.className = "y-welcome";
+      const t = document.createElement("div");
+      t.className = "y-muted";
+      t.textContent = "Open a note from the Explorer, or create one";
+      root.append(t, createNewNoteField().el);
+      el.appendChild(root);
+    },
+    dispose() {
+      root?.remove();
+    },
+    state: () => null,
+  };
+}
 
 function muted(text: string, centered: boolean): View {
   let root: HTMLElement | null = null;
@@ -38,7 +58,7 @@ function muted(text: string, centered: boolean): View {
 }
 
 export function registerViews(): void {
-  views.register("welcome", () => muted("Open a note from the Explorer", true));
+  views.register("welcome", welcomeView);
   views.register("placeholder", (p) => muted(String((p as { title?: string } | undefined)?.title ?? ""), false));
 }
 
@@ -64,35 +84,81 @@ function renderer(name: string): IContentRenderer {
   };
 }
 
+interface PanelSpec {
+  component: string;
+  title: string;
+  side: Side;
+  initialWidth?: number;
+  initialHeight?: number;
+}
+
+/** The dockable side panels: what `ensurePanel` re-creates after the user closed one. */
+export const PANEL_SPECS: Record<string, PanelSpec> = {
+  explorer: { component: "explorer", title: "Explorer", side: "left", initialWidth: 260 },
+  context: { component: "outline", title: "Outline", side: "right", initialWidth: 300 },
+  backlinks: { component: "backlinks", title: "Backlinks", side: "right" },
+  terminal: { component: "placeholder", title: "Terminal", side: "bottom", initialHeight: 240 },
+};
+
+/** Panels of each side, main panel first. */
+const SIDE_PANELS: Record<Side, string[]> = {
+  left: ["explorer"],
+  right: ["context", "backlinks"],
+  bottom: ["terminal"],
+};
+
+/** The panel (any id) that anchors the editor area: the welcome panel or an editor. */
+function editorAnchor(api: DockviewApi): string | undefined {
+  return (api.getPanel("welcome") ?? api.panels.find((p) => p.id.startsWith("editor:")))?.id;
+}
+
+/** Position for re-adding `id` at its default place; falls back to the side's other panels. */
+function defaultPosition(api: DockviewApi, id: string): AddPanelOptions["position"] {
+  const spec = PANEL_SPECS[id]!;
+  const sibling = SIDE_PANELS[spec.side].find((o) => o !== id && api.getPanel(o));
+  if (sibling) return { referencePanel: sibling, direction: "within" };
+  if (api.panels.length === 0) return undefined;
+  switch (spec.side) {
+    case "left":
+      return { direction: "left" };
+    case "right":
+      return { direction: "right" };
+    case "bottom": {
+      const anchor = editorAnchor(api);
+      return anchor ? { referencePanel: anchor, direction: "below" } : { direction: "below" };
+    }
+  }
+}
+
+/** Adds the panel `id` at its default position unless it exists; returns it. */
+export function ensurePanel(api: DockviewApi, id: string): IDockviewPanel | undefined {
+  const spec = PANEL_SPECS[id];
+  if (!spec) return undefined;
+  const existing = api.getPanel(id);
+  if (existing) return existing;
+  const position = defaultPosition(api, id);
+  return api.addPanel({
+    id,
+    component: spec.component,
+    title: spec.title,
+    ...(spec.initialWidth ? { initialWidth: spec.initialWidth } : {}),
+    ...(spec.initialHeight ? { initialHeight: spec.initialHeight } : {}),
+    ...(position ? { position } : {}),
+  });
+}
+
 export function defaultLayout(api: DockviewApi): void {
-  api.addPanel({ id: "explorer", component: "explorer", title: "Explorer", initialWidth: 260 });
+  ensurePanel(api, "explorer");
   api.addPanel({
     id: "welcome",
     component: "welcome",
     title: "Welcome",
     position: { referencePanel: "explorer", direction: "right" },
   });
-  api.addPanel({
-    id: "context",
-    component: "outline",
-    title: "Outline",
-    initialWidth: 300,
-    position: { direction: "right" },
-  });
-  api.addPanel({
-    id: "backlinks",
-    component: "backlinks",
-    title: "Backlinks",
-    position: { referencePanel: "context", direction: "within" },
-  });
+  ensurePanel(api, "context");
+  ensurePanel(api, "backlinks");
   api.getPanel("context")?.api.setActive();
-  api.addPanel({
-    id: "terminal",
-    component: "placeholder",
-    title: "Terminal",
-    initialHeight: 240,
-    position: { referencePanel: "welcome", direction: "below" },
-  });
+  ensurePanel(api, "terminal");
   api.getPanel("context")?.group.api.setVisible(false);
   api.getPanel("terminal")?.group.api.setVisible(false);
 }
@@ -124,10 +190,23 @@ export function createDock(
   const api = createDockview(el, {
     theme: { name: "yantt", className: "dockview-theme-yantt" },
     createComponent: (o) => renderer(o.name),
+    createRightHeaderActionComponent: (group) => {
+      const hasEditors = (): boolean => group.panels.some((p) => p.id.startsWith("editor:") || p.id === "welcome");
+      const action = createNewNoteAction(hasEditors);
+      let off: { dispose(): void } | undefined;
+      return {
+        element: action.element,
+        init: (params) => {
+          off = params.containerApi.onDidLayoutChange(() => action.refresh());
+          action.refresh();
+        },
+        dispose: () => off?.dispose(),
+      };
+    },
   });
 
   setDockApi(api);
-  const group = (side: Side) => api.getPanel(PANEL_FOR[side])?.group;
+  const group = (side: Side) => SIDE_PANELS[side].map((id) => api.getPanel(id)).find((p) => p)?.group;
   const isHidden = (side: Side): boolean => {
     const g = group(side);
     return g ? !g.api.isVisible : true;
@@ -137,6 +216,9 @@ export function createDock(
     version: 1,
     dockview: api.toJSON(),
     hidden: { left: isHidden("left"), right: isHidden("right"), bottom: isHidden("bottom") },
+  });
+  api.onDidRemovePanel(() => {
+    for (const s of sides) onToggle(s, !isHidden(s));
   });
   const saver = createLayoutSaver(deps.backend, deps.store);
   let active = false;
@@ -149,7 +231,6 @@ export function createDock(
       try {
         api.fromJSON(stored.dockview as never);
         for (const s of sides) {
-          if (!group(s)) throw new Error(`missing panel ${PANEL_FOR[s]}`);
           group(s)?.api.setVisible(!stored.hidden[s]);
         }
         return true;
@@ -181,9 +262,16 @@ export function createDock(
       active = true;
     },
     toggle(side) {
-      const g = group(side);
-      if (!g) return;
-      const visible = !g.api.isVisible;
+      let g = group(side);
+      let visible: boolean;
+      if (!g) {
+        // The user closed every panel of this side: bring it back.
+        for (const id of SIDE_PANELS[side]) ensurePanel(api, id);
+        g = group(side);
+        if (!g) return;
+        api.getPanel(SIDE_PANELS[side][0]!)?.api.setActive();
+        visible = true;
+      } else visible = !g.api.isVisible;
       g.api.setVisible(visible);
       onToggle(side, visible);
       save();
@@ -210,6 +298,7 @@ export function registerShellCommands(dock: Dock): void {
   commands.register("view.toggle.context", { id: "view.toggle.context", title: "View: Toggle Context Bar", keybinding: "Ctrl+Alt+B", run: () => dock.toggle("right") });
   commands.register("view.toggle.search", { id: "view.toggle.search", title: "View: Toggle Search", run: soon });
   commands.register("view.toggle.git", { id: "view.toggle.git", title: "View: Toggle Git", run: soon });
+  commands.register("note.new", { id: "note.new", title: "Note: New Note…", keybinding: "Ctrl+N", run: runNewNote });
   commands.register("layout.reset", { id: "layout.reset", title: "View: Reset Layout", run: () => dock.reset() });
   registerGroupCommands();
   registerLayoutCommands(dock);

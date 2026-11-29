@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDock, registerViews, type Dock } from "../src/shell/dock";
+import { views } from "../src/registry";
+import type { LayoutBackend } from "../src/shell/persist";
+
+class RO { observe() {} unobserve() {} disconnect() {} }
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= RO;
+
+let saved: unknown = null;
+const backend: LayoutBackend = {
+  get: async () => ({ current: saved, names: [] }),
+  save: async (_n, l) => {
+    saved = l;
+  },
+  load: async () => null,
+  remove: async () => undefined,
+};
+let dock: Dock;
+let toggled: Array<[string, boolean]>;
+
+beforeAll(() => {
+  registerViews();
+  for (const n of ["explorer", "outline", "backlinks"])
+    views.register(n, () => ({ id: n, mount() {}, dispose() {}, state: () => null }));
+});
+beforeEach(async () => {
+  document.body.innerHTML = "";
+  saved = null;
+  toggled = [];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  dock = createDock(el, (s, v) => toggled.push([s, v]), { backend, store: null });
+  await dock.restore();
+});
+
+const visible = (id: string) => dock.api.getPanel(id)?.group.api.isVisible ?? false;
+
+describe("closed side panels come back", () => {
+  it("explorer", () => {
+    expect(visible("explorer")).toBe(true);
+    dock.api.getPanel("explorer")!.api.close();
+    expect(dock.api.getPanel("explorer")).toBeUndefined();
+    expect(dock.isHidden("left")).toBe(true);
+    dock.toggle("left");
+    expect(dock.api.getPanel("explorer")).toBeDefined();
+    expect(visible("explorer")).toBe(true);
+    expect(dock.isHidden("left")).toBe(false);
+    expect(toggled.at(-1)).toEqual(["left", true]);
+    dock.toggle("left");
+    expect(dock.isHidden("left")).toBe(true);
+  });
+
+  it("terminal", () => {
+    dock.api.getPanel("terminal")!.api.close();
+    dock.toggle("bottom");
+    expect(visible("terminal")).toBe(true);
+    expect(dock.api.getPanel("terminal")!.group).not.toBe(dock.api.getPanel("welcome")!.group);
+  });
+
+  it("context bar: outline and backlinks, together", () => {
+    dock.api.getPanel("context")!.api.close();
+    dock.api.getPanel("backlinks")!.api.close();
+    expect(dock.api.getPanel("context")).toBeUndefined();
+    dock.toggle("right");
+    expect(visible("context")).toBe(true);
+    expect(dock.api.getPanel("backlinks")?.group).toBe(dock.api.getPanel("context")?.group);
+  });
+
+  it("outline closed alone: toggling keeps backlinks, ensurePanel-style re-add joins its group", () => {
+    dock.api.getPanel("context")!.api.close();
+    dock.toggle("right");
+    expect(dock.api.getPanel("backlinks")).toBeDefined();
+    expect(dock.isHidden("right")).toBe(false);
+  });
+
+  it("closing a panel reports the side as hidden", () => {
+    toggled.length = 0;
+    dock.api.getPanel("explorer")!.api.close();
+    expect(toggled).toContainEqual(["left", false]);
+  });
+
+  it("layout saves and restores after a re-add", async () => {
+    dock.api.getPanel("explorer")!.api.close();
+    dock.toggle("left");
+    const snap = dock.snapshot();
+    expect(snap.hidden.left).toBe(false);
+    dock.api.getPanel("explorer")!.api.close();
+    expect(dock.apply(snap)).toBe(true);
+    expect(visible("explorer")).toBe(true);
+    // a stored layout without the explorer restores as closed rather than resetting
+    dock.api.getPanel("explorer")!.api.close();
+    const without = dock.snapshot();
+    expect(dock.apply(without)).toBe(true);
+    expect(dock.api.getPanel("explorer")).toBeUndefined();
+    expect(dock.isHidden("left")).toBe(true);
+  });
+
+  it("the Ctrl+B commands use the same path", async () => {
+    const { registerShellCommands } = await import("../src/shell/dock");
+    const { runCommand } = await import("../src/registry");
+    registerShellCommands(dock);
+    dock.api.getPanel("explorer")!.api.close();
+    await runCommand("view.toggle.sidebar");
+    expect(visible("explorer")).toBe(true);
+    vi.restoreAllMocks();
+  });
+});
