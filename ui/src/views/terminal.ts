@@ -12,6 +12,7 @@ import { icon } from "../shell/icons";
 import { toast, toastError } from "../shell/toast";
 import { onXtermTheme, xtermTheme } from "../theme";
 import { termBackend } from "../terminal/backend";
+import { sanitisePaste } from "../terminal/sanitise";
 import { terminalKeyHandler } from "../terminal/keyhandler";
 
 /** Acknowledge processed output after this many bytes, or after ACK_DELAY_MS. */
@@ -35,8 +36,8 @@ export interface TerminalTab {
   foreground(): Promise<string | null>;
   /** Whether the program in the terminal has enabled bracketed paste (DECSET 2004). */
   bracketedPaste(): boolean;
-  /** Writes input exactly as given. */
-  sendInput(data: string): void;
+  /** Pastes through the core, which refuses unless the foreground process is still `claude`. */
+  pasteToClaude(text: string, bracketed: boolean): Promise<void>;
   activate(): void;
 }
 
@@ -52,6 +53,7 @@ class Tab implements TerminalTab {
   readonly body = document.createElement("div");
   readonly button = document.createElement("button");
   private pendingAck = 0;
+  private channelGen = 0;
   private ackTimer: ReturnType<typeof setTimeout> | undefined;
   private resizeTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly ro: ResizeObserver | undefined;
@@ -88,9 +90,20 @@ class Tab implements TerminalTab {
       }),
     );
     this.term.attachCustomKeyEventHandler(terminalKeyHandler(() => this.term.getSelection(), toast));
+    // Pastes (Ctrl+Shift+V, middle click, context menu) never reach xterm unsanitised.
+    this.body.addEventListener("paste", (ev) => this.onPaste(ev), true);
     this.term.onData((d) => this.input(d, false));
     this.term.onBinary((d) => this.input(d, true));
     this.ro = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => this.scheduleFit());
+  }
+
+  private onPaste(ev: ClipboardEvent): void {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (this.readOnly) return;
+    const text = ev.clipboardData?.getData("text/plain") ?? "";
+    // term.paste handles the newline convention and the bracketed-paste mode.
+    if (text !== "") this.term.paste(sanitisePaste(text));
   }
 
   /** Attaches to the DOM (xterm needs the element in the document to measure). */
@@ -118,7 +131,10 @@ class Tab implements TerminalTab {
 
   /** Output from the core. */
   output(bytes: Uint8Array): void {
+    const gen = this.channelGen;
     this.term.write(bytes, () => {
+      // Output of a replaced channel was forgotten by the core; do not acknowledge it.
+      if (gen !== this.channelGen) return;
       this.pendingAck += bytes.length;
       if (this.pendingAck >= ACK_EVERY) this.flushAck();
       else this.ackTimer ??= setTimeout(() => this.flushAck(), ACK_DELAY_MS);
@@ -193,8 +209,19 @@ class Tab implements TerminalTab {
     return this.term.modes.bracketedPasteMode;
   }
 
-  sendInput(data: string): void {
-    this.input(data, false);
+  pasteToClaude(text: string, bracketed: boolean): Promise<void> {
+    if (this.id === null || this.ended || this.readOnly) return Promise.reject(new Error("the terminal has ended"));
+    return termBackend().paste(this.id, text, bracketed);
+  }
+
+  /** Re-attaches the terminal to a new output channel; unacknowledged output is forgotten. */
+  async reattach(): Promise<void> {
+    if (this.id === null || this.ended || this.readOnly) return;
+    clearTimeout(this.ackTimer);
+    this.ackTimer = undefined;
+    this.pendingAck = 0;
+    this.channelGen++;
+    await termBackend().attach(this.id, (b) => this.output(b));
   }
 
   activate(): void {

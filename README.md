@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-1.100-orange?logo=rust)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri)
-![Status](https://img.shields.io/badge/status-early%20(M4)-lightgrey)
+![Status](https://img.shields.io/badge/status-early%20(M5)-lightgrey)
 
 There are a ton of note-taking tools. This one is mine: plain Markdown files in
 plain folders, an editor that stays out of the way, and exactly the features I
@@ -38,11 +38,15 @@ want, nothing else.
 - Citations from Zotero: type `@` to search your library (Better BibTeX; the last
   result is cached and an auto-export file works when Zotero is closed), `[@key]`
   pills with a hover card (open the PDF, create a literature note in `lit/`).
+- Integrated terminal (bottom panel, a shell in the notes folder; xterm.js). Pastes
+  are sanitised. "Claude: Send Selection" (`Ctrl+Alt+L`) pastes `@file#Lx-y` and the
+  selection into a terminal running `claude` (or starts one); it only pastes, you
+  press Enter. Zotero is only contacted on this machine unless `zotero.allow_remote`.
 - Command palette (`Ctrl+Shift+P`), quick-open (`Ctrl+P`), named layouts.
 - Configurable in `~/.config/yantt/`: settings, keymap, `user.css`, own themes,
   own commands (run without a shell).
 
-Planned: integrated terminal. See [`docs/design/`](docs/design/).
+See [`docs/design/`](docs/design/).
 
 ## Run
 

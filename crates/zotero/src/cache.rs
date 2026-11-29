@@ -30,8 +30,13 @@ pub fn load(path: &Path) -> Option<Vec<Entry>> {
 /// # Errors
 /// Any I/O error.
 pub fn store(path: &Path, entries: &[Entry]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_vec(&File {
@@ -39,6 +44,30 @@ pub fn store(path: &Path, entries: &[Entry]) -> std::io::Result<()> {
         entries: entries.to_vec(),
     })
     .map_err(std::io::Error::other)?;
-    std::fs::write(&tmp, data)?;
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(&data)?;
+    f.sync_all()?;
     std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn cache_file_is_private() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("sub/zotero.json");
+        store(&p, &[]).unwrap();
+        let mode = |q: &Path| std::fs::metadata(q).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&p), 0o600);
+        assert_eq!(mode(p.parent().unwrap()), 0o700);
+        assert_eq!(load(&p).unwrap().len(), 0);
+    }
 }

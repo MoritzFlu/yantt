@@ -1,21 +1,10 @@
+import sanitiseTable from "../../crates/term/testdata/sanitise.json";
 import { describe, expect, it } from "vitest";
 import { PASTE_MODE_TIMEOUT_MS, buildPayload, lineRange, pasteInto, sanitisePaste, sendToClaude, type SendHost } from "../src/commands/claude";
 import type { TerminalTab } from "../src/views/terminal";
 
 describe("sanitisePaste", () => {
-  const table: Array<[string, string, string]> = [
-    ["plain text", "a b\tc\nd", "a b\tc\nd"],
-    ["ESC sequences lose the ESC", "x\x1b[31my\x1b]0;t\x07z", "x[31my]0;tz"],
-    ["C0 controls", "a\x00b\x01c\x08d\x0be\x0cf\x0eg\x1fh", "abcdefgh"],
-    ["CRLF becomes LF, lone CR is dropped", "a\r\nb\rc", "a\nbc"],
-    ["DEL", "a\x7fb", "ab"],
-    ["C1 controls", "a\u0080b\u009bc\u009fd e", "abcd e"],
-    ["paste end marker with ESC", "a\x1b[201~echo pwned\r", "aecho pwned"],
-    ["paste end marker without ESC", "a[201~b[200~c", "abc"],
-    ["marker assembled by removal", "[20[201~1~x", "x"],
-    ["nested markers", "[2[200~0[201~1~", ""],
-    ["unicode kept", "Grüße \u{1F600} 日本", "Grüße \u{1F600} 日本"],
-  ];
+  const table: Array<[string, string, string]> = sanitiseTable as Array<[string, string, string]>;
   for (const [name, input, want] of table) it(name, () => expect(sanitisePaste(input)).toBe(want));
 
   it("never leaves ESC, C0 (except tab, newline) or C1", () => {
@@ -60,7 +49,8 @@ class FakeTab implements TerminalTab {
   readOnly = false;
   ended = false;
   lastFocus = 0;
-  sent: string[] = [];
+  sent: Array<[string, boolean]> = [];
+  pasteError: string | null = null;
   activated = false;
   constructor(
     public fg: string | null,
@@ -68,7 +58,10 @@ class FakeTab implements TerminalTab {
   ) {}
   foreground = async () => this.fg;
   bracketedPaste = () => this.bracketed;
-  sendInput = (d: string) => void this.sent.push(d);
+  pasteToClaude = async (t: string, b: boolean) => {
+    if (this.pasteError) throw new Error(this.pasteError);
+    this.sent.push([t, b]);
+  };
   activate = () => void (this.activated = true);
 }
 
@@ -101,19 +94,26 @@ describe("sendToClaude", () => {
     const h = host([shell, c1, c2]);
     expect(await sendToClaude(payload, h)).toBe("sent");
     expect(h.spawns).toBe(0);
-    expect(c1.sent).toEqual(["\x1b[200~@a.md#L1-2\r```\rx\ry\r```\r\x1b[201~"]);
+    expect(c1.sent).toEqual([["@a.md#L1-2\n```\nx\ny\n```\n", true]]);
     expect(c2.sent).toEqual([]);
     expect(shell.sent).toEqual([]);
     expect(c1.activated).toBe(true);
   });
 
-  it("never sends Enter: the paste ends inside the bracket", async () => {
+  it("sends LF, never CR: no Enter even if the mode went stale", async () => {
     const c = new FakeTab("claude");
     await sendToClaude(payload, host([c]));
-    const s = c.sent[0]!;
-    expect(s.endsWith("\x1b[201~")).toBe(true);
-    expect(s.slice(0, -"\x1b[201~".length).endsWith("\r")).toBe(true); // newline inside the paste, not a submit
+    expect(c.sent[0]![0]).not.toContain("\r");
     expect(c.sent).toHaveLength(1);
+  });
+
+  it("reports the core's refusal (foreground changed since the check)", async () => {
+    const c = new FakeTab("claude");
+    c.pasteError = "the terminal is no longer running claude; nothing was sent";
+    const h = host([c]);
+    expect(await sendToClaude(payload, h)).toBe("refused");
+    expect(h.notes[0]).toMatch(/no longer running claude/);
+    expect(c.activated).toBe(false);
   });
 
   it("never pastes into a terminal that is not running claude", async () => {
@@ -176,15 +176,15 @@ describe("sendToClaude", () => {
     expect(h.notes[0]).toMatch(/bracketed paste/);
   });
 
-  it("sanitises what it sends", () => {
+  it("sanitises what it sends", async () => {
     const c = new FakeTab("claude");
-    pasteInto(c, "a\x1b[201~\x1b]52;c;x\x07b\n", () => undefined);
-    expect(c.sent).toEqual(["\x1b[200~a]52;c;xb\r\x1b[201~"]);
+    await pasteInto(c, "a\x1b[201~\x1b]52;c;x\x07b\n", () => undefined);
+    expect(c.sent).toEqual([["a]52;c;xb\n", true]]);
   });
 
-  it("a single line without bracketed paste is typed without a newline", () => {
+  it("a single line without bracketed paste is sent unbracketed", async () => {
     const c = new FakeTab("claude", false);
-    expect(pasteInto(c, "one line", () => undefined)).toBe("sent");
-    expect(c.sent).toEqual(["one line"]);
+    expect(await pasteInto(c, "one line", () => undefined)).toBe("sent");
+    expect(c.sent).toEqual([["one line", false]]);
   });
 });

@@ -87,6 +87,43 @@ pub struct ZoteroConfig {
     pub export_path: Option<String>,
     /// Vault folder of literature notes.
     pub literature_dir: String,
+    /// Allow a `url` that is not on this machine (default: loopback only).
+    pub allow_remote: bool,
+    /// Set by the loader when Zotero is switched off (not a loopback `url`
+    /// without `allow_remote`); the message says why.
+    #[serde(skip)]
+    pub disabled: Option<String>,
+}
+
+/// Whether `url` points at this machine: host `localhost`, an address in
+/// `127.0.0.0/8` or `::1`. Anything unparseable is not loopback.
+#[must_use]
+pub fn is_loopback_url(url: &str) -> bool {
+    let u = url.trim();
+    let Some(rest) = u
+        .strip_prefix("http://")
+        .or_else(|| u.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Userinfo ends at the last '@': the host is what follows.
+    let hostport = auth.rsplit('@').next().unwrap_or("");
+    let host = if let Some(h) = hostport.strip_prefix('[') {
+        match h.split_once(']') {
+            Some((h, tail)) if tail.is_empty() || tail.starts_with(':') => h,
+            _ => return false,
+        }
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => false,
+    }
 }
 
 impl Default for ZoteroConfig {
@@ -95,6 +132,8 @@ impl Default for ZoteroConfig {
             url: "http://localhost:23119".to_owned(),
             export_path: None,
             literature_dir: "lit".to_owned(),
+            allow_remote: false,
+            disabled: None,
         }
     }
 }
@@ -284,6 +323,7 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # the Better BibTeX plug-in of the running Zotero on this machine; no API key.
 # [zotero]
 # url = "http://localhost:23119"
+# Only this machine is accepted unless you set: allow_remote = true
 # Better BibTeX auto-export (CSL JSON or BibTeX) used when Zotero is not running:
 # export_path = "/home/me/Zotero/library.json"
 # Folder of literature notes created from the citation card:
@@ -359,6 +399,15 @@ pub fn load_with(dir: &Path, prev: Option<&ConfigSnapshot>) -> ConfigSnapshot {
     };
     let (themes, user_themes) = load_themes(&dir.join(THEMES_DIR), prev, &mut warnings);
     dedupe_commands(&mut config, &mut warnings);
+    let z = &mut config.zotero;
+    if !z.allow_remote && !is_loopback_url(&z.url) {
+        let m = format!(
+            "zotero.url {:?} is not on this machine; Zotero is disabled (use localhost, or set zotero.allow_remote = true)",
+            z.url
+        );
+        warnings.push(format!("{CONFIG_FILE}: {m}"));
+        z.disabled = Some(m);
+    }
     ConfigSnapshot {
         config,
         keymap,
@@ -456,7 +505,7 @@ fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
     if let Some(toml::Value::Table(z)) = t.get("zotero") {
         unknown_keys(
             z,
-            &["url", "export_path", "literature_dir"],
+            &["url", "export_path", "literature_dir", "allow_remote"],
             "zotero.",
             name,
             out,
@@ -648,6 +697,55 @@ appearance = "light"
         assert_eq!(s.config.zotero.literature_dir, "refs");
         assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
         assert!(s.warnings[0].contains("zotero.bogus"));
+    }
+
+    #[test]
+    fn loopback_urls() {
+        for u in [
+            "http://localhost:23119",
+            "http://LOCALHOST",
+            "https://127.0.0.1:1/x",
+            "http://127.9.9.9",
+            "http://[::1]:23119/",
+            "http://user@localhost/",
+        ] {
+            assert!(is_loopback_url(u), "{u}");
+        }
+        for u in [
+            "http://example.com",
+            "http://localhost.evil.com",
+            "http://localhost@evil.com/",
+            "http://10.0.0.1",
+            "http://[::2]",
+            "http://0.0.0.0",
+            "ftp://localhost",
+            "localhost:23119",
+            "",
+        ] {
+            assert!(!is_loopback_url(u), "{u}");
+        }
+    }
+
+    #[test]
+    fn remote_zotero_url_is_disabled_unless_allowed() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "[zotero]\nurl = \"http://zotero.example.org:23119\"\n",
+        );
+        let s = load(d.path());
+        assert!(s.config.zotero.disabled.is_some());
+        assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
+        assert!(s.warnings[0].contains("Zotero is disabled"));
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "[zotero]\nurl = \"http://zotero.example.org:23119\"\nallow_remote = true\n",
+        );
+        let s = load(d.path());
+        assert!(s.config.zotero.disabled.is_none());
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
     }
 
     #[test]

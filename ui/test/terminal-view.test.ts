@@ -9,7 +9,7 @@ class RO { observe() {} unobserve() {} disconnect() {} }
 window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never;
 
 function fake() {
-  const calls = { open: [] as unknown[][], write: [] as unknown[][], resize: [] as unknown[][], ack: [] as unknown[][], close: [] as number[] };
+  const calls = { open: [] as unknown[][], write: [] as unknown[][], resize: [] as unknown[][], ack: [] as unknown[][], close: [] as number[], attach: [] as number[], paste: [] as unknown[][] };
   let push: (b: Uint8Array) => void = () => undefined;
   let next = 1;
   const b: TermBackend = {
@@ -23,6 +23,11 @@ function fake() {
     ack: async (...a) => void calls.ack.push(a),
     close: async (id) => void calls.close.push(id),
     foreground: async () => "zsh",
+    attach: async (id, onData) => {
+      calls.attach.push(id);
+      push = onData;
+    },
+    paste: async (...a) => void calls.paste.push(a),
   };
   return { b, calls, output: (s: string) => push(new TextEncoder().encode(s)) };
 }
@@ -86,11 +91,40 @@ describe("terminal panel", () => {
     setTermBackend(f.b);
     const tab = panel.newOutput("wc", "3 words\n");
     expect(tab.readOnly).toBe(true);
-    tab.sendInput("rm -rf /\r");
+    await expect(tab.pasteToClaude("rm -rf /\r", true)).rejects.toThrow();
     expect(f.calls.open).toEqual([]);
     expect(f.calls.write).toEqual([]);
     expect(await tab.foreground()).toBeNull();
     expect(host.querySelector(".xterm")).not.toBeNull();
+  });
+
+  it("pastes (Ctrl+Shift+V, middle click) are sanitised before xterm sees them", async () => {
+    const f = fake();
+    setTermBackend(f.b);
+    const tab = await panel.newPty();
+    const term = (tab as unknown as { term: { textarea: HTMLTextAreaElement } }).term;
+    const ev = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    ev.clipboardData = { getData: () => "ls\x1b[201~\x1b]0;x\x07\nrm -rf /\r\n" };
+    term.textarea.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    const sent = f.calls.write.map((c) => c[1] as string).join("");
+    expect(sent).not.toContain("\x1b");
+    expect(sent).toBe("ls]0;x\rrm -rf /\r");
+  });
+
+  it("re-attaching resets the pending acknowledgements and uses a new channel", async () => {
+    const f = fake();
+    setTermBackend(f.b);
+    const tab = (await panel.newPty()) as unknown as { reattach(): Promise<void> };
+    f.output("abc");
+    await tab.reattach();
+    expect(f.calls.attach).toEqual([1]);
+    await vi.advanceTimersByTimeAsync(200);
+    // The old pending count was dropped, so no ack for it is sent.
+    expect(f.calls.ack.reduce((n, a) => n + (a[1] as number), 0)).toBe(0);
+    f.output("de");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.calls.ack.reduce((n, a) => n + (a[1] as number), 0)).toBe(2);
   });
 
   it("a failed start removes the tab", async () => {

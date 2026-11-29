@@ -8,6 +8,10 @@ export interface TermBackend {
   resize(id: number, cols: number, rows: number): Promise<void>;
   /** Reports processed output bytes (flow control). */
   ack(id: number, bytes: number): Promise<void>;
+  /** Attaches a new output channel to a running terminal (resets flow control). */
+  attach(id: number, onData: (bytes: Uint8Array) => void): Promise<void>;
+  /** Pastes into a terminal if its foreground process is still `claude` (rejects otherwise). */
+  paste(id: number, text: string, bracketed: boolean): Promise<void>;
   close(id: number): Promise<void>;
   /** Name of the foreground process, if known. */
   foreground(id: number): Promise<string | null>;
@@ -30,6 +34,12 @@ export const tauriBackend: TermBackend = {
   write: (id, data, binary) => invoke("term_write", { id, data, binary }),
   resize: (id, cols, rows) => invoke("term_resize", { id, cols, rows }),
   ack: (id, bytes) => invoke("term_ack", { id, bytes }),
+  attach(id, onData) {
+    const ch = new Channel<unknown>();
+    ch.onmessage = (m) => onData(toBytes(m));
+    return invoke("term_attach", { id, onData: ch });
+  },
+  paste: (id, text, bracketed) => invoke("term_paste", { id, text, bracketed }),
   close: (id) => invoke("term_close", { id }),
   foreground: (id) => invoke<string | null>("term_foreground", { id }),
 };

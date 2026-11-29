@@ -117,6 +117,35 @@ mod commands {
         terminal::ack(&state, id, bytes)
     }
 
+    /// A new output channel for a running terminal (resets flow control).
+    #[tauri::command]
+    pub fn term_attach(
+        state: tauri::State<'_, Arc<state::AppState>>,
+        id: u32,
+        on_data: Channel<InvokeResponseBody>,
+    ) -> Result<(), UiError> {
+        terminal::attach(
+            &state,
+            id,
+            Box::new(move |bytes| {
+                if let Err(e) = on_data.send(InvokeResponseBody::Raw(bytes)) {
+                    eprintln!("yantt: cannot send terminal output: {e}");
+                }
+            }),
+        )
+    }
+
+    /// Pastes into a terminal if its foreground process is still `claude`.
+    #[tauri::command]
+    pub fn term_paste(
+        state: tauri::State<'_, Arc<state::AppState>>,
+        id: u32,
+        text: String,
+        bracketed: bool,
+    ) -> Result<(), UiError> {
+        terminal::paste(&state, id, &text, bracketed)
+    }
+
     #[tauri::command]
     pub fn term_close(
         state: tauri::State<'_, Arc<state::AppState>>,
@@ -143,6 +172,8 @@ macro_rules! handlers {
             commands::term_write,
             commands::term_resize,
             commands::term_ack,
+            commands::term_attach,
+            commands::term_paste,
             commands::term_close,
             commands::term_foreground
             $(, $extra)*

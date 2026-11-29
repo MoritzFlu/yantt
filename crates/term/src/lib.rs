@@ -16,6 +16,9 @@
 //!
 //! Close: SIGHUP to the process group, SIGKILL after [`KILL_AFTER`], then reap.
 
+mod paste;
+pub use paste::{paste_bytes, sanitise_paste};
+
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use std::io::{Read, Write};
@@ -89,6 +92,21 @@ pub trait Pty: Send + Sync {
     fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()>;
     /// Reports that the UI has processed `bytes` of output.
     fn ack(&self, bytes: usize);
+    /// Forgets all unacknowledged output (the UI attached a new output channel,
+    /// so acknowledgements for the old one will never arrive).
+    fn reset_flow(&self);
+    /// Writes `bytes` only if the foreground process is named `program`, the
+    /// check and the write being atomic with respect to other writes.
+    ///
+    /// # Errors
+    /// Fails if the terminal is closed.
+    fn write_if_foreground(&self, program: &str, bytes: &[u8]) -> std::io::Result<bool> {
+        if self.foreground_process_name().as_deref() != Some(program) {
+            return Ok(false);
+        }
+        self.write(bytes)?;
+        Ok(true)
+    }
     /// Name (`/proc/<pid>/comm`) of the foreground process of the terminal.
     fn foreground_process_name(&self) -> Option<String>;
     /// Starts the kill sequence on a thread of its own (idempotent).
@@ -313,9 +331,18 @@ fn emitter_loop(rx: &mpsc::Receiver<Vec<u8>>, s: &Shared, mut sink: Sink) {
 
 /// The kill sequence: SIGHUP (and SIGCONT, for a stopped group), wait for the
 /// group to end, SIGKILL after `KILL_AFTER`, wait for the leader to be reaped.
+///
+/// PID reuse: once the leader is reaped its pid (and so the group id) may in
+/// theory be reused by an unrelated group before we signal it. The window is
+/// tiny (the pid space must wrap in milliseconds); we narrow it by signalling
+/// the group before the leader is reaped whenever possible, and by skipping
+/// `killpg` when the leader is already reaped and the group is empty.
 fn kill_sequence(s: &Shared) {
     let group_gone = |pid: Pid| test_kill_process_group(pid).is_err();
     if let Some(pid) = s.pid {
+        if s.exited().is_some() && group_gone(pid) {
+            return;
+        }
         let _ = kill_process_group(pid, Signal::HUP);
         let _ = kill_process_group(pid, Signal::CONT);
         let t = Instant::now();
@@ -360,6 +387,25 @@ impl Pty for RealPty {
         let mut n = lock(&self.shared.flow.inflight);
         *n = n.saturating_sub(bytes);
         self.shared.flow.cv.notify_all();
+    }
+
+    fn reset_flow(&self) {
+        *lock(&self.shared.flow.inflight) = 0;
+        self.shared.flow.cv.notify_all();
+    }
+
+    fn write_if_foreground(&self, program: &str, bytes: &[u8]) -> std::io::Result<bool> {
+        // The input lock is the write lock: no other write interleaves with the check.
+        let g = lock(&self.input);
+        let tx = g
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("terminal closed"))?;
+        if self.foreground_process_name().as_deref() != Some(program) {
+            return Ok(false);
+        }
+        tx.send(bytes.to_vec())
+            .map_err(|_| std::io::Error::other("terminal closed"))?;
+        Ok(true)
     }
 
     fn foreground_process_name(&self) -> Option<String> {

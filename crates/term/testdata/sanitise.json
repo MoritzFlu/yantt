@@ -1,0 +1,13 @@
+[
+  ["plain text", "a b\tc\nd", "a b\tc\nd"],
+  ["ESC sequences lose the ESC", "x\u001b[31my\u001b]0;t\u0007z", "x[31my]0;tz"],
+  ["C0 controls", "a\u0000b\u0001c\u0008d\u000be\u000cf\u000eg\u001fh", "abcdefgh"],
+  ["CRLF becomes LF, lone CR is dropped", "a\r\nb\rc", "a\nbc"],
+  ["DEL", "a\u007fb", "ab"],
+  ["C1 controls", "a\u0080b\u009bc\u009fd e", "abcd e"],
+  ["paste end marker with ESC", "a\u001b[201~echo pwned\r", "aecho pwned"],
+  ["paste end marker without ESC", "a[201~b[200~c", "abc"],
+  ["marker assembled by removal", "[20[201~1~x", "x"],
+  ["nested markers", "[2[200~0[201~1~", ""],
+  ["unicode kept", "Grüße 😀 日本", "Grüße 😀 日本"]
+]

@@ -1,5 +1,6 @@
 import { activeEditor, lastFocusedPath } from "../editor/controllers";
 import { commands } from "../registry";
+import { sanitisePaste } from "../terminal/sanitise";
 import { toast, toastError } from "../shell/toast";
 import { showTerminal, terminalPanel, type TerminalTab } from "../views/terminal";
 
@@ -7,25 +8,7 @@ import { showTerminal, terminalPanel, type TerminalTab } from "../views/terminal
 export const PASTE_MODE_TIMEOUT_MS = 5000;
 const POLL_MS = 50;
 
-const PASTE_START = "\x1b[200~";
-const PASTE_END = "\x1b[201~";
-
-/**
- * Makes `text` safe to paste into a terminal: removes ESC, C0 controls except tab
- * and newline (CRLF becomes LF; a lone CR is dropped), DEL, the C1 controls
- * U+0080..U+009F and the bracketed-paste markers (`[200~`, `[201~`, with or
- * without their ESC, also when removing one assembles another). Invariant 20.
- */
-export function sanitisePaste(text: string): string {
-  let s = text.replace(/\r\n/g, "\n");
-  // eslint-disable-next-line no-control-regex
-  s = s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
-  for (let prev = ""; prev !== s; ) {
-    prev = s;
-    s = s.replace(/\[20[01]~/g, "");
-  }
-  return s;
-}
+export { sanitisePaste };
 
 /** Line numbers (1-based, inclusive) of a selection; a selection that ends at a line start stops before it. */
 export function lineRange(doc: { lineAt(pos: number): { number: number; from: number } }, from: number, to: number): [number, number] {
@@ -57,22 +40,29 @@ export interface SendHost {
 
 export type SendResult = "sent" | "refused" | "timeout" | "failed";
 
-/** Pastes sanitised `payload` into `tab`; never sends Enter. */
-export function pasteInto(tab: TerminalTab, payload: string, notify: (m: string) => void): SendResult {
+/**
+ * Pastes `payload` into `tab` through the core (`term_paste`), which sanitises it
+ * again and writes only if the foreground process is still `claude` (invariant 21).
+ * Never sends Enter. A multi-line payload is refused here unless bracketed paste is on.
+ */
+export async function pasteInto(tab: TerminalTab, payload: string, notify: (m: string) => void): Promise<SendResult> {
   const clean = sanitisePaste(payload);
-  if (tab.bracketedPaste()) {
-    tab.sendInput(`${PASTE_START}${clean.replace(/\n/g, "\r")}${PASTE_END}`);
-    return "sent";
-  }
-  if (clean.includes("\n")) {
+  const bracketed = tab.bracketedPaste();
+  if (!bracketed && clean.includes("\n")) {
     notify("This terminal has not enabled bracketed paste, so a multi-line selection is not sent.");
     return "refused";
   }
-  tab.sendInput(clean);
-  return "sent";
+  try {
+    await tab.pasteToClaude(clean, bracketed);
+    return "sent";
+  } catch (e) {
+    notify(`Not sent to Claude: ${e instanceof Error ? e.message : String((e as { message?: unknown } | null)?.message ?? e)}`);
+    return "refused";
+  }
 }
 
 async function findClaude(tabs: TerminalTab[]): Promise<TerminalTab | null> {
+  // Advisory only: the core re-checks under the write lock when pasting.
   for (const t of tabs) {
     if (t.readOnly || t.ended) continue;
     if ((await t.foreground()) === "claude") return t;
@@ -103,7 +93,7 @@ export async function sendToClaude(payload: string, host: SendHost): Promise<Sen
       await host.sleep(POLL_MS);
     }
   }
-  const r = pasteInto(target, payload, host.notify);
+  const r = await pasteInto(target, payload, host.notify);
   if (r === "sent") host.reveal(target);
   return r;
 }

@@ -243,6 +243,63 @@ fn unacknowledged_output_stalls_the_child() {
 }
 
 #[test]
+fn reset_flow_recovers_from_lost_acks() {
+    let d = tempfile::tempdir().unwrap();
+    let (tx, rx) = channel();
+    let p = spawn(
+        &opts(
+            &["sh", "-c", "yes y | head -c 5000000; echo DONE"],
+            d.path(),
+        ),
+        Box::new(move |e| drop(tx.send(e))),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut got = 0usize;
+    while let Ok(Event::Data(d)) = rx.try_recv() {
+        got += d.len();
+    }
+    assert!(got >= HIGH_WATER, "stalled at the high-water mark: {got}");
+    // The acknowledgements of the old channel are lost; a re-attach resets the accounting.
+    p.reset_flow();
+    let mut tail = String::new();
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(20) && !tail.contains("DONE") {
+        if let Ok(Event::Data(d)) = rx.recv_timeout(Duration::from_millis(100)) {
+            tail = format!(
+                "{}{}",
+                &tail[tail.len().saturating_sub(16)..],
+                String::from_utf8_lossy(&d)
+            );
+            p.ack(d.len());
+        }
+    }
+    assert!(tail.contains("DONE"));
+}
+
+#[test]
+fn write_if_foreground_checks_the_program() {
+    let d = tempfile::tempdir().unwrap();
+    let (tx, rx) = channel();
+    let p = spawn(
+        &opts(&["cat"], d.path()),
+        Box::new(move |e| drop(tx.send(e))),
+    )
+    .unwrap();
+    let t = Instant::now();
+    while p.foreground_process_name().as_deref() != Some("cat") {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!p.write_if_foreground("claude", b"no\n").unwrap());
+    assert!(p.write_if_foreground("cat", b"yes\n").unwrap());
+    let got = read_until(&p, &rx, |s| s.contains("yes"));
+    assert!(!got.contains("no"), "{got}");
+    p.close();
+    p.wait_closed();
+}
+
+#[test]
 fn batches_are_bounded() {
     let d = tempfile::tempdir().unwrap();
     let (p, rx) = start(&["sh", "-c", "head -c 500000 /dev/zero"], d.path());

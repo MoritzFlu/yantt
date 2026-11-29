@@ -31,9 +31,15 @@ pub type OutputFn = Box<dyn Fn(Vec<u8>) + Send + Sync>;
 
 /// The open terminals.
 pub struct Terminals {
-    map: Arc<std::sync::Mutex<HashMap<u32, Arc<dyn Pty>>>>,
+    map: Arc<std::sync::Mutex<HashMap<u32, Entry>>>,
     next: AtomicU32,
     spawner: std::sync::Mutex<Arc<Spawner>>,
+}
+
+/// An open terminal: the PTY and the (swappable) receiver of its output.
+struct Entry {
+    pty: Arc<dyn Pty>,
+    out: Arc<std::sync::Mutex<OutputFn>>,
 }
 
 impl Default for Terminals {
@@ -62,7 +68,7 @@ impl Terminals {
     fn get(&self, id: u32) -> Result<Arc<dyn Pty>, UiError> {
         lock(&self.map)
             .get(&id)
-            .cloned()
+            .map(|e| Arc::clone(&e.pty))
             .ok_or_else(|| err(UiErrorKind::NotFound, format!("no terminal {id}")))
     }
 
@@ -78,7 +84,7 @@ impl Terminals {
 
     /// Closes every terminal and waits until their processes are gone (app exit).
     pub fn shutdown(&self) {
-        let all: Vec<_> = lock(&self.map).drain().map(|(_, p)| p).collect();
+        let all: Vec<_> = lock(&self.map).drain().map(|(_, e)| e.pty).collect();
         for p in &all {
             p.close();
         }
@@ -115,11 +121,13 @@ pub fn open(
     let id = t.next.fetch_add(1, Ordering::SeqCst);
     let emit = app.emitter();
     let map = Arc::clone(&t.map);
+    let out = Arc::new(std::sync::Mutex::new(out));
+    let sink_out = Arc::clone(&out);
     let sink: Sink = Box::new(move |e| match e {
-        Event::Data(bytes) => out(bytes),
+        Event::Data(bytes) => (*lock(&sink_out))(bytes),
         Event::Exit(code) => {
-            if let Some(p) = lock(&map).remove(&id) {
-                p.close();
+            if let Some(e) = lock(&map).remove(&id) {
+                e.pty.close();
             }
             emit(CoreEvent::TermExited { id, code });
         }
@@ -141,7 +149,7 @@ pub fn open(
             format!("cannot start the terminal: {e}"),
         )
     })?;
-    map.insert(id, pty);
+    map.insert(id, Entry { pty, out });
     Ok(id)
 }
 
@@ -173,13 +181,58 @@ pub fn resize(app: &AppState, id: u32, cols: u16, rows: u16) -> Result<(), UiErr
         .map_err(|e| err(UiErrorKind::Command, e.to_string()))
 }
 
-/// Reports `bytes` of output as processed by the UI (flow control).
+/// Reports `bytes` of output as processed by the UI (flow control). An
+/// acknowledgement for a terminal that is gone (late, from a closed tab) is ignored.
+///
+/// # Errors
+/// Never.
+#[allow(clippy::unnecessary_wraps)]
+pub fn ack(app: &AppState, id: u32, bytes: usize) -> Result<(), UiError> {
+    if let Ok(p) = app.terminals.get(id) {
+        p.ack(bytes);
+    }
+    Ok(())
+}
+
+/// The UI attached a new output channel to a running terminal (for example
+/// after a reload): output goes to `out` from now on and the unacknowledged
+/// byte count is reset, since the old channel's acknowledgements are lost.
 ///
 /// # Errors
 /// Unknown terminal.
-pub fn ack(app: &AppState, id: u32, bytes: usize) -> Result<(), UiError> {
-    app.terminals.get(id)?.ack(bytes);
+pub fn attach(app: &AppState, id: u32, out: OutputFn) -> Result<(), UiError> {
+    let (pty, slot) = {
+        let m = lock(&app.terminals.map);
+        let e = m
+            .get(&id)
+            .ok_or_else(|| err(UiErrorKind::NotFound, format!("no terminal {id}")))?;
+        (Arc::clone(&e.pty), Arc::clone(&e.out))
+    };
+    *lock(&slot) = out;
+    pty.reset_flow();
     Ok(())
+}
+
+/// Pastes `text` (sanitised, bracketed if `bracketed`) into a terminal whose
+/// foreground process is `claude`; checked and written under the terminal's
+/// write lock (invariant 21), so a process change since the UI looked cannot
+/// receive it. Never sends Enter.
+///
+/// # Errors
+/// Unknown terminal, foreground is not `claude`, or a multi-line paste while
+/// bracketed paste is not known to be on.
+pub fn paste(app: &AppState, id: u32, text: &str, bracketed: bool) -> Result<(), UiError> {
+    let pty = app.terminals.get(id)?;
+    let bytes =
+        yantt_term::paste_bytes(text, bracketed).map_err(|m| err(UiErrorKind::Command, m))?;
+    match pty.write_if_foreground("claude", &bytes) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(err(
+            UiErrorKind::Command,
+            "the terminal is no longer running claude; nothing was sent",
+        )),
+        Err(e) => Err(err(UiErrorKind::Command, e.to_string())),
+    }
 }
 
 /// Closes a terminal (SIGHUP, SIGKILL after 2 s); it is gone at once for the UI.
@@ -187,10 +240,10 @@ pub fn ack(app: &AppState, id: u32, bytes: usize) -> Result<(), UiError> {
 /// # Errors
 /// Unknown terminal.
 pub fn close(app: &AppState, id: u32) -> Result<(), UiError> {
-    let p = lock(&app.terminals.map)
+    let e = lock(&app.terminals.map)
         .remove(&id)
         .ok_or_else(|| err(UiErrorKind::NotFound, format!("no terminal {id}")))?;
-    p.close();
+    e.pty.close();
     Ok(())
 }
 
@@ -216,6 +269,7 @@ mod tests {
         size: Mutex<(u16, u16)>,
         acked: Mutex<usize>,
         closed: Mutex<bool>,
+        resets: Mutex<u32>,
         fg: Mutex<Option<String>>,
     }
 
@@ -230,6 +284,9 @@ mod tests {
         }
         fn ack(&self, n: usize) {
             *self.acked.lock().unwrap() += n;
+        }
+        fn reset_flow(&self) {
+            *self.resets.lock().unwrap() += 1;
         }
         fn foreground_process_name(&self) -> Option<String> {
             self.fg.lock().unwrap().clone()
@@ -332,6 +389,62 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|e| matches!(e, CoreEvent::TermExited { .. }))
+        );
+        // A late ack for the closed terminal is ignored, not an error.
+        ack(&a, id, 5).unwrap();
+        assert_eq!(*fake.acked.lock().unwrap(), 1000);
+    }
+
+    #[test]
+    fn attach_swaps_the_channel_and_resets_flow() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, fake, sinks, _l) = app_with_fake(d.path());
+        open_vault(&a, d.path());
+        let old: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let new: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let o = Arc::clone(&old);
+        let id = open(
+            &a,
+            None,
+            80,
+            24,
+            Box::new(move |b| o.lock().unwrap().extend(b)),
+        )
+        .unwrap();
+        let n = Arc::clone(&new);
+        attach(&a, id, Box::new(move |b| n.lock().unwrap().extend(b))).unwrap();
+        assert_eq!(*fake.resets.lock().unwrap(), 1);
+        (sinks.lock().unwrap().remove(0).1)(Event::Data(b"x".to_vec()));
+        assert!(old.lock().unwrap().is_empty());
+        assert_eq!(*new.lock().unwrap(), b"x");
+        assert_eq!(
+            attach(&a, 99, Box::new(|_| {})).unwrap_err().kind,
+            UiErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn paste_rechecks_the_foreground_process() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, fake, _s, _l) = app_with_fake(d.path());
+        open_vault(&a, d.path());
+        let id = open(&a, None, 80, 24, Box::new(|_| {})).unwrap();
+        // The UI saw claude, but the foreground changed: refused, nothing written.
+        *fake.fg.lock().unwrap() = Some("bash".into());
+        assert!(paste(&a, id, "hi", true).is_err());
+        assert!(fake.writes.lock().unwrap().is_empty());
+        *fake.fg.lock().unwrap() = Some("claude".into());
+        paste(&a, id, "a\x1b[201~\nb\r\n", true).unwrap();
+        assert_eq!(*fake.writes.lock().unwrap(), b"\x1b[200~a\nb\n\x1b[201~");
+        fake.writes.lock().unwrap().clear();
+        // Multi-line without known bracketed mode: refused; single line: plain, no newline.
+        assert!(paste(&a, id, "a\nb", false).is_err());
+        assert!(fake.writes.lock().unwrap().is_empty());
+        paste(&a, id, "one", false).unwrap();
+        assert_eq!(*fake.writes.lock().unwrap(), b"one");
+        assert_eq!(
+            paste(&a, 99, "x", true).unwrap_err().kind,
+            UiErrorKind::NotFound
         );
     }
 

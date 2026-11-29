@@ -317,11 +317,25 @@ terminal roles (live on `themeChanged`), a debounced resize, and terminals are n
 restored after a restart (D44). Key policy (D49): a focused terminal receives every
 key except Ctrl+Shift+* and keys of commands flagged `global` (palette, quick
 open). "Claude: Send Selection" (Ctrl+Alt+L) builds `@path#La-b` plus the fenced
-selection, sanitises it and pastes it as a bracketed paste (`\n` becomes `\r`) into
+selection, sanitises it and pastes it as a bracketed paste (newlines stay LF) through `term_paste` into
 the most recently focused terminal running `claude`; otherwise it starts `claude`
 in a new terminal and pastes once the program has enabled bracketed paste (5 s
 limit, then a toast and nothing is sent). Without bracketed paste a multi-line
 send is refused. Enter is never sent.
+
+Review fixes (M5). `term_paste{id, text, bracketed}` re-checks, under the
+terminal's write lock, that the foreground process is `claude` and refuses
+otherwise, so a process change after the UI looked cannot receive the paste; it
+sanitises again in Rust (`yantt_term::sanitise_paste`, same table as the TS
+sanitiser, `crates/term/testdata/sanitise.json`) and sends LF, so a stale-mode
+paste into a shell that does not bracket cannot press Enter. Ordinary pastes
+(Ctrl+Shift+V, middle click) are intercepted in the capture phase and sanitised
+before `term.paste`. `term_attach` swaps the output channel and resets the
+unacknowledged count (lost acks cannot stall a terminal); acks for closed
+terminals are ignored. `zotero.url` must be loopback unless
+`zotero.allow_remote = true` (else a config warning and Zotero is off); the cache
+file is 0600 in a 0700 directory. `kill_sequence` documents the PID-reuse window.
+Status: M5 implemented on branch `m5-terminal-zotero`; review fixes applied.
 
 ## Git, Overleaf and provenance (M4)
 **Invariants.** Shared repositories are never committed or pushed automatically

@@ -59,12 +59,15 @@ fn expand_home(p: &str) -> PathBuf {
 }
 
 /// The library, configured from the current `[zotero]` settings.
-fn library(app: &AppState) -> Arc<Library> {
+fn library(app: &AppState) -> Result<Arc<Library>, UiError> {
     let z = lock(&app.config).config.zotero.clone();
+    if let Some(why) = z.disabled {
+        return Err(err(UiErrorKind::Command, why));
+    }
     let mut cfg = LibraryConfig::new(&z.url, z.export_path.as_deref().map(expand_home));
     cfg.cache_path = lock(&app.cite.cache_path).clone();
     app.cite.lib.configure(cfg);
-    Arc::clone(&app.cite.lib)
+    Ok(Arc::clone(&app.cite.lib))
 }
 
 fn item(e: Entry) -> CiteItem {
@@ -95,7 +98,13 @@ fn zerr(e: &ZError) -> UiError {
 pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     match cmd {
         Cmd::CiteSearch { query, limit } => {
-            let lib = library(app);
+            let Ok(lib) = library(app) else {
+                return Ok(Reply::CiteResults {
+                    items: Vec::new(),
+                    source: CiteSource::Zotero,
+                    offline: true,
+                });
+            };
             if lib.has_data() {
                 lib.refresh_in_background(REFRESH_GAP, |_| {});
             } else {
@@ -109,7 +118,12 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             })
         }
         Cmd::CiteInfo { citekey } => {
-            let lib = library(app);
+            let Ok(lib) = library(app) else {
+                return Ok(Reply::CiteInfo {
+                    item: None,
+                    offline: true,
+                });
+            };
             let found = lib.info(&citekey);
             Ok(Reply::CiteInfo {
                 item: found.map(item),
@@ -134,7 +148,7 @@ pub(crate) fn is_cite_cmd(cmd: &Cmd) -> bool {
 }
 
 fn open_pdf(app: &AppState, citekey: &str) -> Result<Reply, UiError> {
-    let lib = library(app);
+    let lib = library(app)?;
     let atts = lib.pdf_attachments(citekey).map_err(|e| zerr(&e))?;
     let uri = atts.iter().find_map(|a| a.open_uri(None)).ok_or_else(|| {
         err(
@@ -268,7 +282,7 @@ fn literature_note(app: &AppState, citekey: &str) -> Result<Reply, UiError> {
             created: false,
         });
     }
-    let entry = library(app).info(citekey).ok_or_else(|| {
+    let entry = library(app)?.info(citekey).ok_or_else(|| {
         err(
             UiErrorKind::NotFound,
             format!("unknown citation key {citekey}"),

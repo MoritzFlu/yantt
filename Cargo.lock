@@ -5911,6 +5911,7 @@ version = "0.1.0"
 dependencies = [
  "portable-pty",
  "rustix",
+ "serde_json",
  "tempfile",
 ]
 
