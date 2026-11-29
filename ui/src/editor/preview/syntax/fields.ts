@@ -5,6 +5,7 @@ import type { Syntax } from "../../../registry";
 import { onTodoSettings, statusColourName } from "../../../todo/settings";
 import { colourVar } from "../../../todo/model";
 import type { PreviewFeature } from "../feature";
+import { hide } from "../helpers";
 import { refreshPreview } from "../refresh";
 
 /** `[key:: value]` split into its parts (the parser guarantees the shape). */
@@ -63,6 +64,25 @@ export const fieldSyntax: Syntax = {
   },
 };
 
+/** The block id the tracker appends to a task's first line: ` ^t-k3x7ab`. */
+const BLOCK_ID = /\s\^t-[a-z2-7]{6}\s*$/;
+
+/**
+ * Hides the task's block id (` ^t-k3x7ab`, D64) in live preview: a plain `Decoration.replace`, so
+ * the text stays in the document and comes back with the rest of the line when the selection
+ * touches it (D9).
+ */
+export const taskIdSyntax: Syntax = {
+  id: "task-id",
+  nodes: ["Task"],
+  decorate(n, ctx) {
+    const line = ctx.state.doc.lineAt(n.from);
+    const m = BLOCK_ID.exec(line.text);
+    if (!m || ctx.revealed(line.from, line.to)) return [];
+    return [hide.range(line.from + m.index, line.to)];
+  },
+};
+
 /** Redraws the chips when the statuses (their colours) change. */
 const refresher = ViewPlugin.fromClass(
   class {
@@ -78,4 +98,4 @@ const refresher = ViewPlugin.fromClass(
   },
 );
 
-export const fieldFeature: PreviewFeature = { syntaxes: [fieldSyntax], extensions: [refresher] };
+export const fieldFeature: PreviewFeature = { syntaxes: [fieldSyntax, taskIdSyntax], extensions: [refresher] };

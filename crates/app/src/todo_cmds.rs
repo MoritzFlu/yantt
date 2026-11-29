@@ -22,6 +22,8 @@ pub(crate) fn is_todo_cmd(cmd: &Cmd) -> bool {
             | Cmd::TodoSchedule { .. }
             | Cmd::TodoEdit { .. }
             | Cmd::TodoDelete { .. }
+            | Cmd::CreateNotesConfig
+            | Cmd::TodoInsertAt { .. }
             | Cmd::TodoMove { .. }
             | Cmd::TodoGroupCreate { .. }
             | Cmd::TodoGroupRename { .. }
@@ -138,6 +140,20 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             text,
         },
         Cmd::TodoDelete { target, expect } => Request::TodoDelete { target, expect },
+        Cmd::CreateNotesConfig => Request::CreateNotesConfig,
+        Cmd::TodoInsertAt {
+            path,
+            expect,
+            line,
+            block,
+            after_id,
+        } => Request::TodoInsertAt {
+            path,
+            expect,
+            line,
+            block,
+            after_id,
+        },
         Cmd::TodoMove {
             target,
             expect,

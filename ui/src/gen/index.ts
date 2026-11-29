@@ -33,6 +33,7 @@ export type { TodoGroup } from "./TodoGroup";
 export type { TodoItem } from "./TodoItem";
 export type { TodoQuery } from "./TodoQuery";
 export type { TodoRef } from "./TodoRef";
+export type { TodoRemoved } from "./TodoRemoved";
 export type { TodoSettings } from "./TodoSettings";
 export type { TodoStatus } from "./TodoStatus";
 export type { TodoWrite } from "./TodoWrite";

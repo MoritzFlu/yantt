@@ -25,8 +25,8 @@ use crate::error::OpsError;
 use crate::{OpsCtx, Request, Response, Writes};
 use std::sync::atomic::{AtomicU64, Ordering};
 use yantt_core_types::{
-    CivilDate, ContentHash, TodoCategory, TodoRef, TodoSettings, TodoStatus, TodoWrite, VaultPath,
-    is_slug, parse_when, slugify,
+    CivilDate, ContentHash, TodoCategory, TodoRef, TodoRemoved, TodoSettings, TodoStatus,
+    TodoWrite, VaultPath, is_slug, parse_when, slugify,
 };
 use yantt_index::extract::{Task, TaskLine, identity};
 use yantt_index::todo as view;
@@ -135,6 +135,22 @@ pub(crate) fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Respons
             }))
         }
         Request::TodoDelete { target, expect } => wrote(delete(ctx, &s, &target, expect)),
+        Request::CreateNotesConfig => wrote(create_config(ctx)),
+        Request::TodoInsertAt {
+            path,
+            expect,
+            line,
+            block,
+            after_id,
+        } => wrote(insert_at(
+            ctx,
+            &s,
+            &path,
+            expect,
+            line,
+            &block,
+            after_id.as_deref(),
+        )),
         Request::TodoMove {
             target,
             expect,
@@ -239,6 +255,7 @@ fn written(
         changed,
         written: if changed { vec![path.clone()] } else { vec![] },
         removed: vec![],
+        removed_block: None,
     }
 }
 
@@ -582,9 +599,99 @@ fn delete<F: Fs>(
         .iter()
         .find(|t| t.line == line)
         .and_then(|t| t.id.clone());
-    let new_text = without_block(&n, line, block_end(&n, line));
+    let end = block_end(&n, line);
+    let removed = TodoRemoved {
+        line,
+        block: block_lines(&n, line, end),
+        after_id: n
+            .facts
+            .tasks
+            .iter()
+            .rev()
+            .find(|t| t.top_level() && t.line < line)
+            .and_then(|t| t.id.clone()),
+    };
+    let new_text = without_block(&n, line, end);
     let hash = write_text(ctx, &path, &n, &new_text)?;
-    Ok(written(&path, hash, 0, id, true))
+    let mut w = written(&path, hash, 0, id, true);
+    w.removed_block = Some(removed);
+    Ok(w)
+}
+
+/// Creates `.notes.toml` (the settings file) with the commented defaults. A create under
+/// compare-and-swap: a file that exists, however it got there, is never touched.
+fn create_config<F: Fs>(ctx: &OpsCtx<'_, F>) -> Result<TodoWrite, OpsError> {
+    let path = VaultPath::from_rel(yantt_config::notes::NOTES_FILE)
+        .map_err(|e| OpsError::invalid(e.to_string()))?;
+    let mut w = Writes::default();
+    let r = w.write(
+        ctx,
+        &path,
+        None,
+        yantt_config::notes::DEFAULT_FILE.as_bytes(),
+    );
+    w.settle(ctx);
+    match r {
+        Ok(hash) => Ok(written(&path, hash, 0, None, true)),
+        Err(OpsError::Stale { .. }) => Err(OpsError::Conflict {
+            msg: format!("{} exists", path.as_str()),
+        }),
+        Err(e) => Err(e),
+    }
+}
+
+/// The undo of a delete: puts `block` back before `line` if the file is as the delete
+/// left it. If it changed, after the task `after_id` (below its continuation lines), or at
+/// the end of the file; the returned line tells where it went.
+fn insert_at<F: Fs>(
+    ctx: &OpsCtx<'_, F>,
+    s: &TodoSettings,
+    path: &VaultPath,
+    expect: ContentHash,
+    line: u32,
+    block: &[String],
+    after_id: Option<&str>,
+) -> Result<TodoWrite, OpsError> {
+    check_group_file(s, path)?;
+    if block.is_empty() || block.iter().any(|l| l.contains(['\n', '\r'])) {
+        return Err(OpsError::invalid("the block must be non-empty lines"));
+    }
+    for _ in 0..RETRIES {
+        let n = ctx.load(path)?;
+        let exact = n.hash == expect && line >= 1 && line <= n.line_count();
+        let at = if exact {
+            Some(line)
+        } else {
+            after_id
+                .and_then(|id| {
+                    n.facts
+                        .tasks
+                        .iter()
+                        .find(|t| t.top_level() && t.id.as_deref() == Some(id))
+                })
+                .map(|t| block_end(&n, t.line) + 1)
+                .filter(|&k| k <= n.line_count())
+        };
+        let (text, placed) = match at {
+            Some(k) => {
+                let eol = n.eol();
+                let mut ins = normalize_eol(&block.join("\n"), eol);
+                ins.push_str(eol);
+                let a = n.line_start(k);
+                (format!("{}{ins}{}", &n.text()[..a], &n.text()[a..]), k)
+            }
+            None => with_block(&n, block, false),
+        };
+        match write_text(ctx, path, &n, &text) {
+            Ok(hash) => {
+                let id = TaskLine::parse(&block[0]).and_then(|t| t.id);
+                return Ok(written(path, hash, placed, id, true));
+            }
+            Err(OpsError::Stale { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(OpsError::Stale { current: None })
 }
 
 fn move_task<F: Fs>(
@@ -600,27 +707,42 @@ fn move_task<F: Fs>(
     if from_path == to_path {
         return Err(OpsError::invalid(format!("the task is already in {group}")));
     }
-    let src = load_expect(ctx, &from_path, expect)?;
+    let mut src = load_expect(ctx, &from_path, expect)?;
     let line = locate(&src, r, &Find::Exact)?;
     let end = block_end(&src, line);
     let mut head = TaskLine::parse(line_text(&src, line))
         .ok_or_else(|| OpsError::invalid(format!("line {line} is not a task")))?;
-    let orig_head = head.clone();
-    let orig_rest: Vec<String> = block_lines(&src, line, end).split_off(1);
     // The target must exist before anything is written.
     let tgt0 = ctx.load(&to_path).map_err(|e| match e {
         OpsError::NotFound { .. } => OpsError::not_found(format!("no group {group:?}")),
         e => e,
     })?;
-    let id = match head.id.clone() {
-        Some(id) => id,
-        None => {
-            let (a, b) = (ids_of(&src), ids_of(&tgt0));
-            new_id(&format!("{}:{line}", from_path.as_str()), &|c| {
-                a.contains(&c) || b.contains(&c)
-            })
+    // 0. A task without an id gets one in the source first (CAS), so that every later
+    // step, and a retry after a crash, finds the task by id on both sides.
+    if head.id.is_none() {
+        let (a, b) = (ids_of(&src), ids_of(&tgt0));
+        let id = new_id(&format!("{}:{line}", from_path.as_str()), &|c| {
+            a.contains(&c) || b.contains(&c)
+        });
+        let mut with_id = head.clone();
+        with_id.id = Some(id);
+        let (ls, ce, _) = bounds(&src, line);
+        let text = format!(
+            "{}{}{}",
+            &src.text()[..ls],
+            with_id.render(),
+            &src.text()[ce..]
+        );
+        write_text(ctx, &from_path, &src, &text)?;
+        if let Some(h) = ctx.todo_hook {
+            h("move: id written");
         }
-    };
+        src = ctx.load(&from_path)?;
+        head = with_id;
+    }
+    let orig_head = head.clone();
+    let orig_rest: Vec<String> = block_lines(&src, line, end).split_off(1);
+    let id = head.id.clone().unwrap_or_default();
     head.id = Some(id.clone());
     let mut lines = vec![head.render()];
     lines.extend(orig_rest.iter().cloned());
@@ -686,6 +808,7 @@ fn move_task<F: Fs>(
                     changed: true,
                     written: vec![to_path, from_path],
                     removed: vec![],
+                    removed_block: None,
                 });
             }
             Err(OpsError::Stale { .. }) => {}
@@ -795,6 +918,7 @@ fn group_rename<F: Fs>(
         changed: changed || !removed.is_empty(),
         written: out,
         removed,
+        removed_block: None,
     })
 }
 
@@ -834,5 +958,6 @@ fn group_delete<F: Fs>(
         changed: true,
         written: vec![],
         removed: vec![path],
+        removed_block: None,
     })
 }

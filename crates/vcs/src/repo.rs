@@ -239,6 +239,25 @@ mod tests {
     }
 
     #[test]
+    fn todo_and_unknown_tables_do_not_change_the_repo_map() {
+        let d = vault();
+        let repos = "[[repo]]\npath = \"thesis\"\nmode = \"shared\"\nkind = \"overleaf\"\n[[repo]]\npath = \"plain\"\nmode = \"backup\"\n";
+        let plain = RepoMap::parse(d.path(), repos, false).unwrap();
+        let extra = format!(
+            "{repos}\n[todo]\ndir = \"tasks\"\n[[todo.status]]\nname = \"waiting\"\ncategory = \"active\"\n\n[something-else]\na = 1\n"
+        );
+        let with = RepoMap::parse(d.path(), &extra, false).unwrap();
+        assert_eq!(with.repos(), plain.repos());
+        assert_eq!(with.repos().len(), 2);
+        // A broken todo table never breaks git: it only warns in the config crate.
+        let bad = format!("{repos}\n[todo]\nstatus = 3\n");
+        assert_eq!(
+            RepoMap::parse(d.path(), &bad, false).unwrap().repos(),
+            plain.repos()
+        );
+    }
+
+    #[test]
     fn rejects_bad_paths() {
         let d = vault();
         for (path, why) in [

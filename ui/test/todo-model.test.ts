@@ -20,6 +20,14 @@ describe("quick-add syntax", () => {
     expect(p("buy @Inbox").group?.id).toBe("inbox");
     expect(p("mail @bob about #hashtag").text).toBe("mail @bob about #hashtag");
   });
+  it("! and ^ words that are not dates stay text, like unknown @ and #", () => {
+    expect(p("fix !important bug").text).toBe("fix !important bug");
+    expect(p("x^2 and ^caret !wow").text).toBe("x^2 and ^caret !wow");
+    const r = p("a !important !tom ^+2w ^later");
+    expect(r).toMatchObject({ text: "a !important ^later", scheduled: "tom", due: "+2w" });
+    for (const d of ["today", "Friday", "+3d", "2026-12-03", "12-3", "3.12."]) expect(p(`x !${d}`).scheduled).toBe(d);
+    expect(p("x !13-40").scheduled).toBeNull();
+  });
   it("a lone prefix is text", () => {
     expect(p("wow ! ^ @ #").text).toBe("wow ! ^ @ #");
   });

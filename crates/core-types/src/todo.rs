@@ -200,6 +200,19 @@ pub struct TodoRef {
     pub key: Option<ContentHash>,
 }
 
+/// What a delete removed, enough to put it back exactly (`TodoInsertAt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TodoRemoved {
+    /// 1-based line the block started at.
+    pub line: u32,
+    /// The lines of the task and its continuation lines, without line terminators.
+    pub block: Vec<String>,
+    /// Block id of the closest task above the removed one (the fallback anchor).
+    pub after_id: Option<String>,
+}
+
 /// Result of a task or group write.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -219,6 +232,9 @@ pub struct TodoWrite {
     pub written: Vec<VaultPath>,
     /// Files removed.
     pub removed: Vec<VaultPath>,
+    /// For a task deletion: what was removed.
+    #[serde(default)]
+    pub removed_block: Option<TodoRemoved>,
 }
 
 /// Colour names a status or group may use: the `task.<name>` roles of every theme.

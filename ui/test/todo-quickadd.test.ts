@@ -74,10 +74,39 @@ describe("quick-add popover", () => {
     expect(chips()).toEqual(["@inbox"]);
   });
 
-  it("a date word that is not a date blocks Enter and is flagged", async () => {
+  it("a word after ! that is no date is plain text and does not block", async () => {
     openQuickAdd({}, store);
     await type("Call !someday");
-    expect(chips()).toContain("!someday: not a date");
+    expect(chips()).toEqual(["@inbox"]);
+    key("Enter");
+    await flush();
+    expect(fake.writes[0]).toMatchObject({ data: { text: "Call !someday", scheduled: null } });
+  });
+
+  it("two Enters in a row add once", async () => {
+    openQuickAdd({}, store);
+    await type("once");
+    key("Enter");
+    key("Enter");
+    await flush();
+    expect(fake.writes.filter((w) => w.type === "todoAdd")).toHaveLength(1);
+  });
+
+  it("after a failed add the next Enter works again", async () => {
+    openQuickAdd({}, store);
+    await type("retry");
+    fake.failWith = { kind: "io", message: "io: disk full" };
+    key("Enter");
+    await flush();
+    key("Enter");
+    await flush();
+    expect(fake.writes.filter((w) => w.type === "todoAdd")).toHaveLength(2);
+  });
+
+  it("a date-shaped word the core rejects blocks Enter and is flagged", async () => {
+    openQuickAdd({}, store);
+    await type("Call !2-30");
+    expect(chips()).toContain("!2-30: not a date");
     key("Enter");
     await flush();
     expect(fake.writes).toHaveLength(0);

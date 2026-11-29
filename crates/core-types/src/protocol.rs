@@ -301,6 +301,19 @@ pub enum Cmd {
         target: TodoRef,
         expect: ContentHash,
     },
+    /// Create `.notes.toml` with the commented default `[todo]` section. Never overwrites:
+    /// an existing file is a conflict. Replies `todoWritten`.
+    CreateNotesConfig,
+    /// Put a deleted task back (the undo of `todoDelete`): inserts `block` before `line` if
+    /// the file still has the hash `expect`, else after the task `afterId` (or at the end).
+    /// Replies `todoWritten` with the line it landed on.
+    TodoInsertAt {
+        path: VaultPath,
+        expect: ContentHash,
+        line: u32,
+        block: Vec<String>,
+        after_id: Option<String>,
+    },
     /// Move a task to another group (insert there, then delete here). A source that
     /// went stale is re-located by id; if that fails the task exists in both groups
     /// and the call fails with `duplicate`. Replies `todoWritten`.

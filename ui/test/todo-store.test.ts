@@ -83,15 +83,28 @@ describe("TodoStore", () => {
     expect(toasts()[0]).toMatch(/not touched/);
   });
 
-  it("delete offers Undo, which adds the task again in its group", async () => {
+  it("delete offers Undo, which puts the exact block back at its line (CAS on the hash after the delete)", async () => {
     const t = store.items[1]!;
     expect(await store.remove(t)).toBe(true);
     expect(fake.writes[0]).toMatchObject({ type: "todoDelete" });
     const undo = [...document.querySelectorAll<HTMLButtonElement>(".y-toast-action")].find((b) => b.textContent === "Undo")!;
     undo.click();
     await tick();
-    expect(fake.writes[1]).toMatchObject({ type: "todoAdd", data: { text: "read", group: "paper", status: "in-progress" } });
+    await tick();
+    expect(fake.writes[1]).toMatchObject({ type: "todoInsertAt", data: { path: t.path, expect: t.fileHash, line: t.line, block: [`- [ ] ${t.text}`, "  continuation"], afterId: "t-prev" } });
+    expect(fake.writes.some((w) => w.type === "todoAdd")).toBe(false);
     expect(document.querySelector(".y-toast-act")).toBeNull();
+    expect([...document.querySelectorAll(".y-toast")].map((e) => e.textContent).join("|")).not.toMatch(/changed/);
+  });
+
+  it("Undo toasts when the file changed and the task went elsewhere", async () => {
+    const t = store.items[1]!;
+    await store.remove(t);
+    fake.landsAt = 99;
+    [...document.querySelectorAll<HTMLButtonElement>(".y-toast-action")].find((b) => b.textContent === "Undo")!.click();
+    await tick();
+    await tick();
+    expect([...document.querySelectorAll(".y-toast")].map((e) => e.textContent).join("|")).toMatch(/back near its old place/);
   });
 
   it("move: a duplicate error toasts with Remove duplicate, which deletes the old copy by id", async () => {

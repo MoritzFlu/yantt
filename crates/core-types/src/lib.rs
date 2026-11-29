@@ -19,6 +19,6 @@ pub use protocol::{
     UserCommandInfo,
 };
 pub use todo::{
-    TASK_COLORS, TodoCategory, TodoGroup, TodoItem, TodoQuery, TodoRef, TodoSettings, TodoStatus,
-    TodoWrite, is_slug, normalize_color, slugify,
+    TASK_COLORS, TodoCategory, TodoGroup, TodoItem, TodoQuery, TodoRef, TodoRemoved, TodoSettings,
+    TodoStatus, TodoWrite, is_slug, normalize_color, slugify,
 };

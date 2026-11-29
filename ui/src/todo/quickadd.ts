@@ -97,18 +97,21 @@ export function openQuickAdd(opts: QuickAddOptions = {}, store: TodoStore = todo
     if (busy) return;
     const p = parseQuickAdd(input.value, store.groups, store.settings.statuses);
     if (!p.text) return;
-    const r = await resolve(p);
-    if (r.bad.length) {
-      void update();
-      return;
+    busy = true; // before the first await: a second Enter meanwhile adds nothing
+    try {
+      const r = await resolve(p);
+      if (r.bad.length) {
+        void update();
+        return;
+      }
+      const group = targetGroup(p);
+      const w = await store.add({ text: p.text, group, status: p.status, scheduled: r.scheduled, due: r.due });
+      if (!w) return; // the error is toasted; the text stays for another try
+      toast(`Added to ${group}`);
+      close();
+    } finally {
+      busy = false;
     }
-    busy = true;
-    const group = targetGroup(p);
-    const w = await store.add({ text: p.text, group, status: p.status, scheduled: r.scheduled, due: r.due });
-    busy = false;
-    if (!w) return; // the error is toasted; the text stays for another try
-    toast(`Added to ${group}`);
-    close();
   }
 
   input.addEventListener("input", () => void update());

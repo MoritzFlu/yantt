@@ -268,6 +268,23 @@ pub enum Request {
         /// Hash of the whole group file.
         expect: ContentHash,
     },
+    /// Create `.notes.toml` with the commented default sections (compare-and-swap create,
+    /// never overwrites).
+    CreateNotesConfig,
+    /// Put a deleted task back: insert `block` before `line` if the file still has the
+    /// hash `expect`, else after the task `after_id` (or at the end).
+    TodoInsertAt {
+        /// Group file.
+        path: yantt_core_types::VaultPath,
+        /// Hash of the group file after the delete.
+        expect: ContentHash,
+        /// 1-based line the block was removed from.
+        line: u32,
+        /// The lines to insert, without terminators.
+        block: Vec<String>,
+        /// Closest task above the removed one.
+        after_id: Option<String>,
+    },
     /// Move a task to another group (insert there, then delete here).
     TodoMove {
         /// The task.
@@ -356,6 +373,8 @@ impl Request {
                 | Self::TodoSchedule { .. }
                 | Self::TodoEdit { .. }
                 | Self::TodoDelete { .. }
+                | Self::CreateNotesConfig
+                | Self::TodoInsertAt { .. }
                 | Self::TodoMove { .. }
                 | Self::TodoGroupCreate { .. }
                 | Self::TodoGroupRename { .. }

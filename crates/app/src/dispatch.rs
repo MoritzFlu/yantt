@@ -504,6 +504,8 @@ fn execute(
         | Cmd::TodoSchedule { .. }
         | Cmd::TodoEdit { .. }
         | Cmd::TodoDelete { .. }
+        | Cmd::CreateNotesConfig
+        | Cmd::TodoInsertAt { .. }
         | Cmd::TodoMove { .. }
         | Cmd::TodoGroupCreate { .. }
         | Cmd::TodoGroupRename { .. }

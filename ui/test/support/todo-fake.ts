@@ -54,6 +54,8 @@ export class FakeTodo implements TodoDeps {
   stale = 0;
   /** Fails the next write with this error. */
   failWith: unknown = null;
+  /** Where the next todoInsertAt says it landed (default: the requested line). */
+  landsAt: number | null = null;
   private seq = 0;
 
   constructor(items: TodoItem[] = []) {
@@ -88,7 +90,7 @@ export class FakeTodo implements TodoDeps {
       this.stale--;
       throw { kind: "io", message: "stale: current=abc" };
     }
-    const out = (i: TodoItem): TodoWrite => ({ path: i.path, hash: i.fileHash, line: i.line, id: i.id, changed: true, written: [i.path], removed: [] });
+    const out = (i: TodoItem): TodoWrite => ({ path: i.path, hash: i.fileHash, line: i.line, id: i.id, changed: true, written: [i.path], removed: [], removedBlock: null });
     switch (cmd.type) {
       case "todoSetStatus": {
         const i = this.find(cmd.data.target);
@@ -115,7 +117,13 @@ export class FakeTodo implements TodoDeps {
       case "todoDelete": {
         const i = this.find(cmd.data.target);
         this.items = this.items.filter((x) => x !== i);
-        return out(i);
+        return { ...out(i), removedBlock: { line: i.line, block: [`- [ ] ${i.text}`, "  continuation"], afterId: "t-prev" } };
+      }
+      case "todoInsertAt": {
+        const it = item({ text: cmd.data.block[0]!.replace(/^- \[.\] /, ""), path: cmd.data.path, line: cmd.data.line });
+        this.items.push(it);
+        const w = out(it);
+        return this.landsAt === null ? w : { ...w, line: this.landsAt };
       }
       case "todoMove": {
         const i = this.find(cmd.data.target);

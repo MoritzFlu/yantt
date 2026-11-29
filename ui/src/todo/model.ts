@@ -100,6 +100,27 @@ export function longDate(date: string): string {
   return `${WEEKDAYS[dt.getUTCDay()]} ${dt.getUTCDate()} ${MONTHS[dt.getUTCMonth()]} ${dt.getUTCFullYear()}`;
 }
 
+const WEEKDAY_WORDS = /^(mon|tue|wed|thu|fri|sat|sun)(day|sday|nesday|rsday|urday)?$/;
+
+/**
+ * Whether a word has the shape of a date the core reads (today, tom, fri, +3d, 2026-12-03,
+ * 12-03, 3.12.). Shape only: the core still decides, so `2-30` passes here and is flagged
+ * "not a date" later; `!important` or `^caret` never get that far and stay text.
+ */
+export function looksLikeDate(word: string): boolean {
+  const w = word.trim().toLowerCase();
+  if (["today", "tod", "tomorrow", "tom"].includes(w)) return true;
+  if (WEEKDAY_WORDS.test(w)) return true;
+  if (/^\+\d{1,5}[dw]$/.test(w)) return true;
+  const md = (m: string, d: string): boolean => +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31;
+  let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(w);
+  if (m) return md(m[2]!, m[3]!);
+  m = /^(\d{1,2})-(\d{1,2})$/.exec(w);
+  if (m) return md(m[1]!, m[2]!);
+  m = /^(\d{1,2})\.(\d{1,2})\.$/.exec(w);
+  return m ? md(m[2]!, m[1]!) : false;
+}
+
 export interface QuickAdd {
   text: string;
   group: TodoGroup | null;
@@ -112,7 +133,8 @@ export interface QuickAdd {
 /**
  * Quick-add syntax: words starting with `@` (a group by id or name), `#` (a status),
  * `!` (scheduled date) or `^` (due date) are fields, the rest is the text. An `@` or `#`
- * word that names nothing known stays text ("mail @bob"); a date word is always a date.
+ * word that names nothing known stays text ("mail @bob"), and so does a `!` or `^` word that
+ * is not shaped like a date ("!important", "x^2").
  */
 export function parseQuickAdd(input: string, groups: readonly TodoGroup[], statuses: readonly TodoStatus[]): QuickAdd {
   const r: QuickAdd = { text: "", group: null, status: null, scheduled: null, due: null };
@@ -132,10 +154,10 @@ export function parseQuickAdd(input: string, groups: readonly TodoGroup[], statu
         r.status = s.name;
         continue;
       }
-    } else if (w[0] === "!" && rest) {
+    } else if (w[0] === "!" && rest && looksLikeDate(rest)) {
       r.scheduled = rest;
       continue;
-    } else if (w[0] === "^" && rest) {
+    } else if (w[0] === "^" && rest && looksLikeDate(rest)) {
       r.due = rest;
       continue;
     }

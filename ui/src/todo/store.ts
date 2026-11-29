@@ -1,4 +1,4 @@
-import type { Cmd, Reply, TodoGroup, TodoItem, TodoQuery, TodoRef, TodoSettings, TodoWrite } from "../gen";
+import type { Cmd, Reply, TodoGroup, TodoItem, TodoQuery, TodoRef, TodoRemoved, TodoSettings, TodoWrite } from "../gen";
 import { dispatch, onCoreEvent } from "../ipc";
 import { onVaultChange } from "../app-state";
 import { toast, toastAction, toastError } from "../shell/toast";
@@ -62,15 +62,6 @@ function loadPrefs(): Prefs {
 }
 
 const refOf = (i: TodoItem): TodoRef => ({ path: i.path, id: i.id, line: i.line, key: i.key });
-
-/** What a delete needs to be undone (re-inserted at the end of its group). */
-export interface Removed {
-  text: string;
-  group: string;
-  status: string;
-  scheduled: string | null;
-  due: string | null;
-}
 
 /** The task list as the Tasks view, the status pill and the commands see it. */
 export class TodoStore {
@@ -320,13 +311,25 @@ export class TodoStore {
     return this.run(i, (t) => ({ type: "todoMove", data: { target: refOf(t), expect: t.fileHash, group, top: false } }));
   }
 
-  /** Deletes and offers Undo (which adds the task again at the end of its group). */
+  /** Deletes and offers Undo, which puts the exact lines back where they were. */
   async remove(i: TodoItem): Promise<boolean> {
-    const gone: Removed = { text: i.text, group: i.group, status: i.status, scheduled: i.scheduled, due: i.due };
     const w = await this.run(i, (t) => ({ type: "todoDelete", data: { target: refOf(t), expect: t.fileHash } }));
     if (!w) return false;
-    toastAction("Task deleted", { label: "Undo", run: () => void this.add({ text: gone.text, group: gone.group, status: gone.status, scheduled: gone.scheduled, due: gone.due }) }, { ms: 8000 });
+    const r = w.removedBlock;
+    const undo = (): void => void (r ? this.restore(w, r) : this.add({ text: i.text, group: i.group, status: i.status, scheduled: i.scheduled, due: i.due }));
+    toastAction("Task deleted", { label: "Undo", run: undo }, { ms: 8000 });
     return true;
+  }
+
+  /** The undo of a delete: the removed lines go back to their line (or near it if the file changed). */
+  private async restore(del: TodoWrite, r: TodoRemoved): Promise<void> {
+    try {
+      const w = await this.deps.write({ type: "todoInsertAt", data: { path: del.path, expect: del.hash, line: r.line, block: r.block, afterId: r.afterId } });
+      await this.refresh();
+      if (w.line !== r.line) toast("The file changed: the task is back near its old place");
+    } catch (e) {
+      this.fail(e);
+    }
   }
 
   async add(a: { text: string; group?: string | null; status?: string | null; scheduled?: string | null; due?: string | null }): Promise<TodoWrite | null> {

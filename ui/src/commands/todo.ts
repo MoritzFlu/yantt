@@ -59,16 +59,17 @@ export const defaultTodoCommandDeps: TodoCommandDeps = {
     openNoteAt(path);
   },
   create: async (path) => {
-    await dispatch({ type: "createNote", data: { path, template: null, title: null } });
+    // The core creates `.notes.toml` with the commented defaults and never overwrites.
+    await dispatch({ type: "createNotesConfig" });
     openNoteAt(path);
   },
   copy: (text) => navigator.clipboard.writeText(text),
 };
 
 /**
- * "Tasks: Edit Statuses…": opens `.notes.toml`. A missing file cannot be created from the UI
- * (the core only creates `.md` notes), so the commented example goes to the clipboard and an
- * error toast says where to paste it.
+ * "Tasks: Edit Statuses…": opens `.notes.toml` in an editor tab. A missing file is created by the core
+ * (commented defaults, never overwriting); if that fails the commented example goes to the
+ * clipboard and an error toast says where to paste it.
  */
 export async function editStatuses(deps: TodoCommandDeps = defaultTodoCommandDeps): Promise<void> {
   try {
@@ -82,7 +83,7 @@ export async function editStatuses(deps: TodoCommandDeps = defaultTodoCommandDep
     return;
   } catch (e) {
     await deps.copy(NOTES_TOML_EXAMPLE).catch(() => undefined);
-    toastError(`There is no ${NOTES_TOML} yet and it cannot be created here (${errMessage(e)}).`, `An example is on the clipboard: create ${NOTES_TOML} in the notes folder and paste it.`);
+    toastError(`There is no ${NOTES_TOML} yet and it could not be created (${errMessage(e)}).`, `An example is on the clipboard: create ${NOTES_TOML} in the notes folder and paste it.`);
   }
 }
 

@@ -2,8 +2,8 @@
 //! (`todos/*.md`) and, on request, the tasks of ordinary notes. Served from the
 //! snapshot; nothing is read from disk.
 //!
-//! Today is `(scheduled <= today or due <= today) and not done`, plus everything in a
-//! status of category `active`. Overdue is `due < today or scheduled < today`, not done.
+//! Today (D65) is, for a task that is not done: `scheduled <= today or due <= today`, or
+//! its status is of category `active` and it has no scheduled date in the future. Overdue is `due < today or scheduled < today`, not done.
 //! `today` is a parameter: the caller supplies the local date from its clock.
 
 use crate::extract::{Task, identity};
@@ -117,9 +117,9 @@ fn item(n: &NoteEntry, i: usize, group: &str, s: &TodoSettings, today: CivilDate
     let open = category != TodoCategory::Done;
     let overdue = open && (due.is_some_and(|d| d < today) || scheduled.is_some_and(|d| d < today));
     let today_flag = open
-        && (category == TodoCategory::Active
-            || scheduled.is_some_and(|d| d <= today)
-            || due.is_some_and(|d| d <= today));
+        && (scheduled.is_some_and(|d| d <= today)
+            || due.is_some_and(|d| d <= today)
+            || (category == TodoCategory::Active && !scheduled.is_some_and(|d| d > today)));
     let subtasks = {
         let sub: Vec<&Task> = n.tasks[i + 1..]
             .iter()
@@ -289,6 +289,47 @@ mod tests {
         });
         assert!(with_notes.last().unwrap().note_task);
         assert_eq!(with_notes.last().unwrap().group, "note.md");
+    }
+
+    #[test]
+    fn today_is_scheduled_or_due_or_active_without_a_future_schedule() {
+        let s = TodoSettings::default();
+        let sn = snap(&[(
+            "todos/a.md",
+            "# A\n- [ ] active [status:: in-progress]\n- [ ] parked [status:: in-progress] [scheduled:: 2026-12-24]\n- [ ] due-later-active [status:: in-progress] [due:: 2026-12-24]\n- [ ] sched-past-active [status:: in-progress] [scheduled:: 2026-11-01]\n- [ ] future-only [scheduled:: 2026-12-24]\n- [ ] due-today [due:: 2026-11-29]\n- [x] done-active [status:: in-progress] [scheduled:: 2026-11-01]\n",
+        )]);
+        let today: Vec<_> = query(
+            &sn,
+            &s,
+            &TodoQuery {
+                today: true,
+                ..Default::default()
+            },
+            d("2026-11-29"),
+        )
+        .into_iter()
+        .map(|i| i.text)
+        .collect();
+        assert_eq!(
+            today,
+            [
+                "active",
+                "due-later-active",
+                "sched-past-active",
+                "due-today"
+            ]
+        );
+        // The schedule date arrives: the parked task is Today.
+        let later = query(
+            &sn,
+            &s,
+            &TodoQuery {
+                today: true,
+                ..Default::default()
+            },
+            d("2026-12-24"),
+        );
+        assert!(later.iter().any(|i| i.text == "parked"));
     }
 
     #[test]

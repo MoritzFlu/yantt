@@ -51,6 +51,23 @@ function nodes(v: EditorView, name: string): string[] {
   return out;
 }
 
+describe("task block ids in live preview", () => {
+  const ID_DOC = "- [ ] Re-run gPTP [status:: in-progress] ^t-k3x7ab\n  detail ^t-aaaaaa\n- [ ] no id\n- [ ] odd ^t-short\n- [ ] sub\n  - [ ] nested ^t-bbbbbb\n\nlast";
+  const hidden = (v: EditorView) => ranges(v).filter((x) => x.replace && !x.widget).map((x) => ID_DOC.slice(x.from, x.to));
+
+  it("are hidden (the document text is untouched), only at the end of a task's first line", () => {
+    const v = mk(ID_DOC, ID_DOC.length);
+    expect(hidden(v)).toEqual([" ^t-k3x7ab", " ^t-bbbbbb"]);
+    expect(v.state.doc.toString()).toBe(ID_DOC);
+  });
+
+  it("come back as source while the selection touches the line (D9)", () => {
+    const v = mk(ID_DOC, ID_DOC.indexOf("gPTP"));
+    expect(hidden(v)).toEqual([" ^t-bbbbbb"]);
+    expect(v.state.doc.toString()).toBe(ID_DOC);
+  });
+});
+
 describe("inline fields in live preview", () => {
   it("render as chips (a status shows only its value); the raw text is replaced, not changed", () => {
     setTodoSettings(SETTINGS);
@@ -117,7 +134,18 @@ describe("inline fields in live preview", () => {
   it("only task lines get chips; `[a:: b]` in a paragraph stays plain text", () => {
     const v = mk("some text [key:: value]\n\n- [ ] t [key:: value]\n\nlast");
     expect(ranges(v).filter((x) => x.widget && x.widget.key)).toHaveLength(1);
-    expect(nodes(v, "Link")).toEqual([]);
+    expect(nodes(v, "InlineField")).toEqual(["[key:: value]"]);
+  });
+
+  it("[std::vector](url) and reference links stay links, on task lines and elsewhere", () => {
+    const v = mk("see [std::vector](https://x.org) and [a::b][ref]\n\n- [ ] use [std::map](u) and [k::v][r] [due:: 2026-12-03]\n\n[ref]: https://y.org\n\nlast");
+    expect(nodes(v, "InlineField")).toEqual(["[due:: 2026-12-03]"]);
+    expect(nodes(v, "Link").sort()).toEqual(["[a::b][ref]", "[k::v][r]", "[std::map](u)", "[std::vector](https://x.org)"]);
+  });
+
+  it("a field outside a task list item is not claimed", () => {
+    const v = mk("[key:: value] at the start\n\ntext [key:: value]\n\n- plain item [key:: value]\n\nlast");
+    expect(nodes(v, "InlineField")).toEqual([]);
   });
 
   it("a done task keeps its fields as chips too", () => {

@@ -391,6 +391,7 @@ fn move_crlf_block_with_continuation_to_an_lf_group() {
     for g in ["paper", "ghost"] {
         let r = e.run(Request::TodoMove {
             target: TodoRef {
+                path: Some(vp("todos/inbox.md")),
                 id: Some(id.clone()),
                 ..TodoRef::default()
             },
@@ -489,6 +490,177 @@ fn move_relocates_a_shifted_source_and_never_loses_an_edited_one() {
     });
     assert!(matches!(r, Err(OpsError::Stale { .. })));
     assert_eq!(e.read("todos/paper.md"), paper);
+}
+
+/// Runs a move that "crashes" (the hook panics) after `step`.
+fn move_crashing_after(e: &Env, step: &'static str) {
+    let hook = move |s: &str| {
+        assert!(s != step, "simulated crash");
+    };
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        e.run_hooked(
+            Request::TodoMove {
+                target: at("todos/inbox.md", 3),
+                expect: e.hash("todos/inbox.md"),
+                group: "paper".into(),
+                top: false,
+            },
+            &hook,
+        )
+    }));
+    assert!(r.is_err(), "the hook should have crashed the move");
+}
+
+#[test]
+fn move_without_an_id_writes_it_to_the_source_first_so_a_retry_finds_it() {
+    let inbox = "# Inbox\n- [ ] one\n- [ ] two\n  detail\n";
+    let paper = "# Paper\n";
+    for step in ["move: id written", "move: inserted"] {
+        let e = env(&[("todos/inbox.md", inbox), ("todos/paper.md", paper)]);
+        move_crashing_after(&e, step);
+        // The source has the id (the only change there), whatever step crashed.
+        let src = e.read("todos/inbox.md");
+        let line = src.lines().find(|l| l.contains("two")).unwrap();
+        let id = id_of(line).to_owned();
+        assert!(id.starts_with("t-"), "{step}: {src}");
+        assert_eq!(src.replace(&format!(" ^{id}"), ""), inbox, "{step}");
+        let in_target = e.read("todos/paper.md").contains(&format!("two ^{id}"));
+        assert_eq!(in_target, step == "move: inserted", "{step}");
+        // The retry addresses the task by id (and the source path, the id is in both files): one copy in the target, none in the source.
+        let w = e.w(Request::TodoMove {
+            target: TodoRef {
+                path: Some(vp("todos/inbox.md")),
+                id: Some(id.clone()),
+                ..TodoRef::default()
+            },
+            expect: e.hash("todos/inbox.md"),
+            group: "paper".into(),
+            top: false,
+        });
+        assert_eq!(w.id.as_deref(), Some(id.as_str()));
+        assert_eq!(e.read("todos/inbox.md"), "# Inbox\n- [ ] one\n", "{step}");
+        let p = e.read("todos/paper.md");
+        assert_eq!(p.matches(&id).count(), 1, "{step}: {p}");
+        assert_eq!(p, format!("# Paper\n- [ ] two ^{id}\n  detail\n"), "{step}");
+    }
+}
+
+fn insert_back(e: &Env, w: &TodoWrite, expect: ContentHash) -> TodoWrite {
+    let r = w.removed_block.clone().expect("a delete reports the block");
+    e.w(Request::TodoInsertAt {
+        path: w.path.clone(),
+        expect,
+        line: r.line,
+        block: r.block,
+        after_id: r.after_id,
+    })
+}
+
+#[test]
+fn delete_reports_the_block_and_insert_at_restores_it_exactly() {
+    let doc = "# Inbox\n- [ ] one ^t-aaaaaa\n- [ ] two [due:: 2026-12-03] [k:: v]\n  detail\n  - [ ] sub\n- [ ] three\n";
+    let e = env(&[("todos/inbox.md", doc)]);
+    let w = e.w(Request::TodoDelete {
+        target: at("todos/inbox.md", 3),
+        expect: e.hash("todos/inbox.md"),
+    });
+    let r = w.removed_block.clone().unwrap();
+    assert_eq!(r.line, 3);
+    assert_eq!(
+        r.block,
+        [
+            "- [ ] two [due:: 2026-12-03] [k:: v]",
+            "  detail",
+            "  - [ ] sub"
+        ]
+    );
+    assert_eq!(r.after_id.as_deref(), Some("t-aaaaaa"));
+    assert_eq!(
+        e.read("todos/inbox.md"),
+        "# Inbox\n- [ ] one ^t-aaaaaa\n- [ ] three\n"
+    );
+    let back = insert_back(&e, &w, w.hash);
+    assert_eq!(back.line, 3);
+    assert_eq!(e.read("todos/inbox.md"), doc, "byte for byte, no id added");
+
+    // The last task, in a CRLF file.
+    let crlf = "# Inbox\r\n- [ ] one\r\n- [ ] last\r\n  more\r\n";
+    let e = env(&[("todos/inbox.md", crlf)]);
+    let w = e.w(Request::TodoDelete {
+        target: at("todos/inbox.md", 3),
+        expect: e.hash("todos/inbox.md"),
+    });
+    insert_back(&e, &w, w.hash);
+    assert_eq!(e.read("todos/inbox.md"), crlf);
+}
+
+#[test]
+fn insert_at_after_the_file_changed_goes_after_the_previous_task_or_to_the_end() {
+    let doc = "# Inbox\n- [ ] one ^t-aaaaaa\n  note\n- [ ] two\n- [ ] three\n";
+    let e = env(&[("todos/inbox.md", doc)]);
+    let w = e.w(Request::TodoDelete {
+        target: at("todos/inbox.md", 4),
+        expect: e.hash("todos/inbox.md"),
+    });
+    // Someone inserted a line above: the hash differs.
+    let p = e.root.join("todos/inbox.md");
+    let t = std::fs::read_to_string(&p).unwrap();
+    std::fs::write(&p, t.replace("# Inbox\n", "# Inbox\n- [ ] new\n")).unwrap();
+    let back = insert_back(&e, &w, w.hash);
+    assert_eq!(back.line, 5, "after `one` and its continuation line");
+    assert_eq!(
+        e.read("todos/inbox.md"),
+        "# Inbox\n- [ ] new\n- [ ] one ^t-aaaaaa\n  note\n- [ ] two\n- [ ] three\n"
+    );
+    // The anchor is gone too: the end.
+    let e = env(&[("todos/inbox.md", doc)]);
+    let w = e.w(Request::TodoDelete {
+        target: at("todos/inbox.md", 4),
+        expect: e.hash("todos/inbox.md"),
+    });
+    std::fs::write(e.root.join("todos/inbox.md"), "# Inbox\n- [ ] other\n").unwrap();
+    let back = insert_back(&e, &w, w.hash);
+    assert_eq!(back.line, 3);
+    assert_eq!(
+        e.read("todos/inbox.md"),
+        "# Inbox\n- [ ] other\n- [ ] two\n"
+    );
+    // Not a group file: refused.
+    let r = e.run(Request::TodoInsertAt {
+        path: vp("notes/x.md"),
+        expect: e.hash("todos/inbox.md"),
+        line: 1,
+        block: vec!["- [ ] x".into()],
+        after_id: None,
+    });
+    assert!(r.is_err());
+}
+
+#[test]
+fn create_notes_config_creates_once_and_never_overwrites() {
+    let e = env(&[]);
+    let w = e.w(Request::CreateNotesConfig);
+    assert_eq!(w.path.as_str(), ".notes.toml");
+    assert_eq!(e.read(".notes.toml"), yantt_config::notes::DEFAULT_FILE);
+    assert_eq!(w.hash, e.hash(".notes.toml"));
+    assert!(
+        yantt_config::notes::load(&e.root)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    // Again: a conflict, the file is as it was.
+    std::fs::write(e.root.join(".notes.toml"), "[todo]\ndir = \"mine\"\n").unwrap();
+    let r = e.run(Request::CreateNotesConfig);
+    assert!(matches!(r, Err(OpsError::Conflict { .. })), "{r:?}");
+    assert_eq!(e.read(".notes.toml"), "[todo]\ndir = \"mine\"\n");
+    // Settings written by hand with [[repo]] only survive too.
+    let e = env(&[(".notes.toml", "[[repo]]\npath = \"a\"\nmode = \"backup\"\n")]);
+    assert!(e.run(Request::CreateNotesConfig).is_err());
+    assert_eq!(
+        e.read(".notes.toml"),
+        "[[repo]]\npath = \"a\"\nmode = \"backup\"\n"
+    );
 }
 
 #[test]

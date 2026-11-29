@@ -32,6 +32,45 @@ use yantt_core_types::{
 /// Name of the file in the vault root.
 pub const NOTES_FILE: &str = ".notes.toml";
 
+/// What a `.notes.toml` created by the app contains: the `[todo]` defaults, commented out
+/// (parses like an empty file).
+pub const DEFAULT_FILE: &str = r##"# Vault settings. Uncomment and edit.
+#
+# Task statuses (Tasks tab). Name, category (open | active | done), colour and key are yours.
+# Colours: red orange yellow green teal blue purple gray. The first status of a category is
+# the default for it; list order is the order in the status menu.
+#
+# [todo]
+# dir = "todos"
+# default_group = "inbox"
+# show_note_tasks = false
+#
+# [[todo.status]]
+# name = "open"
+# category = "open"
+# color = "gray"
+# key = "o"
+#
+# [[todo.status]]
+# name = "in-progress"
+# category = "active"
+# color = "blue"
+# key = "i"
+#
+# [[todo.status]]
+# name = "done"
+# category = "done"
+# color = "green"
+# key = "d"
+#
+# Git repositories inside the vault:
+#
+# [[repo]]
+# path = "thesis"
+# mode = "shared"       # "backup" | "shared"
+# kind = "overleaf"     # "plain" (default) | "overleaf"
+"##;
+
 /// How a repository is committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -391,6 +430,60 @@ key = "a"
         assert_eq!(f.todo.statuses, TodoSettings::default().statuses);
         assert!(f.warnings[0].contains("category open and one of category done"));
         assert_eq!(f.todo.warnings, f.warnings);
+    }
+
+    #[test]
+    fn a_repo_only_file_from_before_the_todo_table_parses_as_it_did() {
+        let old = "# my notes\n[[repo]]\npath = \"thesis\"\nmode = \"shared\"\nkind = \"overleaf\"\n\n[[repo]]\npath = \"plain\"\nmode = \"backup\"\n";
+        let f = parse(old).unwrap();
+        assert_eq!(
+            f.repos,
+            [
+                RepoEntry {
+                    path: "thesis".into(),
+                    mode: RepoMode::Shared,
+                    kind: RepoKind::Overleaf
+                },
+                RepoEntry {
+                    path: "plain".into(),
+                    mode: RepoMode::Backup,
+                    kind: RepoKind::Plain
+                }
+            ]
+        );
+        assert_eq!(f.todo, TodoSettings::default());
+        assert!(f.warnings.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_top_level_table_warns_and_does_not_fail() {
+        let f = parse("[[repo]]\npath = \"a\"\nmode = \"backup\"\n\n[appearance]\nx = 1\n\n[appearance.sub]\ny = 2\n").unwrap();
+        assert_eq!(f.repos.len(), 1);
+        assert_eq!(f.warnings.len(), 1, "{:?}", f.warnings);
+        assert!(f.warnings[0].contains("unknown key appearance"));
+        assert_eq!(f.todo.warnings, f.warnings);
+        assert_eq!(f.todo.statuses, TodoSettings::default().statuses);
+    }
+
+    #[test]
+    fn the_default_file_parses_like_an_empty_one() {
+        assert_eq!(parse(DEFAULT_FILE).unwrap(), parse("").unwrap());
+        // Uncommented, it is valid and equals the defaults.
+        let live: String = DEFAULT_FILE
+            .lines()
+            .filter(|l| l.starts_with("# [") || l.starts_with("# ") && l.contains(" = "))
+            .map(|l| l.trim_start_matches("# "))
+            .filter(|l| {
+                !l.contains("thesis")
+                    && !l.contains("shared")
+                    && !l.contains("overleaf")
+                    && *l != "[[repo]]"
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let f = parse(&live).unwrap();
+        assert!(f.warnings.is_empty(), "{:?}\n{live}", f.warnings);
+        assert_eq!(f.todo.statuses, TodoSettings::default().statuses);
     }
 
     #[test]
