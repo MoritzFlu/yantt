@@ -34,7 +34,7 @@ export interface ChangesDeps {
 
 export const defaultChangesDeps: ChangesDeps = {
   async changed() {
-    const r = await dispatch({ type: "changedSinceSeen" });
+    const r = await dispatch({ type: "changedNotes" });
     if (r.type !== "changedNotes") throw new Error(`unexpected reply: ${r.type}`);
     return r.data;
   },

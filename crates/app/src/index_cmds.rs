@@ -254,7 +254,7 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 _ => Err(unexpected()),
             }
         }
-        Cmd::ChangedSinceSeen => Ok(index.map_or(
+        Cmd::ChangedNotes => Ok(index.map_or(
             Reply::ChangedNotes {
                 notes: vec![],
                 indexing: true,
@@ -313,7 +313,7 @@ pub(crate) fn is_index_cmd(cmd: &Cmd) -> bool {
             | Cmd::SetMeta { .. }
             | Cmd::Move { .. }
             | Cmd::CreateNote { .. }
-            | Cmd::ChangedSinceSeen
+            | Cmd::ChangedNotes
             | Cmd::MarkSeen { .. }
             | Cmd::Complete { .. }
     )

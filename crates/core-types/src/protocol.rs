@@ -197,7 +197,7 @@ pub enum Cmd {
     /// Closed notes whose file differs from what the user last saw (their seen
     /// snapshot), newest first. Replies `changedNotes`; empty with `indexing` set
     /// while the index is built.
-    ChangedSinceSeen,
+    ChangedNotes,
     /// Record the current text of `path` as seen (the "Keep all" of a closed note).
     /// Replies `ok`.
     MarkSeen { path: VaultPath },
@@ -240,8 +240,8 @@ pub enum Cmd {
     /// Export to Overleaf: pull, commit all changes of the Overleaf repo `root`
     /// with `message` and push. Replies `gitStatus`.
     OverleafPush { root: String, message: String },
-    /// Answer to a `flushRequest`: all dirty documents of that repo are saved.
-    FlushDone {
+    /// Answer to a `gitFlushRequest`: all dirty documents of that repo are saved.
+    GitFlushDone {
         #[ts(type = "number")]
         id: u64,
     },
@@ -658,7 +658,7 @@ pub enum Reply {
         items: Vec<Candidate>,
         indexing: bool,
     },
-    /// Result of `changedSinceSeen`.
+    /// Result of `changedNotes`.
     ChangedNotes {
         notes: Vec<ChangedNote>,
         indexing: bool,
@@ -796,9 +796,9 @@ pub enum CoreEvent {
         repos: Vec<GitRepoState>,
     },
     /// A git operation is about to run in repo `root`: save the dirty documents
-    /// under it and answer with `flushDone { id }` (within 5 s, else the operation
+    /// under it and answer with `gitFlushDone { id }` (within 5 s, else the operation
     /// is abandoned).
-    FlushRequest {
+    GitFlushRequest {
         root: String,
         #[ts(type = "number")]
         id: u64,

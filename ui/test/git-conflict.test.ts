@@ -2,35 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { undo } from "@codemirror/commands";
-import type { SaveTransport } from "../src/editor/autosave";
 import { EditorController, type GitHooks } from "../src/editor/controller";
-import { registerController, unregisterController } from "../src/editor/controllers";
 import { blockAt, explainConflictAt, explainSides, findConflicts, nextBlock, sideText, takeSide } from "../src/editor/conflict";
 import { GitStore } from "../src/git/store";
-import type { GitRepoState } from "../src/gen/GitRepoState";
+import { btn, EditorFixture, repo } from "./support/editor-fixture";
 
-Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
-Range.prototype.getBoundingClientRect = () => new DOMRect();
-
-const META = { eol: "lf", bom: false, finalNewline: true } as const;
 const TWO = "intro\n<<<<<<< HEAD\nmine1\n=======\ntheirs1\n>>>>>>> origin/main\nmid\n<<<<<<< HEAD\nmine2\n=======\ntheirs2\n>>>>>>> origin/main\nend\n";
 const DIFF3 = "a\n<<<<<<< HEAD\nmine\n||||||| base\norig\n=======\ntheirs\n>>>>>>> origin/main\nz\n";
 const st = (t: string): EditorState => EditorState.create({ doc: t });
-
-const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
-  root: "",
-  mode: "backup",
-  kind: "plain",
-  branch: "main",
-  ahead: 0,
-  behind: 0,
-  files: [{ path: "n.md", flag: "conflicted" }],
-  busy: false,
-  error: null,
-  conflicts: ["n.md"],
-  merging: true,
-  ...over,
-});
 
 describe("findConflicts", () => {
   it("finds blocks and their sides", () => {
@@ -71,7 +50,7 @@ describe("findConflicts", () => {
   });
 });
 
-let made: EditorController[] = [];
+const fx = new EditorFixture();
 const store = new GitStore({ status: async () => [] });
 const resolved: Array<[string, string]> = [];
 const git: GitHooks = {
@@ -81,18 +60,7 @@ const git: GitHooks = {
     store.set([repo({ files: [], conflicts: [], merging: true })]);
   },
 };
-const noSave: SaveTransport = { save: async (_i, v) => ({ kind: "saved", version: v, hash: "hs" }) };
-
-function make(text: string, path = "n.md"): EditorController {
-  const root = document.createElement("div");
-  document.body.append(root);
-  const c = new EditorController({ root, path, docId: 1, base: "h0", text, meta: META, transport: noSave, git });
-  registerController(c);
-  made.push(c);
-  return c;
-}
-const btn = (c: EditorController, label: string): HTMLButtonElement =>
-  [...c.banner.bar.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent!.startsWith(label))!;
+const make = (text: string, path = "n.md"): EditorController => fx.make({ path, base: "h0", text, git });
 const tick = (): Promise<void> => new Promise((r) => queueMicrotask(r));
 const doc = (c: EditorController): string => c.view.state.sliceDoc();
 
@@ -101,13 +69,7 @@ beforeEach(() => {
   resolved.length = 0;
   store.set([]);
 });
-afterEach(() => {
-  for (const c of made) {
-    unregisterController(c);
-    c.dispose();
-  }
-  made = [];
-});
+afterEach(() => fx.disposeAll());
 
 describe("takeSide", () => {
   it("replaces the block by one side, undoably", () => {
@@ -221,10 +183,7 @@ describe("markers banner", () => {
     store.set([repo()]);
     const c = make("clean text\n");
     const failing: GitHooks = { store: () => store, markResolved: async () => Promise.reject({ kind: "git", message: "not a conflicted file" }) };
-    const root = document.createElement("div");
-    document.body.append(root);
-    const d = new EditorController({ root, path: "n.md", docId: 2, base: "h0", text: "ok\n", meta: META, transport: noSave, git: failing });
-    made.push(d);
+    const d = fx.make({ docId: 2, base: "h0", text: "ok\n", git: failing });
     expect(await d.markResolved()).toBe(false);
     expect(document.querySelector(".y-toast-error")?.textContent).toMatch(/not a conflicted file/);
     expect(d.banner.shown).toBe(true);

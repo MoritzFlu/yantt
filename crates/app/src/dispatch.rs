@@ -125,7 +125,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         | Cmd::GitAbortMerge { .. }
         | Cmd::OverleafAdd { .. }
         | Cmd::OverleafPush { .. }
-        | Cmd::FlushDone { .. } => {
+        | Cmd::GitFlushDone { .. } => {
             ensure_open(app);
             return crate::git::handle_cmd(app, cmd);
         }
@@ -290,6 +290,7 @@ fn execute(
             if let Some(d) = vault.doc(id) {
                 let q = crate::git::QueuedSave {
                     id,
+                    path: d.path.clone(),
                     version,
                     base,
                     force,
@@ -465,7 +466,7 @@ fn execute(
         | Cmd::SetMeta { .. }
         | Cmd::Move { .. }
         | Cmd::CreateNote { .. }
-        | Cmd::ChangedSinceSeen
+        | Cmd::ChangedNotes
         | Cmd::MarkSeen { .. }
         | Cmd::ContextReply { .. }
         | Cmd::CheckOpenDocs
@@ -480,7 +481,7 @@ fn execute(
         | Cmd::GitAbortMerge { .. }
         | Cmd::OverleafAdd { .. }
         | Cmd::OverleafPush { .. }
-        | Cmd::FlushDone { .. } => unreachable!("handled above"),
+        | Cmd::GitFlushDone { .. } => unreachable!("handled above"),
     }
 }
 

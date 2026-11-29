@@ -1,17 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SaveResult, SaveTransport } from "../src/editor/autosave";
-import { EditorController } from "../src/editor/controller";
-import { registerController, unregisterController } from "../src/editor/controllers";
+import type { EditorController } from "../src/editor/controller";
+import { btn, EditorFixture, type MakeOptions } from "./support/editor-fixture";
 import { externalMarkCount } from "../src/editor/marks";
 import type { Recovery } from "../src/gen/Recovery";
 import { relativeTime } from "../src/util/time";
 
-Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
-Range.prototype.getBoundingClientRect = () => new DOMRect();
-
-const META = { eol: "lf", bom: false, finalNewline: true } as const;
-let made: EditorController[] = [];
+const fx = new EditorFixture();
 
 function fake() {
   const saves: string[] = [];
@@ -32,18 +28,9 @@ function fake() {
   return { transport, saves, journals, discards };
 }
 
-function make(transport: SaveTransport, extra: Partial<ConstructorParameters<typeof EditorController>[0]> = {}) {
-  const root = document.createElement("div");
-  document.body.append(root);
-  const c = new EditorController({ root, path: "n.md", docId: 1, base: "h1", text: "a\nb\nc\n", meta: META, transport, ...extra });
-  registerController(c);
-  made.push(c);
-  return c;
-}
+const make = (transport: SaveTransport, extra: MakeOptions = {}) => fx.make({ transport, ...extra });
 
 const edit = (c: EditorController, at: number, s: string): void => c.view.dispatch({ changes: { from: at, insert: s } });
-const btn = (c: EditorController, label: string): HTMLButtonElement =>
-  [...c.banner.bar.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent!.startsWith(label))!;
 const rec = (over: Partial<Recovery> = {}): Recovery => ({
   text: "a\nB\nc\n",
   base: "h1",
@@ -57,11 +44,7 @@ beforeEach(() => {
   document.body.innerHTML = "";
 });
 afterEach(() => {
-  for (const c of made) {
-    unregisterController(c);
-    c.dispose();
-  }
-  made = [];
+  fx.disposeAll();
   vi.useRealTimers();
 });
 

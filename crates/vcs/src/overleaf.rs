@@ -46,6 +46,27 @@ pub struct Added {
     pub warning: Option<String>,
 }
 
+impl Added {
+    /// The report of `overleaf add` for the user: what was added, and the warning
+    /// (if any) on a line of its own.
+    pub fn message(&self) -> String {
+        let mut m = format!("added {}", self.path);
+        if let Some(w) = &self.warning {
+            m.push_str("\nwarning: ");
+            m.push_str(w);
+        }
+        m
+    }
+}
+
+/// The report of a finished export: the commit that was pushed, if there was one.
+pub fn pushed_message(sha: Option<&str>) -> String {
+    match sha {
+        Some(s) => format!("pushed {}", &s[..s.len().min(10)]),
+        None => "pushed".to_owned(),
+    }
+}
+
 fn cfg(m: impl Into<String>) -> VcsError {
     VcsError::Config(m.into())
 }
@@ -284,6 +305,25 @@ pub fn push_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages_are_assembled_here() {
+        let a = Added {
+            path: "overleaf/p".into(),
+            warning: None,
+        };
+        assert_eq!(a.message(), "added overleaf/p");
+        let a = Added {
+            warning: Some("plaintext".into()),
+            ..a
+        };
+        assert_eq!(a.message(), "added overleaf/p\nwarning: plaintext");
+        assert_eq!(
+            pushed_message(Some("0123456789abcdef")),
+            "pushed 0123456789"
+        );
+        assert_eq!(pushed_message(None), "pushed");
+    }
 
     #[test]
     fn urls() {

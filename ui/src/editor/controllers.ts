@@ -114,7 +114,7 @@ export function routeCoreEvent(e: CoreEvent): void {
     case "saveReplayed":
       void controllerFor(e.data.id)?.onSaveReplayed(e.data.version, e.data.outcome, e.data.hash);
       break;
-    case "flushRequest":
+    case "gitFlushRequest":
       void flushUnder(e.data.root, e.data.id);
       break;
     default:
@@ -130,7 +130,7 @@ export function underRoot(path: string, root: string): boolean {
   return r === "" || path === r || path.startsWith(r + "/");
 }
 
-/** Saves the dirty notes under `root` (at most 3 s), then tells the core it may go on (`flushDone`). */
+/** Saves the dirty notes under `root` (at most 3 s), then tells the core it may go on (`gitFlushDone`). */
 export async function flushUnder(root: string, id: number): Promise<void> {
   const mine = allTracked().filter((t) => underRoot(t.path, root));
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -145,7 +145,7 @@ export async function flushUnder(root: string, id: number): Promise<void> {
     await Promise.allSettled(mine.filter((t) => t.saver.status !== "clean").map((t) => t.journalNow?.()));
   } finally {
     clearTimeout(timer);
-    await dispatch({ type: "flushDone", data: { id } }).catch((e) => console.warn("flushDone failed", e));
+    await dispatch({ type: "gitFlushDone", data: { id } }).catch((e) => console.warn("gitFlushDone failed", e));
   }
 }
 

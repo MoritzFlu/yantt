@@ -4,28 +4,21 @@ import { undo } from "@codemirror/commands";
 import type { ChangeOrigin } from "../src/gen/ChangeOrigin";
 import type { SaveTransport } from "../src/editor/autosave";
 import { buildCard, describeOrigin, explainChangeAt, gotoChange, registerChangeFeatures, revertMark, unseenCount } from "../src/editor/changes";
-import { EditorController } from "../src/editor/controller";
-import { installCoreEvents, registerController, setActiveController, unregisterController } from "../src/editor/controllers";
+import type { EditorController } from "../src/editor/controller";
+import { EditorFixture, type MakeOptions } from "./support/editor-fixture";
+import { installCoreEvents, setActiveController } from "../src/editor/controllers";
 import { externalChange, listMarks, markInfo, PREV_MAX } from "../src/editor/marks";
 import { emitCoreEvent } from "../src/ipc";
 import { runCommand, statusItems } from "../src/registry";
 
-Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
-Range.prototype.getBoundingClientRect = () => new DOMRect();
-
-const META = { eol: "lf", bom: false, finalNewline: true } as const;
 const transport: SaveTransport = { save: async (_i, v, _b, _f, _t) => ({ kind: "saved", version: v, hash: "s" }) };
 const NOW = Date.UTC(2026, 10, 29, 12, 0, 0);
 const sock = (o: Partial<ChangeOrigin> = {}): ChangeOrigin => ({ kind: "socket", op: "replace", client: "claude-code", at: NOW - 120_000, ...o });
 
-let made: EditorController[] = [];
-function make(text = "a\nb\nc\nd\ne\n", extra: Partial<ConstructorParameters<typeof EditorController>[0]> = {}): EditorController {
-  const root = document.createElement("div");
-  document.body.append(root);
-  const c = new EditorController({ root, path: "n.md", docId: 1, base: "h1", text, meta: META, transport, ...extra });
-  registerController(c);
+const fx = new EditorFixture();
+function make(text = "a\nb\nc\nd\ne\n", extra: MakeOptions = {}): EditorController {
+  const c = fx.make({ text, transport, ...extra });
   setActiveController(c);
-  made.push(c);
   return c;
 }
 const changed = (hash: string, text: string, origin: ChangeOrigin, id = 1): void =>
@@ -41,11 +34,7 @@ beforeEach(() => {
   installCoreEvents();
 });
 afterEach(() => {
-  for (const c of made) {
-    unregisterController(c);
-    c.dispose();
-  }
-  made = [];
+  fx.disposeAll();
   setActiveController(null);
   vi.useRealTimers();
 });

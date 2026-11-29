@@ -115,3 +115,66 @@ fn overleaf_add_refuses_other_urls_and_never_echoes_the_token() {
     assert!(!all.contains("olp_CLI_SECRET"));
     assert!(!vault.join("overleaf").exists());
 }
+
+#[test]
+fn pull_of_a_backup_repo_commits_local_edits_first() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let remote = t.path().join("remote.git");
+    std::fs::create_dir(&remote).unwrap();
+    git(&remote, &home, &["init", "-q", "--bare", "-b", "main"]);
+    let seed = t.path().join("seed");
+    git(
+        t.path(),
+        &home,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            seed.to_str().unwrap(),
+        ],
+    );
+    git(&seed, &home, &["config", "user.name", "T"]);
+    git(&seed, &home, &["config", "user.email", "t@example.com"]);
+    std::fs::write(seed.join("a.md"), "one\ntwo\nthree\n").unwrap();
+    git(&seed, &home, &["add", "-A"]);
+    git(&seed, &home, &["commit", "-q", "-m", "init"]);
+    git(&seed, &home, &["push", "-q", "-u", "origin", "HEAD:main"]);
+    let vault = t.path().join("vault");
+    git(
+        t.path(),
+        &home,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            vault.to_str().unwrap(),
+        ],
+    );
+    git(&vault, &home, &["config", "user.name", "T"]);
+    git(&vault, &home, &["config", "user.email", "t@example.com"]);
+    // Local edit (uncommitted) and a remote change elsewhere in the same file.
+    std::fs::write(vault.join("a.md"), "LOCAL\ntwo\nthree\n").unwrap();
+    std::fs::write(seed.join("a.md"), "one\ntwo\nREMOTE\n").unwrap();
+    git(&seed, &home, &["commit", "-q", "-am", "remote"]);
+    git(&seed, &home, &["push", "-q"]);
+    let o = yantt(&vault, &home, &["git", "pull"]);
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(
+        std::fs::read_to_string(vault.join("a.md")).unwrap(),
+        "LOCAL\ntwo\nREMOTE\n"
+    );
+    let mut c = Command::new("git");
+    env(&mut c, &home);
+    let log = c
+        .arg("-C")
+        .arg(&vault)
+        .args(["log", "--format=%s"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&log.stdout).contains("yantt: backup 20"),
+        "{log:?}"
+    );
+}

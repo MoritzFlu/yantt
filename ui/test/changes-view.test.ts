@@ -4,32 +4,22 @@ import type { ChangeOrigin } from "../src/gen/ChangeOrigin";
 import type { ChangedNote } from "../src/gen/ChangedNote";
 import type { SaveResult, SaveTransport } from "../src/editor/autosave";
 import { conflictText } from "../src/editor/changes";
-import { EditorController } from "../src/editor/controller";
-import { installCoreEvents, registerController, unregisterController } from "../src/editor/controllers";
+import type { EditorController } from "../src/editor/controller";
+import { EditorFixture, type MakeOptions } from "./support/editor-fixture";
+import { installCoreEvents } from "../src/editor/controllers";
 import { externalMarkCount } from "../src/editor/marks";
 import { emitCoreEvent } from "../src/ipc";
 import { ChangesStore, decorateChanged, sourceName, sourceWhen, type ChangesDeps } from "../src/notes/changes";
 import { toast, toastError } from "../src/shell/toast";
 import { ChangesView } from "../src/views/changes";
 
-Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
-Range.prototype.getBoundingClientRect = () => new DOMRect();
-
-const META = { eol: "lf", bom: false, finalNewline: true } as const;
 const NOW = Date.UTC(2026, 10, 29, 12, 0, 0);
 const sock = (o: Partial<ChangeOrigin> = {}): ChangeOrigin => ({ kind: "socket", op: "replace", client: "claude-code", at: NOW - 120_000, ...o });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-let made: EditorController[] = [];
-function make(path = "n.md", id = 1, text = "a\nb\nc\nd\ne\n", transport?: SaveTransport, extra: Partial<ConstructorParameters<typeof EditorController>[0]> = {}): EditorController {
-  const root = document.createElement("div");
-  document.body.append(root);
-  const t: SaveTransport = transport ?? { save: async (_i, v) => ({ kind: "saved", version: v, hash: "s" }) };
-  const c = new EditorController({ root, path, docId: id, base: "h1", text, meta: META, transport: t, ...extra });
-  registerController(c);
-  made.push(c);
-  return c;
-}
+const fx = new EditorFixture();
+const make = (path = "n.md", id = 1, text = "a\nb\nc\nd\ne\n", transport?: SaveTransport, extra: MakeOptions = {}): EditorController =>
+  fx.make({ path, docId: id, text, ...(transport ? { transport } : {}), ...extra });
 const changed = (id: number, hash: string, text: string, origin: ChangeOrigin): void => emitCoreEvent({ type: "docChanged", data: { id, hash, text, origin } });
 
 beforeEach(() => {
@@ -39,11 +29,7 @@ beforeEach(() => {
   installCoreEvents();
 });
 afterEach(() => {
-  for (const c of made) {
-    unregisterController(c);
-    c.dispose();
-  }
-  made = [];
+  fx.disposeAll();
   vi.useRealTimers();
 });
 

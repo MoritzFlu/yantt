@@ -10,11 +10,6 @@ use std::path::Path;
 use yantt_core_types::{GitFile, GitFlag, GitKind, GitMode, GitRepoState};
 use yantt_vcs::{Flag, Git, Mode, PullOutcome, Repo, RepoMap, RepoSpec, RepoStatus, VcsError};
 
-/// The repository name used in messages and as `root` of a state ("" is the vault).
-pub fn spec_root(spec: &RepoSpec) -> String {
-    spec.path.to_string_lossy().into_owned()
-}
-
 fn flag(f: &Flag) -> GitFlag {
     match f {
         Flag::Modified => GitFlag::Modified,
@@ -38,7 +33,7 @@ pub fn repo_state(
     error: Option<String>,
 ) -> GitRepoState {
     GitRepoState {
-        root: spec_root(spec),
+        root: spec.name(),
         mode: match spec.mode {
             Mode::Backup => GitMode::Backup,
             Mode::Shared => GitMode::Shared,
@@ -87,9 +82,19 @@ pub fn ops_error(e: &VcsError) -> OpsError {
         | VcsError::DirtyTracked(_)
         | VcsError::Unresolved(_)
         | VcsError::PremiumRequired(_)
+        | VcsError::Pick(_)
         | VcsError::Config(_) => OpsError::Invalid { msg },
         _ => OpsError::Io { msg },
     }
+}
+
+/// The message of a backup commit (`yantt: backup <local ISO time>`), also used
+/// when a manual pull commits local edits first.
+pub fn backup_message() -> String {
+    format!(
+        "yantt: backup {}",
+        jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S")
+    )
 }
 
 /// `git` merge/commit message of a merge of `upstream`.
@@ -118,58 +123,12 @@ fn all_states(map: &RepoMap) -> Result<Vec<GitRepoState>, OpsError> {
     Ok(out)
 }
 
-fn pick<'a>(map: &'a RepoMap, repo: Option<&str>) -> Result<&'a RepoSpec, OpsError> {
-    let bad = |m: String| OpsError::Invalid { msg: m };
-    match repo {
-        Some(name) => map
-            .repos()
-            .iter()
-            .find(|s| spec_root(s).trim_end_matches('/') == name.trim_end_matches('/'))
-            .ok_or_else(|| bad(format!("no repository {name:?} in this vault"))),
-        None => match map.repos() {
-            [one] => Ok(one),
-            [] => Err(bad("this vault has no git repository".into())),
-            many => Err(bad(format!(
-                "several repositories ({}): use --repo",
-                many.iter().map(spec_root).collect::<Vec<_>>().join(", ")
-            ))),
-        },
-    }
-}
-
 /// Runs a git request on the repositories of `root`.
 ///
 /// # Errors
 /// Not a git request, or the operation failed.
 pub fn direct(root: &Path, req: Request) -> Result<Response, OpsError> {
     direct_with(root, req, &yantt_vcs::overleaf::Opts::default())
-}
-
-/// The only Overleaf repository (or the named one, which must be Overleaf).
-fn pick_overleaf<'a>(map: &'a RepoMap, repo: Option<&str>) -> Result<&'a RepoSpec, OpsError> {
-    let bad = |m: String| OpsError::Invalid { msg: m };
-    let spec = match repo {
-        Some(_) => pick(map, repo)?,
-        None => {
-            let mut it = map
-                .repos()
-                .iter()
-                .filter(|s| s.kind == yantt_vcs::Kind::Overleaf);
-            match (it.next(), it.next()) {
-                (Some(s), None) => s,
-                (None, _) => return Err(bad("this vault has no Overleaf repository".into())),
-                _ => return Err(bad("several Overleaf repositories: use --repo".into())),
-            }
-        }
-    };
-    if spec.kind == yantt_vcs::Kind::Overleaf {
-        Ok(spec)
-    } else {
-        Err(bad(format!(
-            "{} is not an Overleaf repository",
-            spec_root(spec)
-        )))
-    }
 }
 
 /// [`direct`] with options for the Overleaf operations (tests).
@@ -190,11 +149,7 @@ pub fn direct_with(
             overleaf,
         )
         .map_err(|e| ops_error(&e))?;
-        let mut message = format!("added {}", added.path);
-        if let Some(w) = added.warning {
-            message.push_str("\nwarning: ");
-            message.push_str(&w);
-        }
+        let message = added.message();
         let map = RepoMap::load(root, true).map_err(|e| ops_error(&e))?;
         return Ok(Response::Git {
             message,
@@ -205,7 +160,7 @@ pub fn direct_with(
     let message = match req {
         Request::GitStatus => String::new(),
         Request::GitCommit { repo, message } => {
-            let spec = pick(&map, repo.as_deref())?;
+            let spec = map.pick(repo.as_deref(), None).map_err(|e| ops_error(&e))?;
             let r = Repo::new(Git::new(map.abs(spec)));
             if r.merge_in_progress().map_err(|e| ops_error(&e))? {
                 r.complete_merge(&message).map_err(|e| ops_error(&e))?;
@@ -218,8 +173,20 @@ pub fn direct_with(
             }
         }
         Request::GitPull { repo } => {
-            let spec = pick(&map, repo.as_deref())?;
+            let spec = map.pick(repo.as_deref(), None).map_err(|e| ops_error(&e))?;
             let r = Repo::new(Git::new(map.abs(spec)));
+            // Like the app: local edits of a backup repository are committed first.
+            if spec.mode == Mode::Backup
+                && !r.merge_in_progress().map_err(|e| ops_error(&e))?
+                && !r
+                    .status()
+                    .map_err(|e| ops_error(&e))?
+                    .dirty_tracked()
+                    .is_empty()
+            {
+                r.commit_all(&backup_message(), false)
+                    .map_err(|e| ops_error(&e))?;
+            }
             match r.pull().map_err(|e| ops_error(&e))? {
                 PullOutcome::UpToDate => "already up to date".to_owned(),
                 PullOutcome::FastForwarded => "fast-forwarded".to_owned(),
@@ -247,11 +214,12 @@ pub fn direct_with(
             }
         }
         Request::OverleafPush { repo, message } => {
-            let spec = pick_overleaf(&map, repo.as_deref())?;
+            let spec = map
+                .pick(repo.as_deref(), Some(yantt_vcs::Kind::Overleaf))
+                .map_err(|e| ops_error(&e))?;
             let r = Repo::new((overleaf.git)(&map.abs(spec)));
             match yantt_vcs::overleaf::push_export(&r, &[], &message) {
-                Ok(Some(sha)) => format!("pushed {}", &sha[..sha.len().min(10)]),
-                Ok(None) => "pushed".to_owned(),
+                Ok(sha) => yantt_vcs::overleaf::pushed_message(sha.as_deref()),
                 Err(VcsError::Unresolved(files)) => {
                     // Nothing can show the markers here: put everything back.
                     r.abort_merge().map_err(|e| ops_error(&e))?;
@@ -266,7 +234,7 @@ pub fn direct_with(
             }
         }
         Request::GitPush { repo } => {
-            let spec = pick(&map, repo.as_deref())?;
+            let spec = map.pick(repo.as_deref(), None).map_err(|e| ops_error(&e))?;
             let r = Repo::new(Git::new(map.abs(spec)));
             r.push().map_err(|e| ops_error(&e))?;
             "pushed".to_owned()

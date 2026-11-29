@@ -1,28 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AutoSaver, type SaveResult, type SaveTransport } from "../src/editor/autosave";
-import { EditorController } from "../src/editor/controller";
-import { flushUnder, installCoreEvents, registerController, underRoot, unregisterController } from "../src/editor/controllers";
+import type { EditorController } from "../src/editor/controller";
+import { EditorFixture } from "./support/editor-fixture";
+import { flushUnder, installCoreEvents, underRoot } from "../src/editor/controllers";
 import { emitCoreEvent, setInvoke } from "../src/ipc";
 import { GitStore } from "../src/git/store";
 import { defaultTransport } from "../src/views/editor";
 
-Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
-Range.prototype.getBoundingClientRect = () => new DOMRect();
-
-const META = { eol: "lf", bom: false, finalNewline: true } as const;
-let made: EditorController[] = [];
+const fx = new EditorFixture();
 const store = new GitStore({ status: async () => [] });
 const git = { store: () => store, markResolved: async () => undefined };
 
-function make(path: string, transport: SaveTransport, id: number, text = "a\n"): EditorController {
-  const root = document.createElement("div");
-  document.body.append(root);
-  const c = new EditorController({ root, path, docId: id, base: "h0", text, meta: META, transport, git });
-  registerController(c);
-  made.push(c);
-  return c;
-}
+const make = (path: string, transport: SaveTransport, id: number, text = "a\n"): EditorController =>
+  fx.make({ path, docId: id, base: "h0", text, transport, git });
 const edit = (c: EditorController, s: string): void => c.view.dispatch({ changes: { from: 0, insert: s } });
 
 beforeEach(() => {
@@ -31,11 +22,7 @@ beforeEach(() => {
   installCoreEvents();
 });
 afterEach(() => {
-  for (const c of made) {
-    unregisterController(c);
-    c.dispose();
-  }
-  made = [];
+  fx.disposeAll();
   vi.useRealTimers();
 });
 
@@ -140,7 +127,7 @@ describe("save queued during a git operation", () => {
   });
 });
 
-describe("flushRequest", () => {
+describe("gitFlushRequest", () => {
   it("underRoot", () => {
     expect(underRoot("a/b.md", "")).toBe(true);
     expect(underRoot("a/b.md", ".")).toBe(true);
@@ -148,7 +135,7 @@ describe("flushRequest", () => {
     expect(underRoot("ab/c.md", "a")).toBe(false);
   });
 
-  it("flushes the dirty docs under the root only, then answers flushDone", async () => {
+  it("flushes the dirty docs under the root only, then answers gitFlushDone", async () => {
     const saved: string[] = [];
     const t: SaveTransport = {
       async save(id, v) {
@@ -163,24 +150,24 @@ describe("flushRequest", () => {
     const done: unknown[] = [];
     setInvoke(async (_c, a) => {
       const cmd = (a as { cmd: { type: string; data: unknown } }).cmd;
-      if (cmd.type === "flushDone") done.push(cmd.data);
+      if (cmd.type === "gitFlushDone") done.push(cmd.data);
       return { type: "ok" };
     });
-    emitCoreEvent({ type: "flushRequest", data: { root: "repo", id: 7 } });
+    emitCoreEvent({ type: "gitFlushRequest", data: { root: "repo", id: 7 } });
     await vi.advanceTimersByTimeAsync(10);
     expect(saved).toEqual(["doc1"]);
     expect(done).toEqual([{ id: 7 }]);
     expect(outside.dirty()).toBe(true);
   });
 
-  it("answers flushDone even when a save hangs (after 3 s)", async () => {
+  it("answers gitFlushDone even when a save hangs (after 3 s)", async () => {
     const t: SaveTransport = { save: () => new Promise(() => {}) };
     const c = make("n.md", t, 1);
     edit(c, "X");
     const done: unknown[] = [];
     setInvoke(async (_c, a) => {
       const cmd = (a as { cmd: { type: string; data: unknown } }).cmd;
-      if (cmd.type === "flushDone") done.push(cmd.data);
+      if (cmd.type === "gitFlushDone") done.push(cmd.data);
       return { type: "ok" };
     });
     const p = flushUnder("", 3);

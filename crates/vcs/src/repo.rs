@@ -70,6 +70,25 @@ fn cfg(m: impl Into<String>) -> VcsError {
     VcsError::Config(m.into())
 }
 
+/// A repository name as users and the UI give it: `""` and `"."` are the vault
+/// itself, a trailing `/` is dropped. This is also the key of a repository
+/// ([`RepoSpec::name`]).
+pub fn normalize_name(name: &str) -> String {
+    let n = name.trim_end_matches('/');
+    if n == "." {
+        String::new()
+    } else {
+        n.to_owned()
+    }
+}
+
+impl RepoSpec {
+    /// The repository's name: its path relative to the vault, `""` for the vault.
+    pub fn name(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+}
+
 impl RepoMap {
     /// Builds the map from the text of `.notes.toml` (empty text = no repos).
     ///
@@ -157,6 +176,53 @@ impl RepoMap {
             .collect()
     }
 
+    /// The repository `name` (see [`normalize_name`]), or, without a name, the
+    /// only repository of the map; with `kind`, only repositories of that kind
+    /// count (a named repository of another kind is refused).
+    ///
+    /// # Errors
+    /// [`VcsError::Pick`]: unknown name, wrong kind, none, or several (then the
+    /// message lists them and asks for `--repo`).
+    pub fn pick(&self, name: Option<&str>, kind: Option<Kind>) -> Result<&RepoSpec, VcsError> {
+        let bad = |m: String| Err(VcsError::Pick(m));
+        let shown = |n: String| if n.is_empty() { ".".to_owned() } else { n };
+        let (label, plural) = match kind {
+            Some(Kind::Overleaf) => ("Overleaf repository", "Overleaf repositories"),
+            Some(Kind::Plain) => ("plain repository", "plain repositories"),
+            None => ("git repository", "repositories"),
+        };
+        if let Some(given) = name {
+            let want = normalize_name(given);
+            let Some(spec) = self.repos.iter().find(|s| s.name() == want) else {
+                return bad(format!("no repository {given:?} in this vault"));
+            };
+            return match kind {
+                Some(k) if spec.kind != k => bad(format!("{} is not an {label}", shown(want))),
+                _ => Ok(spec),
+            };
+        }
+        let mut hits = self
+            .repos
+            .iter()
+            .filter(|s| kind.is_none_or(|k| s.kind == k));
+        match (hits.next(), hits.next()) {
+            (Some(one), None) => Ok(one),
+            (None, _) => bad(format!("this vault has no {label}")),
+            _ => {
+                let names: Vec<String> = self
+                    .repos
+                    .iter()
+                    .filter(|s| kind.is_none_or(|k| s.kind == k))
+                    .map(|s| shown(s.name()))
+                    .collect();
+                bad(format!(
+                    "several {plural} ({}): use --repo",
+                    names.join(", ")
+                ))
+            }
+        }
+    }
+
     /// The innermost repo containing the vault-relative path `p`.
     pub fn repo_for(&self, p: &Path) -> Option<&RepoSpec> {
         self.repos
@@ -238,6 +304,53 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), d.path().join("link")).unwrap();
         let t = "[[repo]]\npath=\"link\"\nmode=\"backup\"\n";
         assert!(RepoMap::parse(d.path(), t, false).is_err());
+    }
+
+    #[test]
+    fn pick_by_name_kind_or_the_only_one() {
+        let d = vault();
+        std::fs::create_dir(d.path().join(".git")).unwrap();
+        let toml = "[[repo]]\npath = \"thesis\"\nmode = \"shared\"\nkind = \"overleaf\"\n[[repo]]\npath = \"plain\"\nmode = \"backup\"\n";
+        let all = RepoMap::parse(d.path(), toml, true).unwrap();
+        let msg = |r: Result<&RepoSpec, VcsError>| r.unwrap_err().to_string();
+        assert_eq!(all.pick(Some("plain/"), None).unwrap().name(), "plain");
+        assert_eq!(all.pick(Some("."), None).unwrap().name(), "");
+        assert_eq!(all.pick(Some(""), None).unwrap().name(), "");
+        assert_eq!(
+            msg(all.pick(Some("nope"), None)),
+            "no repository \"nope\" in this vault"
+        );
+        assert_eq!(
+            msg(all.pick(None, None)),
+            "several repositories (., thesis, plain): use --repo"
+        );
+        // By kind: the only Overleaf repository is found without a name.
+        assert_eq!(
+            all.pick(None, Some(Kind::Overleaf)).unwrap().name(),
+            "thesis"
+        );
+        assert_eq!(
+            msg(all.pick(Some("plain"), Some(Kind::Overleaf))),
+            "plain is not an Overleaf repository"
+        );
+        let none = RepoMap::parse(d.path(), "", false).unwrap();
+        assert_eq!(
+            msg(none.pick(None, None)),
+            "this vault has no git repository"
+        );
+        assert_eq!(
+            msg(none.pick(None, Some(Kind::Overleaf))),
+            "this vault has no Overleaf repository"
+        );
+        let two =
+            format!("{toml}[[repo]]\npath = \"nogit2\"\nmode = \"shared\"\nkind = \"overleaf\"\n");
+        std::fs::create_dir_all(d.path().join("nogit2/.git")).unwrap();
+        let m2 = RepoMap::parse(d.path(), &two, true).unwrap();
+        assert_eq!(
+            msg(m2.pick(None, Some(Kind::Overleaf))),
+            "several Overleaf repositories (thesis, nogit2): use --repo"
+        );
+        assert_eq!(normalize_name("a/b/"), "a/b");
     }
 
     #[test]

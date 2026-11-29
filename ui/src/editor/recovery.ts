@@ -45,9 +45,8 @@ export function recoveryBanner(
   return {
     spec: {
       text: `Recovered unsaved text from ${clockTime(rec.ts)} (the app closed unexpectedly)`,
-      hint: "Restore puts it back in the editor, Discard drops it. Esc returns to the editor.",
       actions: [
-        { label: "Restore", key: "r", run: on.restore },
+        { label: "Restore", key: "e", run: on.restore },
         { label: "Show changes", key: "d", run: () => banner.toggleDiff() },
         { label: "Discard", key: "x", run: on.discard },
       ],

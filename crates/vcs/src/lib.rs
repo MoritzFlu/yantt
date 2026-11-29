@@ -44,6 +44,9 @@ pub enum VcsError {
     /// Invalid `.notes.toml` repo table.
     #[error("repo configuration: {0}")]
     Config(String),
+    /// A repository was asked for by name (or by kind) and there is not exactly one.
+    #[error("{0}")]
+    Pick(String),
     /// File system error.
     #[error("io: {0}")]
     Io(String),

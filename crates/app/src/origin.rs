@@ -53,28 +53,33 @@ pub(crate) fn record(app: &AppState, root: &Path, paths: &[VaultPath], caller: &
     record_origin(app, root, paths, &origin);
 }
 
-/// Records that `origin` changed `paths` (before the handler looks at them).
+/// Records that `origin` changed `paths` (before the handler looks at them). An
+/// entry is keyed by the path and the content the file has now: it only explains a
+/// change to exactly that content. Paths that cannot be read (gone) get none.
 pub(crate) fn record_origin(
     app: &AppState,
     root: &Path,
     paths: &[VaultPath],
     origin: &ChangeOrigin,
 ) {
+    let hashed: Vec<(&VaultPath, ContentHash)> = paths
+        .iter()
+        .filter_map(|p| {
+            let bytes = std::fs::read(p.to_path(root)).ok()?;
+            Some((p, ContentHash::of(&bytes)))
+        })
+        .collect();
     {
         let mut map = lock(&app.origins);
         map.retain(|_, (_, t)| t.elapsed() < EXPIRY);
-        for p in paths {
-            map.insert(p.clone(), (origin.clone(), Instant::now()));
+        for (p, h) in &hashed {
+            map.insert(((*p).clone(), *h), (origin.clone(), Instant::now()));
         }
     }
-    let origin = origin.clone();
     let seen = crate::journal::seen_dir(&app.state_file);
     let _io = lock(&app.journal_io);
-    for p in paths {
-        if let Ok(bytes) = std::fs::read(p.to_path(root))
-            && let Err(e) =
-                crate::journal::set_seen_origin(&seen, root, p, &origin, ContentHash::of(&bytes))
-        {
+    for (p, h) in hashed {
+        if let Err(e) = crate::journal::set_seen_origin(&seen, root, p, origin, h) {
             eprintln!("yantt: cannot store origin for {}: {e}", p.as_str());
         }
     }
@@ -82,16 +87,14 @@ pub(crate) fn record_origin(
 
 /// Drops the recorded origins of `paths` (the handler has looked at them).
 pub(crate) fn forget(app: &AppState, paths: &[VaultPath]) {
-    let mut map = lock(&app.origins);
-    for p in paths {
-        map.remove(p);
-    }
+    lock(&app.origins).retain(|(p, _), _| !paths.contains(p));
 }
 
-/// The origin of the change the handler is about to report for `p`: the recorded
-/// one if it is fresh, else `External`.
-pub(crate) fn take(app: &AppState, p: &VaultPath) -> ChangeOrigin {
-    let found = lock(&app.origins).remove(p);
+/// The origin of the change the handler is about to report for `p`, whose content
+/// is now `hash`: the recorded one if it is fresh and for exactly this content,
+/// else `External`.
+pub(crate) fn take(app: &AppState, p: &VaultPath, hash: ContentHash) -> ChangeOrigin {
+    let found = lock(&app.origins).remove(&(p.clone(), hash));
     match found {
         Some((o, t)) if t.elapsed() < EXPIRY => o,
         _ => ChangeOrigin::external(now_ms()),
@@ -199,53 +202,78 @@ pub(crate) fn mark_seen(app: &AppState, root: &Path, path: &VaultPath) -> std::i
 mod tests {
     use super::*;
 
+    fn vault_with(name: &str, text: &str) -> (tempfile::TempDir, std::sync::Arc<AppState>) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(name), text).unwrap();
+        let app = AppState::new(d.path().join("state/state.json"));
+        (d, app)
+    }
+
     #[test]
     fn unrecorded_is_external_and_never_named() {
         let app = AppState::new(std::env::temp_dir().join("yantt-origin-test/state.json"));
         let p = VaultPath::from_rel("a.md").unwrap();
-        let o = take(&app, &p);
+        let o = take(&app, &p, ContentHash::of(b"x"));
         assert_eq!((o.kind, o.client, o.op), (OriginKind::External, None, None));
     }
 
     #[test]
     fn recorded_origin_is_consumed_once_and_expires() {
-        let app = AppState::new(std::env::temp_dir().join("yantt-origin-test/state.json"));
+        let (d, app) = vault_with("a.md", "x");
+        let h = ContentHash::of(b"x");
         let p = VaultPath::from_rel("a.md").unwrap();
         let c = Caller {
             op: "replace".into(),
             client: Some("claude-code".into()),
             local: false,
         };
-        record(
-            &app,
-            Path::new("/nonexistent"),
-            std::slice::from_ref(&p),
-            &c,
-        );
-        let o = take(&app, &p);
+        record(&app, d.path(), std::slice::from_ref(&p), &c);
+        let o = take(&app, &p, h);
         assert_eq!(o.kind, OriginKind::Socket);
         assert_eq!(o.client.as_deref(), Some("claude-code"));
         assert_eq!(o.op.as_deref(), Some("replace"));
-        assert_eq!(take(&app, &p).kind, OriginKind::External);
+        assert_eq!(take(&app, &p, h).kind, OriginKind::External);
         // An entry older than the expiry is not used.
         lock(&app.origins).insert(
-            p.clone(),
+            (p.clone(), h),
             (o, Instant::now().checked_sub(EXPIRY * 2).unwrap()),
         );
-        assert_eq!(take(&app, &p).kind, OriginKind::External);
+        assert_eq!(take(&app, &p, h).kind, OriginKind::External);
+    }
+
+    #[test]
+    fn an_origin_only_explains_the_content_it_was_recorded_for() {
+        let (d, app) = vault_with("a.md", "x");
+        let p = VaultPath::from_rel("a.md").unwrap();
+        record(&app, d.path(), std::slice::from_ref(&p), &Caller::local());
+        // Somebody else wrote other content before the handler looked: unattributed.
+        let o = take(&app, &p, ContentHash::of(b"other"));
+        assert_eq!(o.kind, OriginKind::External);
+        // The entry for the recorded content is still there.
+        assert_eq!(
+            take(&app, &p, ContentHash::of(b"x")).kind,
+            OriginKind::Local
+        );
+    }
+
+    #[test]
+    fn forget_drops_every_entry_of_the_paths() {
+        let (d, app) = vault_with("a.md", "x");
+        let p = VaultPath::from_rel("a.md").unwrap();
+        record(&app, d.path(), std::slice::from_ref(&p), &Caller::local());
+        forget(&app, std::slice::from_ref(&p));
+        assert_eq!(
+            take(&app, &p, ContentHash::of(b"x")).kind,
+            OriginKind::External
+        );
     }
 
     #[test]
     fn local_writes_are_recorded_as_local() {
-        let app = AppState::new(std::env::temp_dir().join("yantt-origin-test/state.json"));
+        let (d, app) = vault_with("a.md", "x");
         let p = VaultPath::from_rel("a.md").unwrap();
-        record(
-            &app,
-            Path::new("/nonexistent"),
-            std::slice::from_ref(&p),
-            &Caller::local(),
-        );
-        let o = take(&app, &p);
+        record(&app, d.path(), std::slice::from_ref(&p), &Caller::local());
+        let o = take(&app, &p, ContentHash::of(b"x"));
         assert_eq!((o.kind, o.client, o.op), (OriginKind::Local, None, None));
     }
 

@@ -151,7 +151,7 @@ export class EditorController {
         { label: "Next conflict", key: "n", disabled: n === 0, run: () => void gotoNextConflict(this.view) },
         { label: "Take mine", key: "m", disabled: n === 0, run: () => void this.take("mine") },
         { label: "Take theirs", key: "t", disabled: n === 0, run: () => void this.take("theirs") },
-        { label: "Mark resolved", key: "r", run: () => void this.markResolved() },
+        { label: "Mark resolved", key: "v", run: () => void this.markResolved() },
       ],
     });
   }

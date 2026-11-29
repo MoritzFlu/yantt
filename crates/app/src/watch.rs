@@ -461,7 +461,7 @@ fn process(
                         if d.missing || *hash != d.disk {
                             v.observe(d.id, Some(*hash));
                             let origin = origin
-                                .get_or_insert_with(|| crate::origin::take(app, p))
+                                .get_or_insert_with(|| crate::origin::take(app, p, *hash))
                                 .clone();
                             crate::origin::remember(app, p, *hash, &origin);
                             out.push(CoreEvent::DocChanged {

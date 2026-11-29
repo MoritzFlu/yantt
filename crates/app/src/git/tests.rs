@@ -28,11 +28,11 @@ fn app_in(sb: &Arc<Sandbox>, respond_to_flush: bool) -> (Arc<AppState>, Log) {
     let log: Log = Arc::default();
     let (l, weak) = (Arc::clone(&log), Arc::downgrade(&app));
     app.set_emit(Arc::new(move |e| {
-        if let CoreEvent::FlushRequest { id, .. } = &e
+        if let CoreEvent::GitFlushRequest { id, .. } = &e
             && respond_to_flush
             && let Some(a) = weak.upgrade()
         {
-            crate::dispatch::dispatch(&a, Cmd::FlushDone { id: *id }).unwrap();
+            crate::dispatch::dispatch(&a, Cmd::GitFlushDone { id: *id }).unwrap();
         }
         l.lock().unwrap().push(e);
     }));
@@ -277,7 +277,7 @@ fn shared_repo_is_never_committed_or_pushed_automatically() {
         !log.lock()
             .unwrap()
             .iter()
-            .any(|e| matches!(e, CoreEvent::FlushRequest { .. })),
+            .any(|e| matches!(e, CoreEvent::GitFlushRequest { .. })),
         "shared repos are not operated on by the scheduler"
     );
 }
@@ -296,7 +296,7 @@ fn ff_pull_updates_an_open_document_with_origin_git() {
     let ev = fx.events();
     assert!(
         ev.iter()
-            .any(|e| matches!(e, CoreEvent::FlushRequest { root, .. } if root.is_empty())),
+            .any(|e| matches!(e, CoreEvent::GitFlushRequest { root, .. } if root.is_empty())),
         "dirty documents are flushed first"
     );
     let ch = ev.iter().find_map(|e| match e {
@@ -370,7 +370,7 @@ fn conflicting_pull_marks_documents_journals_and_completes_with_two_parents() {
     assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
     assert!(matches!(fx.state_of(id), DiskState::Markers { .. }));
     // Markers left: refused. Resolved text: accepted.
-    std::fs::write(fx.vault.join("a.md"), "<<<<<<< x\nzz\n").unwrap();
+    std::fs::write(fx.vault.join("a.md"), "<<<<<<< x\nzz\n=======\n").unwrap();
     let e = fx
         .dispatch(Cmd::GitMarkResolved {
             root: String::new(),
@@ -482,7 +482,7 @@ fn save_during_an_operation_is_queued_and_lands_after() {
     );
     assert!(deferred.is_empty());
     let (repo, spec, _) = repo_of(&fx.app, "").unwrap();
-    release(&fx.app, "", &spec, &repo, "pull");
+    release(&fx.app, "", &spec, &repo, "pull", &[]);
     assert_eq!(read(&fx.vault.join("a.md")), "queued text\n");
     assert!(fx.events().iter().any(|e| matches!(
         e,
@@ -521,7 +521,7 @@ fn queued_save_that_hits_changed_disk_is_a_conflict_and_stays_journaled() {
     commit_push(&first, "a.md", "theirs\n", "remote");
     let (repo, spec, _) = repo_of(&fx.app, "").unwrap();
     repo.pull().unwrap();
-    release(&fx.app, "", &spec, &repo, "pull");
+    release(&fx.app, "", &spec, &repo, "pull", &[]);
     assert_eq!(read(&fx.vault.join("a.md")), "theirs\n");
     assert!(fx.events().iter().any(|e| matches!(
         e,
@@ -762,4 +762,282 @@ fn overleaf_add_and_push_keep_the_token_out_of_everything() {
         assert!(!read(&f).contains(TOKEN), "{}", f.display());
     }
     assert!(read(&store).contains(TOKEN));
+}
+
+// ---------------------------------------------------------------- review fixes
+
+#[test]
+fn marker_check_needs_exact_markers_and_a_started_block() {
+    let block = "a\n<<<<<<< HEAD\nm\n=======\nt\n>>>>>>> origin/main\nz\n";
+    assert_eq!(first_marker(block), Some(2));
+    let diff3 = "<<<<<<< HEAD\nm\n||||||| base\nb\n=======\nt\n>>>>>>> o\n";
+    assert_eq!(first_marker(diff3), Some(1));
+    // Marker lines may end right after the seven characters.
+    assert_eq!(first_marker("<<<<<<<\nm\n=======\n>>>>>>>"), Some(1));
+    // A block that lost its closing line is still unresolved.
+    assert_eq!(first_marker("<<<<<<< x\nm\n=======\nt\n"), Some(1));
+    // A lone `=======` is a setext heading underline, not a conflict.
+    assert_eq!(first_marker("Title\n=======\ntext\n"), None);
+    // Longer or glued runs are text.
+    assert_eq!(first_marker("<<<<<<<< x\n=======\n>>>>>>>> y\n"), None);
+    assert_eq!(first_marker("<<<<<<<x\n=======\n>>>>>>>x\n"), None);
+    assert_eq!(first_marker("======== x\n"), None);
+    // Lone starts, ends and base lines are not blocks.
+    assert_eq!(first_marker("<<<<<<< only\ntext\n"), None);
+    assert_eq!(first_marker("text\n>>>>>>> quote\n"), None);
+    assert_eq!(first_marker("||||||| x\nfoo\n"), None);
+}
+
+#[test]
+fn mark_resolved_accepts_a_setext_heading_but_not_a_block() {
+    let (fx, first) = Fx::backup(true);
+    make_conflict(&fx, &first);
+    fx.open("a.md");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    std::fs::write(fx.vault.join("a.md"), "Title\n=======\nBOTH\n").unwrap();
+    fx.dispatch(Cmd::GitMarkResolved {
+        root: String::new(),
+        path: "a.md".into(),
+    })
+    .unwrap();
+    assert!(fx.repos()[0].conflicts.is_empty());
+}
+
+#[test]
+fn abort_after_edits_keeps_the_edited_text() {
+    let (fx, first) = Fx::backup(true);
+    make_conflict(&fx, &first);
+    let (id, _) = fx.open("a.md");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    let disk = read(&fx.vault.join("a.md"));
+    let edited = "one\nMY HARD WORK\nthree\n";
+    let r = fx
+        .dispatch(Cmd::Save {
+            id,
+            version: 1,
+            base: ContentHash::of(disk.as_bytes()),
+            force: false,
+            text: edited.into(),
+        })
+        .unwrap();
+    assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
+    fx.dispatch(Cmd::GitAbortMerge {
+        root: String::new(),
+    })
+    .unwrap();
+    assert_eq!(read(&fx.vault.join("a.md")), "one\nLOCAL\nthree\n");
+    // A copy in the conflicts directory ...
+    let copy = std::fs::read_dir(fx.app.conflicts_dir())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| read(p) == edited)
+        .expect("a copy of the edited text");
+    // ... the journal ...
+    let j = crate::journal::read(&fx.app.journal_dir(), &fx.vault, &vp("a.md")).unwrap();
+    assert_eq!(j.text, edited);
+    // ... and a toast that names the copy.
+    let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        fx.events().iter().any(
+            |e| matches!(e, CoreEvent::Toast { message } if message.contains(&name) && message.contains("a.md"))
+        ),
+        "{:?}",
+        fx.events()
+    );
+}
+
+#[test]
+fn abort_without_edits_leaves_no_copy_and_no_journal() {
+    let (fx, first) = Fx::backup(true);
+    make_conflict(&fx, &first);
+    fx.open("a.md");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    fx.dispatch(Cmd::GitAbortMerge {
+        root: String::new(),
+    })
+    .unwrap();
+    assert!(crate::journal::read(&fx.app.journal_dir(), &fx.vault, &vp("a.md")).is_none());
+    assert!(
+        !fx.events()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::Toast { message } if message.contains("kept")))
+    );
+}
+
+#[test]
+fn a_failed_queued_save_keeps_its_journal_when_the_conflict_ends() {
+    let (fx, first) = Fx::backup(true);
+    make_conflict(&fx, &first);
+    let (id, base) = fx.open("a.md");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    // A save with a stale base arrives while git works; the conflict ends.
+    set_phase(&fx.app, "", Phase::Run);
+    fx.dispatch(Cmd::Save {
+        id,
+        version: 5,
+        base,
+        force: false,
+        text: "queued mine\n".into(),
+    })
+    .unwrap();
+    // The tab is closed before the save can be replayed: the replay fails.
+    fx.dispatch(Cmd::Close { id }).unwrap();
+    let (repo, spec, _) = repo_of(&fx.app, "").unwrap();
+    repo.abort_merge().unwrap();
+    release(&fx.app, "", &spec, &repo, "abort", &[]);
+    assert!(fx.events().iter().any(|e| matches!(
+        e,
+        CoreEvent::SaveReplayed {
+            outcome: ReplayOutcome::Failed,
+            ..
+        }
+    )));
+    let j = crate::journal::read(&fx.app.journal_dir(), &fx.vault, &vp("a.md")).unwrap();
+    assert_eq!(j.text, "queued mine\n", "the unsaved text is not discarded");
+}
+
+fn seen_of(fx: &Fx, name: &str) -> Option<crate::journal::Seen> {
+    crate::journal::read_seen(
+        &crate::journal::seen_dir(&fx.app.state_file),
+        &fx.vault,
+        &vp(name),
+    )
+}
+
+#[test]
+fn git_is_named_only_for_the_files_it_changed() {
+    let (fx, first) = Fx::backup(true);
+    std::fs::write(fx.vault.join("b.md"), "b\n").unwrap();
+    fx.repo().commit_all("add b", false).unwrap();
+    fx.repo().push().unwrap();
+    // Both notes were seen and closed; b.md is then changed by someone else.
+    for n in ["a.md", "b.md"] {
+        let (id, _) = fx.open(n);
+        fx.dispatch(Cmd::Close { id }).unwrap();
+    }
+    std::fs::write(fx.vault.join("b.md"), "b by someone else\n").unwrap();
+    let before_b = seen_of(&fx, "b.md").expect("snapshot of b.md");
+    assert!(before_b.origin.is_none());
+    commit_push(&first, "a.md", "one\nremote\nthree\n", "remote edit a");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    // a.md was changed by the pull; b.md was not touched by git.
+    let a = seen_of(&fx, "a.md").expect("snapshot of a.md");
+    assert_eq!(a.origin.map(|o| o.kind), Some(OriginKind::Git));
+    assert_eq!(
+        seen_of(&fx, "b.md"),
+        Some(before_b),
+        "the snapshot of an unchanged file is not touched"
+    );
+}
+
+#[test]
+fn closed_notes_changed_by_git_get_the_git_origin() {
+    let (fx, first) = Fx::backup(true);
+    let (id, _) = fx.open("a.md");
+    fx.dispatch(Cmd::Close { id }).unwrap();
+    commit_push(&first, "a.md", "one\nremote\nthree\n", "remote edit a");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    let s = seen_of(&fx, "a.md").expect("snapshot");
+    assert_eq!(s.text, "one\ntwo\nthree\n");
+    let o = s.origin.expect("origin");
+    assert_eq!((o.kind, o.op.as_deref()), (OriginKind::Git, Some("pull")));
+}
+
+#[test]
+fn an_aborted_merge_names_git_for_the_files_it_restored() {
+    let (fx, first) = Fx::backup(true);
+    make_conflict(&fx, &first);
+    let (id, _) = fx.open("a.md");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    fx.dispatch(Cmd::GitAbortMerge {
+        root: String::new(),
+    })
+    .unwrap();
+    let ev = fx.events();
+    assert!(
+        ev.iter().any(|e| matches!(e,
+            CoreEvent::DocChanged { id: i, origin, .. }
+                if *i == id && origin.kind == OriginKind::Git && origin.op.as_deref() == Some("abort"))),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn late_flush_answers_are_ignored() {
+    let (fx, _) = Fx::backup(false);
+    fx.open("a.md");
+    fx.app.git.set_flush_timeout(Duration::from_millis(50));
+    // Nobody answers: the operation is abandoned.
+    let e = fx
+        .dispatch(Cmd::GitCommit {
+            root: String::new(),
+            message: "m".into(),
+        })
+        .unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::Busy);
+    let id = fx
+        .events()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            CoreEvent::GitFlushRequest { id, .. } => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    // The answer arrives too late, and an unknown id never was asked for.
+    fx.dispatch(Cmd::GitFlushDone { id }).unwrap();
+    fx.dispatch(Cmd::GitFlushDone { id: 4242 }).unwrap();
+    let f = lock(&fx.app.git.flushed);
+    assert!(f.done.is_empty() && f.pending.is_empty());
+}
+
+#[test]
+fn manual_pull_of_a_backup_repo_commits_local_edits_first() {
+    let (fx, first) = Fx::backup(true);
+    // A local edit that is not committed, and a remote change elsewhere in the file.
+    std::fs::write(fx.vault.join("a.md"), "LOCAL\ntwo\nthree\n").unwrap();
+    commit_push(&first, "a.md", "one\ntwo\nREMOTE\n", "remote edit");
+    fx.dispatch(Cmd::GitPull {
+        root: String::new(),
+        message: None,
+    })
+    .unwrap();
+    assert_eq!(read(&fx.vault.join("a.md")), "LOCAL\ntwo\nREMOTE\n");
+    let log = fx
+        .repo()
+        .git()
+        .run_text(&["log", "--format=%s", "-n", "4"], K::Local)
+        .unwrap();
+    assert!(log.contains("yantt: backup 20"), "{log}");
+    assert!(log.contains("Merge"), "{log}");
+    assert!(fx.repo().status().unwrap().is_clean());
 }

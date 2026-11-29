@@ -19,7 +19,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 8px;
+  gap: 2px 6px;
   min-height: 28px;
   box-sizing: border-box;
   flex: none;
@@ -29,11 +29,12 @@
   display: none;
 }
 .y-banner-text {
-  flex: 1 1 auto;
+  /* The text gives way to the buttons: it wraps inside its own box, so the buttons stay on one row. */
+  flex: 1 1 12em;
   min-width: 0;
   font-weight: 500;
 }
-/* Key hints on their own line below the text and buttons. */
+/* A hint (only where it says something the buttons do not) on its own line below. */
 .y-banner-hint {
   order: 2;
   flex: 1 1 100%;
@@ -49,7 +50,7 @@
   background: color-mix(in srgb, var(--y-editor-fg) 10%, transparent);
   border: none;
   border-radius: 4px;
-  padding: 2px 8px;
+  padding: 2px 6px;
   cursor: pointer;
 }
 .y-banner-btn:disabled {

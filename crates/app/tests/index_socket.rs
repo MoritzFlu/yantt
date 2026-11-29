@@ -793,7 +793,7 @@ fn ui_writes_are_local_and_not_listed_as_changes_since_seen() {
         },
     )
     .unwrap();
-    let Reply::ChangedNotes { notes, indexing } = dispatch(&f.app, Cmd::ChangedSinceSeen).unwrap()
+    let Reply::ChangedNotes { notes, indexing } = dispatch(&f.app, Cmd::ChangedNotes).unwrap()
     else {
         panic!()
     };
@@ -812,8 +812,7 @@ fn changed_since_seen_lists_closed_notes_with_origin_and_mark_seen_clears_them()
         dispatch(&f.app, Cmd::Close { id }).unwrap();
     }
     let list = |f: &Fx| {
-        let Reply::ChangedNotes { notes, .. } = dispatch(&f.app, Cmd::ChangedSinceSeen).unwrap()
-        else {
+        let Reply::ChangedNotes { notes, .. } = dispatch(&f.app, Cmd::ChangedNotes).unwrap() else {
             panic!()
         };
         notes

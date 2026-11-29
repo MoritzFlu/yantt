@@ -22,7 +22,7 @@ export type Side = "mine" | "theirs";
 
 const isStart = (t: string): boolean => /^<{7}( |$)/.test(t);
 const isBase = (t: string): boolean => /^\|{7}( |$)/.test(t);
-const isSep = (t: string): boolean => /^={7}$/.test(t);
+const isSep = (t: string): boolean => /^={7}( |$)/.test(t);
 const isEnd = (t: string): boolean => /^>{7}( |$)/.test(t);
 
 /** Conflict blocks of the text (well-formed ones only; a stray marker is ignored). */

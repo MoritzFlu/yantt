@@ -340,6 +340,45 @@ impl Repo {
         .into())
     }
 
+    /// The commit `HEAD` points to; `None` on a branch without commits.
+    ///
+    /// # Errors
+    /// git failure.
+    pub fn head_sha(&self) -> Result<Option<String>, VcsError> {
+        self.rev("HEAD")
+    }
+
+    /// The commit being merged (`MERGE_HEAD`), if a merge is in progress.
+    ///
+    /// # Errors
+    /// git failure.
+    pub fn merge_head_sha(&self) -> Result<Option<String>, VcsError> {
+        self.rev("MERGE_HEAD")
+    }
+
+    fn rev(&self, name: &str) -> Result<Option<String>, VcsError> {
+        let o = self
+            .git
+            .exec(&["rev-parse", "-q", "--verify", name], Kind::Local, None)?;
+        Ok((o.code == 0)
+            .then(|| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty()))
+    }
+
+    /// Paths whose content differs between the commits `a` and `b` (both sides
+    /// of a rename are listed).
+    ///
+    /// # Errors
+    /// git failure.
+    pub fn changed_between(&self, a: &str, b: &str) -> Result<Vec<String>, VcsError> {
+        let o = self.git.run(
+            &["diff", "--name-only", "--no-renames", "-z", a, b],
+            Kind::Local,
+            None,
+        )?;
+        Ok(split_nul(&o.stdout).collect())
+    }
+
     /// Whether a merge is waiting to be completed or aborted.
     ///
     /// # Errors
@@ -585,6 +624,24 @@ mod tests {
         commit(b, "local change");
         b.fetch().unwrap();
         b.upstream_sha().unwrap()
+    }
+
+    #[test]
+    fn heads_and_changed_files() {
+        let (_sb, a, b) = pair();
+        let before = b.head_sha().unwrap().unwrap();
+        assert!(b.merge_head_sha().unwrap().is_none());
+        let u = diverge(&a, &b);
+        let after = b.head_sha().unwrap().unwrap();
+        assert_ne!(before, after);
+        assert_eq!(b.changed_between(&before, &after).unwrap(), ["f.txt"]);
+        // Upstream differs from the local branch in both files.
+        assert_eq!(
+            b.changed_between(&after, &u).unwrap(),
+            ["f.txt", "other.txt"]
+        );
+        b.merge_no_commit(&u).unwrap();
+        assert_eq!(b.merge_head_sha().unwrap().as_deref(), Some(u.as_str()));
     }
 
     #[test]

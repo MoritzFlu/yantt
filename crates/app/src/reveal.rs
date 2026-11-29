@@ -102,20 +102,35 @@ fn err(kind: UiErrorKind, message: impl Into<String>) -> UiError {
     }
 }
 
-/// Reveals `path` (which must resolve inside `root`) in the file manager.
-pub fn show(root: &Path, path: &VaultPath, runner: &dyn Runner) -> Result<(), UiError> {
+/// Resolves `path` inside `root` for the launchers: an existing absolute path
+/// and whether it is a folder.
+///
+/// # Errors
+/// `InvalidPath` for an escape or a path that is not UTF-8 (the launchers take
+/// text, a lossy conversion would open the wrong place), `NotFound` if it is gone.
+pub fn resolve(root: &Path, path: &VaultPath) -> Result<(std::path::PathBuf, bool), UiError> {
     let abs = path
         .resolve(root)
         .map_err(|e| err(UiErrorKind::InvalidPath, e.to_string()))?;
+    if abs.to_str().is_none() {
+        return Err(err(UiErrorKind::InvalidPath, "path is not UTF-8"));
+    }
     if !abs.exists() {
         return Err(err(UiErrorKind::NotFound, path.as_str().to_owned()));
     }
     let is_dir = abs.is_dir();
-    let first = runner.run(&gdbus_argv(&abs, is_dir), TIMEOUT);
-    if first.is_ok() {
+    Ok((abs, is_dir))
+}
+
+/// Starts the file manager (D-Bus first, `xdg-open` as the fallback).
+///
+/// # Errors
+/// `Io` if both launchers fail.
+pub fn launch(abs: &Path, is_dir: bool, runner: &dyn Runner) -> Result<(), UiError> {
+    if runner.run(&gdbus_argv(abs, is_dir), TIMEOUT).is_ok() {
         return Ok(());
     }
-    runner.run(&xdg_argv(&abs, is_dir), TIMEOUT).map_err(|e| {
+    runner.run(&xdg_argv(abs, is_dir), TIMEOUT).map_err(|e| {
         err(
             UiErrorKind::Io,
             format!("cannot open the file manager: {e}"),
@@ -123,21 +138,43 @@ pub fn show(root: &Path, path: &VaultPath, runner: &dyn Runner) -> Result<(), Ui
     })
 }
 
-/// Handles `Cmd::ShowInFileManager`.
+/// Reveals `path` (which must resolve inside `root`) in the file manager, waiting
+/// for the launcher (tests; the app uses [`handle`], which does not wait).
+///
+/// # Errors
+/// See [`resolve`] and [`launch`].
+#[cfg(test)]
+pub fn show(root: &Path, path: &VaultPath, runner: &dyn Runner) -> Result<(), UiError> {
+    let (abs, is_dir) = resolve(root, path)?;
+    launch(&abs, is_dir, runner)
+}
+
+/// Handles `Cmd::ShowInFileManager`: the path is checked here, the launchers (which
+/// may take seconds) run on a thread of their own; a failure is reported as a toast.
 pub(crate) fn handle(app: &AppState, path: &VaultPath) -> Result<(), UiError> {
     let root = lock(&app.inner)
         .vault
         .as_ref()
         .map(|v| v.root().to_path_buf())
         .ok_or_else(|| err(UiErrorKind::NoVault, "no notes folder is open"))?;
+    let (abs, is_dir) = resolve(&root, path)?;
     let runner = lock(&app.opener).clone();
-    show(&root, path, runner.as_ref())
+    let emit = app.emitter();
+    std::thread::Builder::new()
+        .name("yantt-reveal".into())
+        .spawn(move || {
+            if let Err(e) = launch(&abs, is_dir, runner.as_ref()) {
+                emit(yantt_core_types::CoreEvent::Toast { message: e.message });
+            }
+        })
+        .map_err(|e| err(UiErrorKind::Io, format!("cannot start the launcher: {e}")))?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     struct Fake {
         calls: Mutex<Vec<Vec<String>>>,
@@ -215,6 +252,61 @@ mod tests {
         let f = fake(true, true);
         let e = show(d.path(), &VaultPath::from_rel("sub").unwrap(), &f).unwrap_err();
         assert_eq!(e.kind, UiErrorKind::Io);
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf8_is_an_error_not_a_wrong_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = tempfile::tempdir().unwrap();
+        let bad = d.path().join(std::ffi::OsStr::from_bytes(b"v\xff"));
+        std::fs::create_dir(&bad).unwrap();
+        std::fs::write(bad.join("n.md"), "x").unwrap();
+        let f = fake(false, false);
+        let e = show(&bad, &VaultPath::from_rel("n.md").unwrap(), &f).unwrap_err();
+        assert_eq!(e.kind, UiErrorKind::InvalidPath);
+        assert_eq!(e.message, "path is not UTF-8");
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn handle_returns_before_the_launcher_is_done_and_reports_failures_as_a_toast() {
+        use std::sync::mpsc;
+        struct Slow(Mutex<mpsc::Receiver<()>>);
+        impl Runner for Slow {
+            fn run(&self, _: &[String], _: Duration) -> Result<(), String> {
+                // Waits for the test, then fails.
+                let _ = self.0.lock().unwrap().recv();
+                Err("boom".into())
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("n.md"), "x").unwrap();
+        let app = AppState::new(d.path().join("state/state.json"));
+        let (tx, rx) = mpsc::channel();
+        *lock(&app.opener) = Arc::new(Slow(Mutex::new(rx)));
+        let (etx, erx) = mpsc::channel();
+        app.set_emit(Arc::new(move |e| {
+            let _ = etx.send(e);
+        }));
+        crate::dispatch::dispatch(
+            &app,
+            yantt_core_types::Cmd::OpenVault {
+                path: d.path().display().to_string(),
+            },
+        )
+        .unwrap();
+        // Returns although the launcher is still blocked.
+        handle(&app, &VaultPath::from_rel("n.md").unwrap()).unwrap();
+        tx.send(()).unwrap();
+        tx.send(()).unwrap();
+        let msg = loop {
+            if let yantt_core_types::CoreEvent::Toast { message } =
+                erx.recv_timeout(Duration::from_secs(5)).unwrap()
+            {
+                break message;
+            }
+        };
+        assert!(msg.contains("cannot open the file manager"), "{msg}");
     }
 
     #[test]

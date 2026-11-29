@@ -2,8 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { undo } from "@codemirror/commands";
 import { AutoSaver, type SaveResult, type SaveTransport } from "../src/editor/autosave";
-import { EditorController } from "../src/editor/controller";
-import { allTracked, controllerFor, registerController, unregisterController } from "../src/editor/controllers";
+import type { EditorController } from "../src/editor/controller";
+import { btn, EditorFixture, META, type MakeOptions } from "./support/editor-fixture";
+import { allTracked, controllerFor } from "../src/editor/controllers";
 import { addExternalMarks, externalMarkCount } from "../src/editor/marks";
 import { emitCoreEvent, setInvoke } from "../src/ipc";
 import { notePath } from "../src/editor/preview/note-path";
@@ -31,27 +32,12 @@ function fakeTransport(result: (c: Call, n: number) => SaveResult = (c, n) => ({
   return { transport, calls };
 }
 
-// jsdom lacks layout APIs that CodeMirror's measure pass calls.
-Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
-Range.prototype.getBoundingClientRect = () => new DOMRect();
-
-const META = { eol: "lf", bom: false, finalNewline: true } as const;
-let made: EditorController[] = [];
-
-function make(transport: SaveTransport, text = "a\nb\nc\n", id = 1, extra: Partial<ConstructorParameters<typeof EditorController>[0]> = {}) {
-  const root = document.createElement("div");
-  document.body.append(root);
-  const c = new EditorController({ root, path: "n.md", docId: id, base: "h1", text, meta: META, transport, ...extra });
-  registerController(c);
-  made.push(c);
-  return c;
-}
+const fx = new EditorFixture();
+const make = (transport: SaveTransport, text = "a\nb\nc\n", id = 1, extra: MakeOptions = {}) => fx.make({ docId: id, text, transport, ...extra });
 
 const docText = (c: EditorController): string => c.view.state.sliceDoc();
 const edit = (c: EditorController, at: number, s: string): void => c.view.dispatch({ changes: { from: at, insert: s } });
 const changed = (id: number, hash: string, text: string | null): void => emitCoreEvent({ type: "docChanged", data: { id, hash, text, origin: { kind: "external", op: null, client: null, at: 1 } } });
-const btn = (c: EditorController, label: string): HTMLButtonElement =>
-  [...c.banner.bar.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent!.startsWith(label))!;
 
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -60,11 +46,7 @@ beforeEach(async () => {
   installCoreEvents();
 });
 afterEach(() => {
-  for (const c of made) {
-    unregisterController(c);
-    c.dispose();
-  }
-  made = [];
+  fx.disposeAll();
   setDockApi(undefined);
   vi.useRealTimers();
 });
@@ -249,7 +231,7 @@ describe("moved", () => {
     view.mount(el, {});
     await vi.advanceTimersByTimeAsync(0);
     const c = controllerFor(7)!;
-    made.push(c);
+    fx.made.push(c);
     expect(c.path).toBe("old.md");
     emitCoreEvent({ type: "docMoved", data: { id: 7, path: "sub/new.md" } });
     expect(c.path).toBe("sub/new.md");
@@ -259,7 +241,7 @@ describe("moved", () => {
     expect(c.banner.shown).toBe(false);
     expect(allTracked().some((t) => t.path === "sub/new.md")).toBe(true);
     // the view disposes the controller through its own path
-    made.pop();
+    fx.made.pop();
     view.dispose();
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -286,7 +268,7 @@ describe("moved", () => {
     view.mount(el, {});
     await vi.advanceTimersByTimeAsync(0);
     const c = controllerFor(9)!;
-    made.push(c);
+    fx.made.push(c);
     edit(c, 0, "X");
     await defaultLensDeps.move("inbox/a.md", "ideas/a.md", "h1");
     expect(c.path).toBe("ideas/a.md");
@@ -294,7 +276,7 @@ describe("moved", () => {
     expect(setTitle).toHaveBeenCalledWith("a");
     expect(updateParameters).toHaveBeenCalledWith({ path: "ideas/a.md" });
     expect(c.view.state.doc.toString()).toBe("Xhi\n");
-    made.pop();
+    fx.made.pop();
     view.dispose();
     await vi.advanceTimersByTimeAsync(0);
   });
