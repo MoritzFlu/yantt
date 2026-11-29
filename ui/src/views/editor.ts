@@ -27,6 +27,7 @@ export const defaultTransport: SaveTransport = {
     if (r.type === "saved") return { kind: "saved", version: r.data.version, hash: r.data.hash };
     if (r.type === "conflict") return { kind: "conflict", disk: r.data.disk, diskText: r.data.diskText, origin: r.data.origin };
     if (r.type === "missing") return { kind: "missing" };
+    if (r.type === "saveQueued") return { kind: "queued", version: r.data.version };
     throw new Error(`unexpected reply: ${r.type}`);
   },
   async journal(id, base, text, version) {
@@ -49,6 +50,7 @@ const LABEL: Record<SaveStatus, string> = {
   clean: "Saved",
   dirty: "Edited",
   saving: "Saving…",
+  queued: "Queued — git is running",
   conflict: "Conflict",
   error: "Save failed",
 };

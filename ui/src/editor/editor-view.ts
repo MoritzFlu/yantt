@@ -14,6 +14,7 @@ import { previewHighlight } from "./preview/theme";
 import { notePath } from "./preview/note-path";
 import { externalChange, externalMarks } from "./marks";
 import { changeExplain } from "./changes";
+import { conflictSupport } from "./conflict";
 import { DEV } from "../devperf";
 
 const notePathSlot = new WeakMap<EditorView, Compartment>();
@@ -103,7 +104,7 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
       DEV && cfg.highlight === false ? [] : syntaxHighlighting(previewHighlight),
       pathSlot.of(notePath.of(path)),
       preview === "none" ? [] : livePreview(preview === "all" ? undefined : preview),
-      DEV && cfg.marks === false ? [] : [externalMarks(), changeExplain()],
+      DEV && cfg.marks === false ? [] : [externalMarks(), changeExplain(), conflictSupport()],
       theme,
   ];
 }

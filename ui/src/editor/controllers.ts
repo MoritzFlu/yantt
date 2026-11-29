@@ -1,5 +1,5 @@
 import type { CoreEvent } from "../gen";
-import { onCoreEvent } from "../ipc";
+import { dispatch, onCoreEvent } from "../ipc";
 import type { AutoSaver } from "./autosave";
 import type { EditorController } from "./controller";
 
@@ -111,8 +111,41 @@ export function routeCoreEvent(e: CoreEvent): void {
     case "docMoved":
       controllerFor(e.data.id)?.onDocMoved(e.data.path);
       break;
+    case "saveReplayed":
+      void controllerFor(e.data.id)?.onSaveReplayed(e.data.version, e.data.outcome, e.data.hash);
+      break;
+    case "flushRequest":
+      void flushUnder(e.data.root, e.data.id);
+      break;
     default:
       break;
+  }
+}
+
+const FLUSH_UNDER_MS = 3000;
+
+/** Whether the note `path` lies in the repository `root` ("" and "." are the whole vault). */
+export function underRoot(path: string, root: string): boolean {
+  const r = root === "." ? "" : root.replace(/\/+$/, "");
+  return r === "" || path === r || path.startsWith(r + "/");
+}
+
+/** Saves the dirty notes under `root` (at most 3 s), then tells the core it may go on (`flushDone`). */
+export async function flushUnder(root: string, id: number): Promise<void> {
+  const mine = allTracked().filter((t) => underRoot(t.path, root));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(mine.map((t) => t.saver.flush())),
+      new Promise<void>((r) => {
+        timer = setTimeout(r, FLUSH_UNDER_MS);
+      }),
+    ]);
+    // Text that could not be saved is journaled, so the pull cannot lose it.
+    await Promise.allSettled(mine.filter((t) => t.saver.status !== "clean").map((t) => t.journalNow?.()));
+  } finally {
+    clearTimeout(timer);
+    await dispatch({ type: "flushDone", data: { id } }).catch((e) => console.warn("flushDone failed", e));
   }
 }
 

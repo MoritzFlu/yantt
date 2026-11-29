@@ -3,7 +3,9 @@ import type { ChangeOrigin } from "../gen/ChangeOrigin";
 export type SaveResult =
   | { kind: "saved"; version: number; hash: string }
   | { kind: "conflict"; disk: string; diskText: string | null; origin?: ChangeOrigin }
-  | { kind: "missing" };
+  | { kind: "missing" }
+  /** A git operation is running: the core kept the text and replays the save afterwards (`saveReplayed`). */
+  | { kind: "queued"; version: number };
 
 export interface SaveTransport {
   /** `base` is the hash of the disk content the text derives from. */
@@ -17,7 +19,10 @@ export interface SaveTransport {
 /** What the disk held when a save was refused. */
 export type ConflictInfo = { kind: "conflict"; disk: string; diskText: string | null; origin?: ChangeOrigin } | { kind: "missing" };
 
-export type SaveStatus = "clean" | "dirty" | "saving" | "conflict" | "error";
+export type SaveStatus = "clean" | "dirty" | "saving" | "queued" | "conflict" | "error";
+
+/** What became of a queued save (`ReplayOutcome` of the core). */
+export type ReplayResult = "saved" | "conflict" | "missing" | "failed";
 
 export interface AutoSaverOptions {
   /** Hash of the disk content the editor text was loaded from (`Opened.hash`). */
@@ -70,8 +75,9 @@ export class AutoSaver {
   edited(): void {
     this.version += 1;
     if (this.disposed || this.halted || this.state === "conflict") return;
-    if (this.state !== "saving") this.setStatus("dirty");
-    if (!this.paused) this.schedule();
+    if (this.state !== "saving" && this.state !== "queued") this.setStatus("dirty");
+    // While a save is queued the core replays it; saving again would race the replay.
+    if (!this.paused && this.state !== "queued") this.schedule();
   }
 
   /** Hash the next save is based on. */
@@ -113,7 +119,29 @@ export class AutoSaver {
     this.base = base;
     this.savedVersion = this.version;
     this.lastConflict = null;
-    if (this.state === "dirty" || this.state === "conflict") this.setStatus("clean");
+    if (this.state === "dirty" || this.state === "conflict" || this.state === "queued") this.setStatus("clean");
+  }
+
+  /**
+   * The core replayed the save queued for `version` after a git operation. `saved` adopts the new
+   * hash; every other outcome retries as a normal save, which reports the real conflict or error.
+   */
+  async replayed(version: number, outcome: ReplayResult, hash: string | null): Promise<void> {
+    // The event can overtake the reply of the save it belongs to.
+    while (this.inflight) await this.inflight;
+    if (this.disposed || this.state !== "queued") return;
+    if (outcome === "saved" && hash !== null) {
+      this.base = hash;
+      this.savedVersion = Math.max(this.savedVersion, version);
+      if (this.version === this.savedVersion) this.setStatus("clean");
+      else {
+        this.setStatus("dirty");
+        if (!this.paused && !this.halted) this.schedule();
+      }
+      return;
+    }
+    this.setStatus("dirty");
+    if (!this.paused && !this.halted) this.schedule();
   }
 
   /** Saves now with `force`, ignoring pause and conflict state (the user decided). */
@@ -143,7 +171,7 @@ export class AutoSaver {
   }
 
   private needsSave(): boolean {
-    return this.state !== "conflict" && !this.halted && !this.paused && this.version > this.savedVersion;
+    return this.state !== "conflict" && this.state !== "queued" && !this.halted && !this.paused && this.version > this.savedVersion;
   }
 
   private setStatus(s: SaveStatus): void {
@@ -159,7 +187,7 @@ export class AutoSaver {
 
   private schedule(): void {
     this.cancelTimer();
-    if (this.paused) return;
+    if (this.paused || this.state === "queued") return;
     this.timer = this.setTimer(() => {
       this.timer = undefined;
       if (!this.inflight && !this.paused) void this.doSave(false);
@@ -184,6 +212,10 @@ export class AutoSaver {
         this.lastConflict = r.kind === "missing" ? r : { kind: "conflict", disk: r.disk, diskText: r.diskText, ...(r.origin ? { origin: r.origin } : {}) };
         this.setStatus("conflict");
         this.opts.onConflict?.();
+        return;
+      }
+      if (r.kind === "queued") {
+        this.setStatus("queued");
         return;
       }
       this.base = r.hash;

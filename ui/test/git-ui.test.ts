@@ -1,0 +1,303 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { DirEntry } from "../src/gen";
+import type { GitRepoState } from "../src/gen/GitRepoState";
+import { ExplorerTree } from "../src/views/explorer";
+import { ChangesStore } from "../src/notes/changes";
+import { GitView, type GitViewDeps } from "../src/views/git";
+import { GitStore, setGitStore } from "../src/git/store";
+import { pillSummary } from "../src/git/text";
+import { registerGitStatusItem } from "../src/git/status";
+import { registerGitCommands, completeMerge, promptMessage } from "../src/git/commands";
+import { renderStatusBar } from "../src/shell/statusbar";
+import { commands, statusItems } from "../src/registry";
+import { setInvoke } from "../src/ipc";
+
+const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
+  root: "",
+  mode: "backup",
+  kind: "plain",
+  branch: "main",
+  ahead: 0,
+  behind: 0,
+  files: [],
+  busy: false,
+  error: null,
+  conflicts: [],
+  merging: false,
+  ...over,
+});
+const store = (repos: GitRepoState[]): GitStore => {
+  const s = new GitStore({ status: async () => repos });
+  s.set(repos);
+  return s;
+};
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+const e = (path: string, isDir = false): DirEntry => ({ path, name: path.split("/").pop()!, isDir });
+
+beforeEach(() => {
+  document.body.innerHTML = "";
+});
+
+describe("Explorer badges and dots", () => {
+  const FS: Record<string, DirEntry[]> = { "": [e("papers", true), e("n.md"), e("m.md"), e("u.md")], papers: [e("papers/p.md")] };
+  function mk(repos: GitRepoState[], openGit = vi.fn()) {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const git = store(repos);
+    const tree = new ExplorerTree(root, {
+      list: async (d) => FS[d ?? ""] ?? [],
+      open: vi.fn(),
+      git: () => git,
+      openGit,
+      changes: () => new ChangesStore({ changed: async () => ({ notes: [], indexing: false }), markSeen: async () => undefined }),
+    });
+    return { root, tree, git, openGit };
+  }
+  const row = (root: HTMLElement, path: string): HTMLElement => root.querySelector<HTMLElement>(`[data-path="${path}"]`)!;
+
+  it("dots files M / A / ? / U by role with an explaining tooltip, and folders with changes", async () => {
+    const { root, tree } = mk([
+      repo({
+        files: [
+          { path: "n.md", flag: "modified" },
+          { path: "m.md", flag: "untracked" },
+          { path: "u.md", flag: "conflicted" },
+          { path: "papers/p.md", flag: "added" },
+        ],
+      }),
+    ]);
+    await tree.load();
+    await tick();
+    const dot = (p: string): HTMLElement => row(root, p).querySelector<HTMLElement>(".y-git-dot")!;
+    expect(dot("n.md").textContent).toBe("M");
+    expect(dot("n.md").dataset.flag).toBe("modified");
+    expect(dot("n.md").title).toMatch(/Modified since the last commit.*backup commits it after 5 minutes idle/i);
+    expect(dot("m.md").textContent).toBe("?");
+    expect(dot("u.md").textContent).toBe("U");
+    expect(dot("u.md").title).toMatch(/Merge conflict/);
+    expect(dot("papers").dataset.flag).toBe("child");
+    expect(dot("n.md").getAttribute("aria-label")).toBe(dot("n.md").title);
+  });
+
+  it("dots follow store changes without piling up", async () => {
+    const { root, tree, git } = mk([repo()]);
+    await tree.load();
+    expect(root.querySelector(".y-git-dot")).toBeNull();
+    git.set([repo({ files: [{ path: "n.md", flag: "modified" }], mode: "shared" })]);
+    git.set([repo({ files: [{ path: "n.md", flag: "modified" }], mode: "shared", ahead: 1 })]);
+    await tick();
+    expect(row(root, "n.md").querySelectorAll(".y-git-dot").length).toBe(1);
+    expect(row(root, "n.md").querySelector<HTMLElement>(".y-git-dot")!.title).toMatch(/Commit it in the Git view/);
+    git.set([repo()]);
+    await tick();
+    expect(root.querySelector(".y-git-dot")).toBeNull();
+  });
+
+  it("repository badges show mode, branch, ahead/behind and conflicts, and open the Git view", async () => {
+    const { root, tree, git, openGit } = mk([repo({ ahead: 2, behind: 1 }), repo({ root: "papers", mode: "shared", kind: "overleaf", conflicts: ["a.md"], merging: true })]);
+    await tree.load();
+    const badges = [...root.querySelectorAll<HTMLElement>(".y-git-badge")];
+    expect(badges.length).toBe(2);
+    expect(badges[0]!.textContent).toMatch(/main · ↑2 ↓1/);
+    expect(badges[0]!.title).toMatch(/Backup repository/);
+    expect(badges[1]!.dataset.state).toBe("conflict");
+    expect(badges[1]!.title).toMatch(/Overleaf project/);
+    expect(badges[1]!.querySelectorAll("svg").length).toBe(2); // mode icon + conflict warning
+    badges[0]!.click();
+    expect(openGit).toHaveBeenCalled();
+    git.set([]);
+    expect(root.querySelectorAll(".y-git-badge").length).toBe(0);
+  });
+});
+
+describe("Git view", () => {
+  function mk(repos: GitRepoState[], over: Partial<GitViewDeps> = {}) {
+    const git = store(repos);
+    const calls: string[] = [];
+    const ok = (name: string) => async (...a: unknown[]): Promise<string | null> => {
+      calls.push(`${name}:${a.join(",")}`);
+      return null;
+    };
+    const deps: GitViewDeps = {
+      store: () => git,
+      open: (p) => void calls.push(`open:${p}`),
+      fetch: ok("fetch"),
+      pull: ok("pull"),
+      push: ok("push"),
+      commit: ok("commit"),
+      enableBackup: ok("backup"),
+      completeMerge: (r) => void calls.push(`complete:${r.root}`),
+      abortMerge: (r) => void calls.push(`abort:${r.root}`),
+      ...over,
+    };
+    const view = new GitView(deps);
+    const host = document.createElement("div");
+    document.body.append(host);
+    view.mount(host);
+    return { view, host, git, calls };
+  }
+  const q = <T extends HTMLElement>(h: HTMLElement, sel: string): T => h.querySelector<T>(sel)!;
+  const btnOf = (h: HTMLElement, label: string): HTMLButtonElement => [...h.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
+
+  it("shows status line, kind explanation and the changes; a click opens the file", () => {
+    const { host, calls } = mk([repo({ root: "papers", mode: "shared", ahead: 2, files: [{ path: "a.md", flag: "modified" }, { path: "b.md", flag: "untracked" }, { path: "x.log", flag: "ignored" }] })]);
+    expect(host.textContent).toMatch(/main · ↑2 · 2 changes/);
+    expect(host.textContent).toMatch(/Shared repository: nothing is committed or pushed unless you do it here/);
+    const rows = host.querySelectorAll<HTMLElement>(".y-git-file");
+    expect(rows.length).toBe(2);
+    rows[0]!.click();
+    expect(calls).toContain("open:papers/a.md");
+  });
+
+  it("commits with Ctrl+Enter and the button; clears the box; needs a message", async () => {
+    const { host, calls } = mk([repo({ mode: "shared", files: [{ path: "a.md", flag: "modified" }] })]);
+    const msg = q<HTMLTextAreaElement>(host, ".y-git-commit");
+    expect(btnOf(host, "Commit").disabled).toBe(true);
+    msg.value = "fix text";
+    msg.dispatchEvent(new Event("input"));
+    expect(btnOf(host, "Commit").disabled).toBe(false);
+    msg.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    await tick();
+    expect(calls).toContain("commit:,fix text");
+    expect(msg.value).toBe("");
+  });
+
+  it("keeps the typed message across status updates", () => {
+    const { host, git } = mk([repo({ mode: "shared", files: [{ path: "a.md", flag: "modified" }] })]);
+    const msg = q<HTMLTextAreaElement>(host, ".y-git-commit");
+    msg.value = "draft";
+    git.set([repo({ mode: "shared", ahead: 1, files: [{ path: "a.md", flag: "modified" }] })]);
+    expect(q<HTMLTextAreaElement>(host, ".y-git-commit")).toBe(msg);
+    expect(msg.value).toBe("draft");
+  });
+
+  it("Fetch, Pull and Push call the core for the repo; Push is disabled with a reason when behind", async () => {
+    const { host, git, calls } = mk([repo({ root: "papers", mode: "shared", behind: 2 })]);
+    expect(btnOf(host, "Push").disabled).toBe(true);
+    expect(btnOf(host, "Push").title).toMatch(/remote has 2 new commits. Pull first/);
+    expect(host.textContent).toMatch(/Push is off: the remote has 2 new commits. Pull first./);
+    btnOf(host, "Fetch").click();
+    btnOf(host, "Pull").click();
+    await tick();
+    expect(calls).toEqual(["fetch:papers", "pull:papers"]);
+    git.set([repo({ root: "papers", mode: "shared", ahead: 1 })]);
+    expect(btnOf(host, "Push").disabled).toBe(false);
+    btnOf(host, "Push").click();
+    await tick();
+    expect(calls.at(-1)).toBe("push:papers");
+  });
+
+  it("disables the buttons while git is running and shows the last error", () => {
+    const { host } = mk([repo({ busy: true, error: "push rejected" })]);
+    for (const l of ["Fetch", "Pull", "Push"]) expect(btnOf(host, l).disabled).toBe(true);
+    expect(q(host, ".y-git-error").textContent).toBe("push rejected");
+    expect(host.textContent).toMatch(/git is running/);
+  });
+
+  it("merge in progress: conflicts block completing; abort and complete reach the handlers", () => {
+    const { host, git, calls } = mk([repo({ mode: "shared", merging: true, conflicts: ["a.md"], files: [{ path: "a.md", flag: "conflicted" }] })]);
+    expect(q(host, ".y-git-status").textContent).toMatch(/Merge in progress — 1 conflicted file left/);
+    expect(btnOf(host, "Complete merge…").disabled).toBe(true);
+    git.set([repo({ mode: "shared", merging: true, conflicts: [], files: [{ path: "a.md", flag: "added" }] })]);
+    expect(btnOf(host, "Complete merge…").disabled).toBe(false);
+    btnOf(host, "Complete merge…").click();
+    btnOf(host, "Abort merge").click();
+    expect(calls).toEqual(["complete:", "abort:"]);
+  });
+
+  it("backup switch: explanation, enabling, errors; hidden once backup is on", async () => {
+    const { host, git, calls } = mk([], { enableBackup: async () => "the notes folder is not a git repository" });
+    expect(host.textContent).toMatch(/No git repository found/);
+    expect(host.textContent).toMatch(/Shared repositories are never committed or pushed automatically/);
+    btnOf(host, "Enable backup").click();
+    await tick();
+    expect(host.textContent).toMatch(/not a git repository/);
+    git.set([repo()]);
+    expect(btnOf(host, "Enable backup").hidden).toBe(true);
+    expect(host.textContent).toMatch(/Backup is on/);
+    void calls;
+  });
+});
+
+describe("status pill", () => {
+  it("summarises", () => {
+    expect(pillSummary([])).toBeNull();
+    expect(pillSummary([repo()])!.text).toBe("✓");
+    expect(pillSummary([repo({ ahead: 2, behind: 1 })])!.text).toBe("↑2 ↓1");
+    expect(pillSummary([repo({ files: [{ path: "a", flag: "modified" }] })])!.text).toBe("1 changed");
+    expect(pillSummary([repo({ conflicts: ["a.md"], merging: true }), repo({ root: "x", ahead: 3 })])!.text).toBe("⚠ conflict");
+    expect(pillSummary([repo({ error: "boom" })])!.state).toBe("error");
+  });
+
+  it("renders as a status item, updates with the store and opens the Git view on click", () => {
+    const s = store([repo({ ahead: 2, behind: 1 })]);
+    setGitStore(s);
+    registerGitStatusItem();
+    const pill = document.createElement("div");
+    renderStatusBar(pill);
+    const item = pill.querySelector<HTMLElement>('[data-id="git"]')!;
+    expect(item.textContent).toBe("↑2 ↓1");
+    expect(item.title).toMatch(/Click to open the Git view/);
+    s.set([repo({ conflicts: ["a.md"], merging: true })]);
+    expect(pill.querySelector('[data-id="git"]')!.textContent).toBe("⚠ conflict");
+    expect(pill.querySelector<HTMLElement>('[data-id="git"]')!.dataset.state).toBe("conflict");
+    s.set([]);
+    expect(pill.querySelector('[data-id="git"]')!.textContent).toBe("");
+    statusItems.unregister("git");
+    setGitStore(null);
+  });
+});
+
+describe("commands", () => {
+  it("Complete Merge is enabled only when no conflicts are left; Abort when merging", () => {
+    const s = store([repo({ mode: "shared", merging: true, conflicts: ["a.md"] })]);
+    setGitStore(s);
+    registerGitCommands();
+    const complete = commands.get("git.complete")!;
+    const abort = commands.get("git.abort")!;
+    expect(complete.title).toBe("Git: Complete Merge…");
+    expect(complete.when!()).toBe(false);
+    expect(abort.when!()).toBe(true);
+    s.set([repo({ mode: "shared", merging: true, conflicts: [] })]);
+    expect(complete.when!()).toBe(true);
+    s.set([repo()]);
+    expect(abort.when!()).toBe(false);
+    setGitStore(null);
+  });
+
+  it("completeMerge asks for the message of a shared repo and sends it", async () => {
+    const sent: unknown[] = [];
+    setInvoke(async (_c, a) => {
+      sent.push((a as { cmd: { type: string } }).cmd);
+      return { type: "gitStatus", data: { repos: [] } };
+    });
+    setGitStore(store([]));
+    const p = completeMerge(repo({ mode: "shared", merging: true }));
+    const input = document.querySelector<HTMLInputElement>(".y-modal input")!;
+    expect(input.value).toBe("Merge origin/main");
+    input.value = "Merge remote edits";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await p;
+    expect(sent.filter((c) => (c as { type: string }).type.startsWith("git"))).toEqual([{ type: "gitCompleteMerge", data: { root: "", message: "Merge remote edits" } }]);
+    setGitStore(null);
+  });
+
+  it("completeMerge of a backup repo uses the default message without asking", async () => {
+    const sent: unknown[] = [];
+    setInvoke(async (_c, a) => {
+      sent.push((a as { cmd: { type: string } }).cmd);
+      return { type: "gitStatus", data: { repos: [] } };
+    });
+    setGitStore(store([]));
+    await completeMerge(repo({ merging: true }));
+    expect(sent.filter((c) => (c as { type: string }).type.startsWith("git"))).toEqual([{ type: "gitCompleteMerge", data: { root: "", message: "Merge origin/main" } }]);
+    setGitStore(null);
+  });
+
+  it("promptMessage resolves null on cancel", async () => {
+    const p = promptMessage("Message", "x");
+    document.querySelector<HTMLInputElement>(".y-modal input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(await p).toBeNull();
+  });
+});

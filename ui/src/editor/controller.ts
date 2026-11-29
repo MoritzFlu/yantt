@@ -4,13 +4,17 @@ import { isolateHistory } from "@codemirror/commands";
 import type { ContentHash, DocId, DocMeta } from "../gen";
 import type { Recovery } from "../gen/Recovery";
 import type { ChangeOrigin } from "../gen/ChangeOrigin";
-import { AutoSaver, type ConflictInfo, type SaveStatus, type SaveTransport } from "./autosave";
+import { AutoSaver, type ConflictInfo, type ReplayResult, type SaveStatus, type SaveTransport } from "./autosave";
 import { Banner, type BannerSpec } from "./banner";
 import { changedRegion, unifiedDiff } from "./diff";
 import { createEditor, setNotePath } from "./editor-view";
 import { markSeenChanges, recoveryBanner, replaceAll } from "./recovery";
 import { addMarksEffects, clearExternalMarks, externalChange, externalMarkCount, markInfo, type MarkRange } from "./marks";
 import { CONFLICT_HINT, conflictText, registerChangeHost } from "./changes";
+import { blockAt, conflictMode, findConflicts, gotoNextConflict, onConflictDocChange, setConflictMode, takeSide, type Side } from "./conflict";
+import { gitStore, upstreamName, type GitStore } from "../git/store";
+import { dispatch } from "../ipc";
+import { toast, toastError } from "../shell/toast";
 
 export interface ControllerOptions {
   /** Element that becomes the panel content (banner above the editor). */
@@ -36,11 +40,28 @@ export interface ControllerOptions {
   onMoved?: (c: EditorController) => void;
   /** Called by the "Close" action of the deleted-on-disk banner. */
   onCloseRequest?: (c: EditorController) => void;
+  /** Git state and the resolve command (the app-wide store and the core by default). */
+  git?: GitHooks;
 }
+
+/** What the markers banner needs from git. */
+export interface GitHooks {
+  store(): GitStore;
+  /** Stages the resolved file: `root` is the repository, `path` relative to it. */
+  markResolved(root: string, path: string): Promise<void>;
+}
+
+export const defaultGitHooks: GitHooks = {
+  store: gitStore,
+  async markResolved(root, path) {
+    const r = await dispatch({ type: "gitMarkResolved", data: { root, path } });
+    if (r.type === "gitStatus") gitStore().set(r.data.repos);
+  },
+};
 
 const JOURNAL_MS = 2000;
 
-type BannerState = "none" | "recovery" | "conflict" | "missing" | "binary";
+type BannerState = "none" | "recovery" | "conflict" | "missing" | "binary" | "markers";
 
 /** Per-panel editor logic: view, autosave and the handling of changes made on disk. */
 export class EditorController {
@@ -57,6 +78,8 @@ export class EditorController {
   diskHash: ContentHash | null = null;
   /** Who wrote the disk text kept while a conflict banner is shown. */
   diskOrigin: ChangeOrigin | null = null;
+  private offGit: (() => void) | null = null;
+  private markersKey = "";
   private journalTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   /** Editor text before the oldest change that still has a mark (for "Show all changes"). */
@@ -84,11 +107,98 @@ export class EditorController {
     this.view.dom.addEventListener("focusin", () => o.onFocus?.(this));
     this.view.dom.addEventListener("focusout", () => void this.saver.flush());
     registerChangeHost(this.view, { showAll: () => this.showAllChanges() });
+    onConflictDocChange(this.view, () => this.syncMarkers());
+    this.offGit = this.git().store().subscribe(() => this.syncMarkers());
     if (o.recovery) this.showRecovery(o.recovery);
     else if (o.seenText != null) {
       this.baseline = o.seenText;
       markSeenChanges(this.view, o.seenText, o.seenOrigin);
     }
+    this.syncMarkers();
+  }
+
+  private git(): GitHooks {
+    return this.o.git ?? defaultGitHooks;
+  }
+
+  // --- git merge conflicts -------------------------------------------------
+
+  /** Shows, updates or hides the conflict banner and the block highlighting from git's state of this note. */
+  private syncMarkers(): void {
+    if (this.disposed) return;
+    const at = this.git().store().conflictOf(this.path);
+    const on = at !== null;
+    this.setHighlight(on);
+    if (!on) {
+      if (this.bannerState === "markers") {
+        this.markersKey = "";
+        this.bannerState = "none";
+        this.banner.hide();
+      }
+      return;
+    }
+    if (this.bannerState !== "none" && this.bannerState !== "markers") return; // another banner first; shown again when it clears
+    const n = findConflicts(this.view.state).length;
+    const upstream = upstreamName(at.repo);
+    const key = `${upstream}|${n}`;
+    if (this.bannerState === "markers" && this.markersKey === key) return;
+    this.markersKey = key;
+    this.bannerState = "markers";
+    this.banner.show({
+      text: `Merge conflict from git pull (${upstream}) — ${n === 0 ? "no markers left" : `${n} conflict${n === 1 ? "" : "s"}`}`,
+      hint: "Mine is your local text, theirs the remote text. Esc returns to the editor.",
+      actions: [
+        { label: "Next conflict", key: "n", disabled: n === 0, run: () => void gotoNextConflict(this.view) },
+        { label: "Take mine", key: "m", disabled: n === 0, run: () => void this.take("mine") },
+        { label: "Take theirs", key: "t", disabled: n === 0, run: () => void this.take("theirs") },
+        { label: "Mark resolved", key: "r", run: () => void this.markResolved() },
+      ],
+    });
+  }
+
+  private setHighlight(on: boolean): void {
+    if (conflictMode(this.view.state) === on) return;
+    // May run inside an editor update (document listener): dispatch afterwards.
+    queueMicrotask(() => {
+      if (!this.disposed && conflictMode(this.view.state) !== on) this.view.dispatch({ effects: setConflictMode.of(on) });
+    });
+  }
+
+  /** Replaces the conflict block at the cursor by one side (one undoable edit). */
+  take(side: Side): boolean {
+    const b = blockAt(this.view.state);
+    if (!b) {
+      toast("Put the cursor in a conflict first (Next conflict jumps to the next one)");
+      return false;
+    }
+    const ok = takeSide(this.view, b, side);
+    this.view.focus();
+    return ok;
+  }
+
+  /** Stages this note in git once no conflict markers are left. */
+  async markResolved(): Promise<boolean> {
+    const at = this.git().store().conflictOf(this.path);
+    if (!at) return false;
+    const n = findConflicts(this.view.state).length;
+    if (n > 0) {
+      toast(`${n} conflict${n === 1 ? "" : "s"} left: take mine or theirs for each, or edit the markers away`);
+      return false;
+    }
+    await this.saver.flush();
+    if (this.saver.status !== "clean") {
+      toastError("Not marked resolved: the note is not saved yet", "Wait for it to save (or fix the save error) and try again.");
+      return false;
+    }
+    try {
+      await this.git().markResolved(at.repo.root, at.rel);
+    } catch (e) {
+      const m = e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
+      toastError(`Not marked resolved: ${m}`);
+      return false;
+    }
+    this.syncMarkers();
+    return true;
   }
 
   /** Shows the diff from before the unseen changes to the editor text (the banner's diff pane). */
@@ -199,6 +309,11 @@ export class EditorController {
     this.clearBanner();
   }
 
+  /** The core replayed the save it queued during a git operation. */
+  async onSaveReplayed(version: number, outcome: ReplayResult, hash: ContentHash | null): Promise<void> {
+    await this.saver.replayed(version, outcome, hash);
+  }
+
   onDocMissing(): void {
     this.showMissing();
   }
@@ -279,7 +394,8 @@ export class EditorController {
     this.diskHash = null;
     this.diskOrigin = null;
     this.banner.hide();
-    if (was !== "none") this.saver.resume();
+    if (was !== "none" && was !== "markers") this.saver.resume();
+    this.syncMarkers();
   }
 
   // --- actions -----------------------------------------------------------
@@ -374,6 +490,7 @@ export class EditorController {
 
   dispose(): void {
     this.disposed = true;
+    this.offGit?.();
     clearTimeout(this.journalTimer);
     this.saver.dispose();
     this.banner.dispose();

@@ -46,6 +46,20 @@ describe("top bar segments", () => {
     expect(seg("files").getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("Git segment shows the Git tab of the context bar, also when its panel was closed", () => {
+    expect(seg("git").getAttribute("aria-pressed")).toBe("false");
+    seg("git").click();
+    expect(segmentActive(dock, "git")).toBe(true);
+    expect(dock.api.getPanel("git")?.group).toBe(dock.api.getPanel("context")?.group);
+    expect(seg("links").getAttribute("aria-pressed")).toBe("false");
+    seg("git").click();
+    expect(segmentActive(dock, "git")).toBe(false);
+    dock.api.getPanel("git")!.api.close();
+    seg("git").click();
+    expect(dock.api.getPanel("git")?.group.api.isVisible).toBe(true);
+    expect(seg("git").getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("toggle the panels, re-adding closed ones", () => {
     seg("files").click();
     expect(segmentActive(dock, "files")).toBe(false);

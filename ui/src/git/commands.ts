@@ -1,0 +1,159 @@
+import { activeEditor, lastFocusedPath } from "../editor/controllers";
+import { explainConflictAt, gotoNextConflict, conflictMode } from "../editor/conflict";
+import { commands } from "../registry";
+import { getDockApi } from "../shell/api";
+import { ensurePanel } from "../shell/dock";
+import { showModal } from "../shell/overlay";
+import { toast, toastError } from "../shell/toast";
+import { gitAbortMerge, gitCompleteMerge, gitEnableBackup, gitFetch, gitPull, gitPush } from "./actions";
+import { gitStore, upstreamName } from "./store";
+import type { GitRepoState } from "../gen/GitRepoState";
+
+/** Shows the Context bar with the Git tab. */
+export function showGit(): void {
+  const api = getDockApi();
+  if (!api) return;
+  const panel = ensurePanel(api, "git");
+  if (!panel) return;
+  panel.group.api.setVisible(true);
+  panel.api.setActive();
+}
+
+/** The repository a command without an argument acts on: the one merging, else the active note's, else the vault's. */
+export function targetRepo(): GitRepoState | null {
+  const s = gitStore();
+  const path = activeEditor()?.path ?? lastFocusedPath();
+  return s.merging(path) ?? (path ? s.locate(path)?.repo : undefined) ?? s.vaultRepo() ?? s.repos()[0] ?? null;
+}
+
+const repoLabel = (r: GitRepoState): string => (r.root === "" ? "the vault" : r.root);
+
+/** Asks for a text; resolves null when cancelled. */
+export function promptMessage(title: string, initial: string, root: HTMLElement = document.body): Promise<string | null> {
+  return new Promise((resolve) => {
+    const body = document.createElement("div");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "y-namefield-input";
+    input.value = initial;
+    input.setAttribute("aria-label", title);
+    body.append(input);
+    let done = false;
+    const finish = (close: () => void, v: string | null): void => {
+      if (done) return;
+      done = true;
+      close();
+      resolve(v);
+    };
+    let closeModal: () => void = () => {};
+    const submit = (): void => {
+      const v = input.value.trim();
+      if (v) finish(closeModal, v);
+    };
+    closeModal = showModal(
+      {
+        title,
+        body,
+        actions: [
+          { label: "Cancel", run: (close) => finish(close, null) },
+          { label: "OK", primary: true, run: () => submit() },
+        ],
+      },
+      root,
+    );
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finish(closeModal, null);
+      }
+    });
+    input.focus();
+    input.select();
+  });
+}
+
+/** Completes the merge of `repo` (a message is asked for shared repositories; backups merge with the default). */
+export async function completeMerge(repo: GitRepoState): Promise<void> {
+  const def = `Merge ${upstreamName(repo)}`;
+  const message = repo.mode === "shared" ? await promptMessage("Merge commit message", def) : def;
+  if (message === null) return;
+  const e = await gitCompleteMerge(repo.root, message);
+  if (e) toastError(`Merge not completed: ${e}`);
+  else toast("Merge completed");
+}
+
+/** Aborts the merge after asking (the files go back to how they were before the pull). */
+export function abortMerge(repo: GitRepoState, root: HTMLElement = document.body): void {
+  const body = document.createElement("p");
+  body.textContent = `Abort the merge in ${repoLabel(repo)}? The files return to how they were before the pull; text you resolved so far is dropped.`;
+  showModal(
+    {
+      title: "Abort merge",
+      body,
+      actions: [
+        { label: "Cancel", run: (close) => close() },
+        {
+          label: "Abort merge",
+          primary: true,
+          run: async (close) => {
+            close();
+            const e = await gitAbortMerge(repo.root);
+            if (e) toastError(`Merge not aborted: ${e}`);
+            else toast("Merge aborted");
+          },
+        },
+      ],
+    },
+    root,
+  );
+}
+
+const inConflict = (): boolean => {
+  const c = activeEditor();
+  return !!c && conflictMode(c.view.state);
+};
+const mergeReady = (): boolean => !!gitStore().repos().find((r) => r.merging && r.conflicts.length === 0);
+
+let registered = false;
+
+/** Registers the Git commands (idempotent). */
+export function registerGitCommands(): void {
+  if (registered) return;
+  registered = true;
+  const reg = (id: string, title: string, run: () => void | Promise<void>, when?: () => boolean): void => {
+    if (commands.has(id)) return;
+    commands.register(id, { id, title, run, ...(when ? { when } : {}) });
+  };
+  const op = (f: (root: string) => Promise<string | null>, done: string, fail: string) => async (): Promise<void> => {
+    const r = targetRepo();
+    if (!r) return void toast("No git repository in this vault");
+    const e = await f(r.root);
+    if (e) toastError(`${fail}: ${e}`);
+    else toast(done);
+  };
+  reg("git.next", "Git: Next Conflict", () => void (activeEditor() && gotoNextConflict(activeEditor()!.view)), inConflict);
+  reg("git.mine", "Git: Take Mine", () => void activeEditor()?.take("mine"), inConflict);
+  reg("git.theirs", "Git: Take Theirs", () => void activeEditor()?.take("theirs"), inConflict);
+  reg("git.explain", "Git: Explain Conflict at Cursor", () => void (activeEditor() && explainConflictAt(activeEditor()!.view)), inConflict);
+  reg("git.resolved", "Git: Mark Resolved", () => void activeEditor()?.markResolved(), inConflict);
+  reg("git.complete", "Git: Complete Merge…", async () => {
+    const r = gitStore().repos().find((x) => x.merging && x.conflicts.length === 0);
+    if (r) await completeMerge(r);
+  }, mergeReady);
+  reg("git.abort", "Git: Abort Merge", () => {
+    const r = gitStore().merging(activeEditor()?.path);
+    if (r) abortMerge(r);
+  }, () => gitStore().merging() !== null);
+  reg("git.enableBackup", "Git: Enable Backup", async () => {
+    const e = await gitEnableBackup();
+    if (e) toastError(`Backup not enabled: ${e}`);
+    else toast("Backup enabled: changes are committed after 5 minutes idle");
+  }, () => gitStore().vaultRepo()?.mode !== "backup");
+  reg("git.fetch", "Git: Fetch", op(gitFetch, "Fetched", "Fetch failed"));
+  reg("git.pull", "Git: Pull", op((r) => gitPull(r), "Pulled", "Pull failed"));
+  reg("git.push", "Git: Push", op(gitPush, "Pushed", "Push failed"));
+  reg("view.git", "View: Show Git", showGit);
+}

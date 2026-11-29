@@ -95,16 +95,17 @@ interface PanelSpec {
 /** The dockable side panels: what `ensurePanel` re-creates after the user closed one. */
 export const PANEL_SPECS: Record<string, PanelSpec> = {
   explorer: { component: "explorer", title: "Explorer", side: "left", initialWidth: 260 },
-  context: { component: "outline", title: "Outline", side: "right", initialWidth: 300 },
+  context: { component: "outline", title: "Outline", side: "right", initialWidth: 360 },
   backlinks: { component: "backlinks", title: "Backlinks", side: "right" },
   changes: { component: "changes", title: "Changes", side: "right" },
+  git: { component: "git", title: "Git", side: "right" },
   terminal: { component: "placeholder", title: "Terminal", side: "bottom", initialHeight: 240 },
 };
 
 /** Panels of each side, main panel first. */
 const SIDE_PANELS: Record<Side, string[]> = {
   left: ["explorer"],
-  right: ["context", "backlinks", "changes"],
+  right: ["context", "backlinks", "changes", "git"],
   bottom: ["terminal"],
 };
 
@@ -159,6 +160,7 @@ export function defaultLayout(api: DockviewApi): void {
   ensurePanel(api, "context");
   ensurePanel(api, "backlinks");
   ensurePanel(api, "changes");
+  ensurePanel(api, "git");
   api.getPanel("context")?.api.setActive();
   ensurePanel(api, "terminal");
   api.getPanel("context")?.group.api.setVisible(false);
@@ -299,7 +301,17 @@ export function registerShellCommands(dock: Dock): void {
   commands.register("view.toggle.panel", { id: "view.toggle.panel", title: "View: Toggle Panel", keybinding: "Ctrl+J", run: () => dock.toggle("bottom") });
   commands.register("view.toggle.context", { id: "view.toggle.context", title: "View: Toggle Context Bar", keybinding: "Ctrl+Alt+B", run: () => dock.toggle("right") });
   commands.register("view.toggle.search", { id: "view.toggle.search", title: "View: Toggle Search", run: soon });
-  commands.register("view.toggle.git", { id: "view.toggle.git", title: "View: Toggle Git", run: soon });
+  commands.register("view.toggle.git", {
+    id: "view.toggle.git",
+    title: "View: Toggle Git",
+    run: () => {
+      const p = ensurePanel(dock.api, "git");
+      if (!p) return;
+      if (p.group.api.isVisible && p.group.activePanel?.id === "git") return dock.toggle("right");
+      p.group.api.setVisible(true);
+      p.api.setActive();
+    },
+  });
   commands.register("note.new", { id: "note.new", title: "Note: New Note…", keybinding: "Ctrl+N", run: runNewNote });
   commands.register("layout.reset", { id: "layout.reset", title: "View: Reset Layout", run: () => dock.reset() });
   registerGroupCommands();

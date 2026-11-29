@@ -1,12 +1,12 @@
 import type { DockviewApi } from "dockview-core";
 import { appState, onVaultChange } from "../app-state";
 import { runCommand } from "../registry";
-import type { Dock } from "./dock";
+import { ensurePanel, type Dock } from "./dock";
 import { icon, type IconName } from "./icons";
 import { bindingFor } from "./keys";
 
 /** The panels the segmented control toggles. */
-export type SegmentId = "files" | "links" | "context" | "terminal";
+export type SegmentId = "files" | "links" | "context" | "git" | "terminal";
 
 interface SegmentDef {
   id: SegmentId;
@@ -19,10 +19,11 @@ const SEGMENTS: SegmentDef[] = [
   { id: "files", label: "Files", icon: "folder", title: "Toggle Explorer" },
   { id: "links", label: "Links", icon: "link", title: "Toggle Backlinks" },
   { id: "context", label: "Context", icon: "context", title: "Toggle Outline" },
+  { id: "git", label: "Git", icon: "gitBranch", title: "Toggle Git" },
   { id: "terminal", label: "Terminal", icon: "terminal", title: "Toggle Terminal" },
 ];
 
-const RIGHT_PANEL: Record<"links" | "context", string> = { links: "backlinks", context: "context" };
+const RIGHT_PANEL: Record<"links" | "context" | "git", string> = { links: "backlinks", context: "context", git: "git" };
 
 function button(cls: string, html: string, title: string): HTMLButtonElement {
   const b = document.createElement("button");
@@ -52,14 +53,14 @@ export function segmentActive(dock: Dock, id: SegmentId): boolean {
   }
 }
 
-/** Toggles segment `id`; Links and Context share the context bar and switch its tab first. */
+/** Toggles segment `id`; Links, Context and Git share the context bar and switch its tab first. */
 export function toggleSegment(dock: Dock, id: SegmentId): void {
   if (id === "files") return dock.toggle("left");
   if (id === "terminal") return dock.toggle("bottom");
   const panel = RIGHT_PANEL[id];
   if (rightShows(dock.api, panel)) return dock.toggle("right");
   if (dock.isHidden("right")) dock.toggle("right");
-  dock.api.getPanel(panel)?.api.setActive();
+  ensurePanel(dock.api, panel)?.api.setActive();
 }
 
 export interface Topbar {
