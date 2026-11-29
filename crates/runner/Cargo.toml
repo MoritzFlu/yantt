@@ -1,0 +1,16 @@
+[package]
+name = "yantt-runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+yantt-core-types = { path = "../core-types" }
+rustix = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

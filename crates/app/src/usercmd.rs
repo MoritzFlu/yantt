@@ -5,7 +5,8 @@
 //! are then substituted inside each argument in a single pass, so substituted
 //! text is neither re-split nor re-scanned. The program (first argument) is taken
 //! literally. The process is started with `std::process::Command` directly, in
-//! its own process group, and the whole group is killed on timeout.
+//! its own process group (by the job runner, `yantt-runner`), and the whole group is
+//! killed on timeout or when the job is cancelled.
 //!
 //! `output = "terminal"` only changes where the captured output is shown: a
 //! read-only tab (xterm with stdin disabled) in the terminal panel. No PTY is
@@ -20,19 +21,10 @@
 //! it is refused as the start of an argument unless the template has `--` before it.
 
 use crate::state::{AppState, lock};
-use std::io::Read;
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::Duration;
 use yantt_core_types::{CoreEvent, Reply, UiError, UiErrorKind, VaultPath};
-
-/// Output kept per stream.
-pub const OUTPUT_CAP: usize = 1024 * 1024;
-/// How long to wait for the readers after the process ended (a grandchild may
-/// keep the pipes open).
-const READER_GRACE: Duration = Duration::from_millis(500);
+use yantt_runner::{JobEnd, JobSpec};
 
 fn err(kind: UiErrorKind, message: impl Into<String>) -> UiError {
     UiError {
@@ -116,106 +108,6 @@ pub fn expand(argv: &[String], v: &Subst<'_>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Starts the program in `cwd` with no stdin and piped output. No shell.
-///
-/// # Errors
-/// Fails if the program cannot be started.
-pub fn spawn(argv: &[String], cwd: &Path) -> std::io::Result<Child> {
-    let (prog, args) = argv
-        .split_first()
-        .ok_or_else(|| std::io::Error::other("empty command line"))?;
-    Command::new(prog)
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Own process group, so a timeout can kill the grandchildren too.
-        .process_group(0)
-        .spawn()
-}
-
-/// What a finished command left.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Outcome {
-    /// Exit code; `None` if killed (timeout) or ended by a signal.
-    pub status: Option<i32>,
-    /// stdout followed by stderr, each capped, plus notes about truncation or a timeout.
-    pub output: String,
-}
-
-/// Reads `r` to the end on a thread, keeping at most `cap` bytes; the result
-/// (bytes, truncated) arrives on the channel at EOF.
-fn drain<R: Read + Send + 'static>(mut r: R, cap: usize) -> mpsc::Receiver<(Vec<u8>, bool)> {
-    let (tx, rx) = mpsc::channel();
-    drop(std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let mut truncated = false;
-        let mut buf = [0u8; 8192];
-        // Keep reading after the cap so the child never blocks on a full pipe.
-        while let Ok(n) = r.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            let room = cap.saturating_sub(kept.len());
-            kept.extend_from_slice(&buf[..n.min(room)]);
-            truncated |= n > room;
-        }
-        let _ = tx.send((kept, truncated));
-    }));
-    rx
-}
-
-/// Kills the process group of `child` (which `spawn` made its leader).
-fn kill_group(child: &Child) {
-    use rustix::process::{Pid, Signal, kill_process_group};
-    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
-        let _ = kill_process_group(pid, Signal::KILL);
-    }
-}
-
-/// Waits for `child` (killing it after `timeout`) and collects its output.
-pub fn collect(mut child: Child, timeout: Duration, cap: usize) -> Outcome {
-    let out = child.stdout.take().map(|s| drain(s, cap));
-    let errs = child.stderr.take().map(|s| drain(s, cap));
-    let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s.code(),
-            Ok(None) if Instant::now() >= deadline => {
-                timed_out = true;
-                kill_group(&child);
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Err(_) => break None,
-        }
-    };
-    let grab = |rx: Option<mpsc::Receiver<(Vec<u8>, bool)>>| {
-        rx.and_then(|rx| rx.recv_timeout(READER_GRACE).ok())
-            .unwrap_or_default()
-    };
-    let (o, o_cut) = grab(out);
-    let (e, e_cut) = grab(errs);
-    let mut output = String::from_utf8_lossy(&o).into_owned();
-    if !e.is_empty() {
-        if !output.is_empty() && !output.ends_with('\n') {
-            output.push('\n');
-        }
-        output.push_str(&String::from_utf8_lossy(&e));
-    }
-    if o_cut || e_cut {
-        output.push_str(&format!("\n[output truncated at {cap} bytes per stream]"));
-    }
-    if timed_out {
-        output.push_str(&format!("\n[killed after {:.1} s]", timeout.as_secs_f64()));
-    }
-    Outcome { status, output }
-}
-
 /// Starts user command `name` and returns at once; the result is emitted as
 /// `CommandFinished`. Parse and start errors are returned directly.
 ///
@@ -258,24 +150,36 @@ pub fn run_user_command(
         },
     )
     .map_err(|e| err(UiErrorKind::Command, format!("{name}: {e}")))?;
-    let child = spawn(&argv, &root).map_err(|e| {
-        err(
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if !yantt_runner::program_exists(&argv[0], &path, &root) {
+        return Err(err(
             UiErrorKind::Command,
-            format!("{name}: cannot start {}: {e}", argv[0]),
-        )
-    })?;
+            format!("{name}: cannot start {}: not found", argv[0]),
+        ));
+    }
     let emit = app.emitter();
-    let timeout = Duration::from_secs(cmd.timeout_s.max(1));
     let (name, mode) = (cmd.name, cmd.output);
-    drop(std::thread::spawn(move || {
-        let o = collect(child, timeout, OUTPUT_CAP);
-        emit(CoreEvent::CommandFinished {
-            name,
-            status: o.status,
-            output: o.output,
-            output_mode: mode,
-        });
-    }));
+    let mut spec = JobSpec::new("command", &name, argv, root);
+    spec.timeout = Duration::from_secs(cmd.timeout_s.max(1));
+    let done_name = name.clone();
+    app.runner
+        .submit(
+            spec,
+            Box::new(move |end| {
+                let (status, output) = match end {
+                    JobEnd::Finished(o) => (o.status, o.output),
+                    JobEnd::Cancelled => (None, "[cancelled]".to_owned()),
+                    JobEnd::StartFailed(m) => (None, m),
+                };
+                emit(CoreEvent::CommandFinished {
+                    name: done_name,
+                    status,
+                    output,
+                    output_mode: mode,
+                });
+            }),
+        )
+        .map_err(|e| err(UiErrorKind::Busy, format!("{name}: {e}")))?;
     Ok(Reply::Ok)
 }
 
@@ -283,8 +187,11 @@ pub fn run_user_command(
 mod tests {
     use super::*;
     use crate::dispatch::dispatch;
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
     use yantt_core_types::Cmd;
+    use yantt_runner::{OUTPUT_CAP, Outcome, run_blocking};
 
     fn sv<'a>(sel: &'a str) -> Subst<'a> {
         Subst {
@@ -296,7 +203,10 @@ mod tests {
 
     fn run(argv: &[&str], timeout: Duration, cap: usize) -> std::io::Result<Outcome> {
         let argv: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
-        Ok(collect(spawn(&argv, Path::new("."))?, timeout, cap))
+        let mut spec = JobSpec::new("command", "t", argv, Path::new(".").to_path_buf());
+        spec.timeout = timeout;
+        spec.cap = cap;
+        run_blocking(&spec)
     }
 
     #[test]
