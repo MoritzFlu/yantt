@@ -80,8 +80,10 @@ describe("terminal panel", () => {
     expect(panel.list()).toHaveLength(2);
     emitCoreEvent({ type: "termExited", data: { id: 2, code: 0 } });
     host.querySelectorAll<HTMLElement>(".y-term-tab-close")[1]!.click();
+    await vi.advanceTimersByTimeAsync(0);
     expect(f.calls.close).toEqual([]);
     host.querySelectorAll<HTMLElement>(".y-term-tab-close")[0]!.click();
+    await vi.advanceTimersByTimeAsync(0);
     expect(f.calls.close).toEqual([1]);
     expect(panel.list()).toHaveLength(0);
   });
@@ -150,5 +152,49 @@ describe("user command output = terminal", () => {
     expect(tabs).toHaveLength(1);
     expect(tabs[0]!.readOnly).toBe(true);
     expect(tabs[0]!.title).toBe("wc");
+  });
+});
+
+describe("closing a terminal that runs a program (D103 safeguard)", () => {
+  it("asks before closing a tab whose foreground process is not a shell; a shell closes at once", async () => {
+    const f = fake();
+    let fg: string | null = "zsh";
+    f.b.foreground = async () => fg;
+    setTermBackend(f.b);
+    await panel.newPty();
+    const tab = panel.list()[0]! as unknown as Parameters<TerminalPanel["closeTab"]>[0];
+    // Running claude: declined -> stays open, nothing closed.
+    fg = "claude";
+    const asked: string[] = [];
+    expect(await panel.closeTab(tab, async (p) => (asked.push(p), false))).toBe(false);
+    expect(asked).toEqual(["claude"]);
+    expect(f.calls.close).toEqual([]);
+    expect(panel.list()).toHaveLength(1);
+    // Accepted -> closed.
+    expect(await panel.closeTab(tab, async () => true)).toBe(true);
+    expect(f.calls.close).toEqual([1]);
+    // A login shell, or an unknown foreground, never asks.
+    for (const name of ["-bash", "fish", null]) {
+      fg = name;
+      await panel.newPty();
+      const t = panel.list()[0]! as unknown as Parameters<TerminalPanel["closeTab"]>[0];
+      expect(await panel.closeTab(t, async () => { throw new Error("must not ask"); })).toBe(true);
+    }
+  });
+
+  it("the default dialog names the process and closes on the second button", async () => {
+    const f = fake();
+    f.b.foreground = async () => "claude";
+    setTermBackend(f.b);
+    await panel.newPty();
+    host.querySelectorAll<HTMLElement>(".y-term-tab-close")[0]!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const dlg = document.querySelector(".y-modal")!;
+    expect(dlg.textContent).toMatch(/claude.*still running/);
+    expect(f.calls.close).toEqual([]);
+    [...dlg.querySelectorAll("button")].find((b) => b.textContent === "Close terminal")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.calls.close).toEqual([1]);
+    expect(document.querySelector(".y-modal")).toBeNull();
   });
 });

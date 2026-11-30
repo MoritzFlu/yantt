@@ -2,7 +2,10 @@ import { icon } from "./icons";
 import { dispatch } from "../ipc";
 import { errText } from "../views/lenses";
 import { activeNotePath } from "../views/editor";
-import { explorerSelectedFolder, openRequests } from "../views/explorer";
+import { explorerSelectedFolder, revealInExplorer } from "../views/explorer";
+import { openNoteAt } from "../editor/navigate";
+import { invalidateNotes, listFacets } from "../notes/cache";
+import { slugify } from "../util/slug";
 import { createNameField, openFieldPopover, type NameField } from "./namefield";
 
 export type NameCheck = { ok: true; name: string } | { ok: false; error: string };
@@ -19,6 +22,18 @@ export function validateNoteName(raw: string): NameCheck {
   const name = /\.md$/i.test(s) ? s : `${s}.md`;
   if (name.length === 3) return { ok: false, error: "Enter a name" };
   return { ok: true, name };
+}
+
+/** Validates a folder name (no `.md` suffix is added). */
+export function validateFolderName(raw: string): NameCheck {
+  const s = raw.trim();
+  if (s === "") return { ok: false, error: "Enter a name" };
+  if (/[/\\]/.test(s)) return { ok: false, error: "A name cannot contain / or \\" };
+  if (s.includes("..")) return { ok: false, error: "A name cannot contain .." };
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f]/.test(s)) return { ok: false, error: "A name cannot contain control characters" };
+  if (s.startsWith(".")) return { ok: false, error: "A name cannot start with a dot" };
+  return { ok: true, name: s };
 }
 
 export interface FolderSources {
@@ -39,30 +54,47 @@ export function currentFolder(src: FolderSources = defaultSources): string | nul
 }
 
 export interface CreateDeps {
-  create(path: string): Promise<void>;
+  /** Creates the note `path` with `title`; `folder` lets the caller prefill the topic. */
+  create(path: string, title: string, folder: string | null): Promise<void>;
   open(path: string): void;
 }
 
+const norm = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
 export const defaultCreateDeps: CreateDeps = {
-  async create(path) {
-    const r = await dispatch({ type: "createNote", data: { path, template: null, title: null } });
+  async create(path, title, folder) {
+    const r = await dispatch({ type: "createNote", data: { path, template: null, title } });
     if (r.type !== "created") throw new Error(`unexpected reply: ${r.type}`);
+    // A folder named like a known topic gives the note that topic (best effort).
+    const leaf = folder?.split("/").pop();
+    if (!leaf) return;
+    try {
+      const f = await listFacets();
+      const topic = f.topics.find((t) => norm(t.name) === norm(leaf));
+      if (topic) await dispatch({ type: "setMeta", data: { path: r.data.path, expect: r.data.hash, key: "topics", value: [topic.name] } });
+      invalidateNotes();
+    } catch {
+      /* the note exists; the topic is a convenience */
+    }
   },
   open(path) {
-    openRequests.dispatchEvent(new CustomEvent("open", { detail: path }));
+    openNoteAt(path);
+    revealInExplorer(path);
   },
 };
 
-/** Creates `<folder>/<name>.md` and opens it. Returns an error message, or null on success. */
+/** Creates `<folder>/<slug>.md` titled as typed, and opens it. Returns an error message, or null on success. */
 export async function createNoteIn(folder: string | null, raw: string, deps: CreateDeps = defaultCreateDeps): Promise<string | null> {
   const v = validateNoteName(raw);
   if (!v.ok) return v.error;
-  const path = folder ? `${folder}/${v.name}` : v.name;
+  const title = v.name.replace(/\.md$/i, "");
+  const file = `${slugify(title)}.md`;
+  const path = folder ? `${folder}/${file}` : file;
   try {
-    await deps.create(path);
+    await deps.create(path, title, folder);
   } catch (e) {
     const m = errText(e);
-    if (/exists|conflict/i.test(m)) return `A note named ${v.name} already exists here`;
+    if (/exists|conflict/i.test(m)) return `A note named ${file} already exists here`;
     if (/indexing|busy/i.test(m)) return "The index is still being built; try again in a moment";
     return m;
   }

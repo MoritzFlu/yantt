@@ -118,3 +118,43 @@ describe("images in the editor", () => {
     expect(v.dom.querySelector("img")?.getAttribute("src")).toBe("asset:///v/b/c/p.png");
   });
 });
+
+describe("2.18 images of an editor built before the notes folder is known", () => {
+  it("show the image once the folder becomes known (and once the resolver is installed)", async () => {
+    appState.vault = null;
+    const v = mk("# T\n\n![fig](assets/fig.png)\n\nend\n", "n.md");
+    const img = (): string[] => [...v.dom.querySelectorAll<HTMLImageElement>(".y-img img:not(.cm-widgetBuffer)")].map((i) => i.src);
+    expect(img()).toEqual([]);
+    expect(v.dom.querySelector(".y-img-missing")).not.toBeNull();
+    appState.vault = "/v";
+    await Promise.resolve();
+    expect(img()).toEqual(["asset:///v/assets/fig.png"]);
+    // The URL resolver arriving later has the same effect.
+    restore();
+    appState.vault = "/w";
+    await Promise.resolve();
+    expect(v.dom.querySelector(".y-img-missing")).not.toBeNull();
+    restore = setImageUrlResolver((p) => "asset://" + p);
+    await Promise.resolve();
+    expect(img()).toEqual(["asset:///w/assets/fig.png"]);
+  });
+});
+
+describe("2.18 a plot image that did not exist when the note opened", () => {
+  it("gets a fresh URL when its folder changes on disk or a plot finished", async () => {
+    const { emitCoreEvent } = await import("../src/ipc");
+    const v = mk("# T\n\n![fig](assets/fig.png)\n\nend\n", "n.md");
+    const src = (): string | undefined => v.dom.querySelector<HTMLImageElement>(".y-img img:not(.cm-widgetBuffer)")?.src;
+    expect(src()).toBe("asset:///v/assets/fig.png");
+    emitCoreEvent({ type: "dirChanged", data: { dir: "other" } });
+    await Promise.resolve();
+    expect(src()).toBe("asset:///v/assets/fig.png"); // an unrelated folder: untouched
+    emitCoreEvent({ type: "dirChanged", data: { dir: "assets" } });
+    await Promise.resolve();
+    const first = src();
+    expect(first).toMatch(/^asset:\/\/\/v\/assets\/fig\.png\?v=\d+$/);
+    emitCoreEvent({ type: "plotsChanged", data: { note: "n.md" } });
+    await Promise.resolve();
+    expect(src()).not.toBe(first);
+  });
+});

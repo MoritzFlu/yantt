@@ -69,7 +69,7 @@ export function conflictText(o: ChangeOrigin | null | undefined): string {
 }
 
 /** Key hints shown next to a conflict banner. */
-export const CONFLICT_HINT = "Reload takes the disk version, Keep mine overwrites it. Esc returns to the editor.";
+export const CONFLICT_HINT = "Reload takes the disk version (Ctrl+Z then brings your edits back), Keep mine overwrites it. Esc returns to the editor.";
 
 /** Why a revert was refused, or "ok". */
 export type RevertResult = "ok" | "edited" | "too-long" | "gone";

@@ -210,7 +210,7 @@ describe("quick open", () => {
     await tick();
     expect(d.search).toHaveBeenCalledWith("type:meeting topic:tsn foo", 50);
     expect(rows()).toEqual(["Meet"]);
-    expect(document.querySelector(".y-qi-detail")!.textContent).toBe("about foo here");
+    expect(document.querySelector(".y-qi-detail")!.textContent).toBe("x/m.md · meeting · about foo here");
     key("Enter");
     expect(d.open).toHaveBeenCalledWith("x/m.md", { line: 7 });
   });

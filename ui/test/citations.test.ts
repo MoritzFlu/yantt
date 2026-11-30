@@ -265,6 +265,25 @@ describe("hover card and details command", () => {
     expect(card.querySelector<HTMLButtonElement>("button")!.disabled).toBe(true);
   });
 
+  it("offline: says Zotero is not reachable (not 'not in your library') and Open PDF is disabled, also for a cached entry", async () => {
+    offline = true;
+    await citeInfo("nope");
+    const card = buildCiteCard("nope");
+    expect(card.textContent).toContain("Zotero is not reachable");
+    expect(card.textContent).toContain("Cannot look up “nope”");
+    expect(card.textContent).not.toContain("Not in your Zotero library");
+    expect(card.textContent).not.toContain("No entry for");
+    const pdf = [...card.querySelectorAll("button")].find((b) => b.textContent === "Open PDF")!;
+    expect(pdf.disabled).toBe(true);
+    // An entry that is known (cache) but Zotero is down: the PDF cannot be opened either.
+    resetCiteCache();
+    await citeInfo("smith2020tsn");
+    const known = buildCiteCard("smith2020tsn");
+    const pdf2 = [...known.querySelectorAll("button")].find((b) => b.textContent === "Open PDF")!;
+    expect(pdf2.disabled).toBe(true);
+    expect(pdf2.title).toMatch(/not reachable/);
+  });
+
   it("'Citation: Show Details' finds the key at the cursor and opens the card tooltip", async () => {
     const text = "plain [@smith2020tsn; @doe1999ebpf] and @doe1999ebpf";
     const v = mk(text, 25);

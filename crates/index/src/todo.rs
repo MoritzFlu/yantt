@@ -181,7 +181,11 @@ pub fn query(snap: &IndexSnap, s: &TodoSettings, q: &TodoQuery, today: CivilDate
         }
     }
     if q.include_notes {
-        for n in snap.notes.iter().filter(|n| !is_group_file(n, s)) {
+        for n in snap
+            .notes
+            .iter()
+            .filter(|n| !is_group_file(n, s) && !n.path.as_str().starts_with("templates/"))
+        {
             for i in 0..n.tasks.len() {
                 let it = item(n, i, n.path.as_str(), s, today);
                 if keep(&it) {

@@ -91,7 +91,7 @@ describe("Tasks view rendering", () => {
     const sel = host.querySelector<HTMLButtonElement>(".y-tasks-group")!;
     expect(sel.textContent).toBe("All groups ▾");
     sel.click();
-    expect([...document.querySelectorAll(".y-menu-item")].map((x) => x.textContent)).toEqual(["All groups", "Inbox", "Paper"]);
+    expect([...document.querySelectorAll(".y-menu-item")].map((x) => x.textContent)).toEqual(["All groups", "Inbox", "Paper", "New group…"]);
     document.querySelector<HTMLElement>('.y-menu-item[data-id="paper"]')!.click();
     expect(sel.isConnected).toBe(false);
     expect(host.querySelector(".y-tasks-group")!.textContent).toBe("Paper ▾");
@@ -167,13 +167,35 @@ describe("keyboard", () => {
     expect(list().getAttribute("aria-activedescendant")).toBe(host.querySelector(".y-task-selected")!.id);
   });
 
-  it("Space toggles done; the selection moves on when the row leaves the filter", async () => {
+  it("Space toggles done; nothing stays selected when the row leaves the filter (D101)", async () => {
     await setup();
     press(" ");
     await flush();
     expect(fake.writes[0]).toMatchObject({ type: "todoSetStatus", data: { status: "done", target: { path: "todos/inbox.md", line: 3 } } });
     expect(texts()).toEqual(["Re-run gPTP", "Ask Max"]);
+    expect(selected()).toBeUndefined();
+    expect(host.querySelector(".y-tasks-movednote")).not.toBeNull();
+    expect(document.querySelector(".y-toast-text")!.textContent).toBe("Done: Buy milk");
+  });
+
+  it("an editing key right after a task left the list acts on nothing; a navigation key selects the neighbour first", async () => {
+    await setup();
+    press(" ");
+    await flush();
+    const n = fake.writes.length;
+    press("d");
+    press(" ");
+    press("]");
+    press("Delete");
+    await flush();
+    expect(fake.writes).toHaveLength(n);
+    expect(document.querySelector(".y-qi")).toBeNull();
+    press("ArrowDown");
     expect(selected()).toBe("Re-run gPTP");
+    expect(host.querySelector(".y-tasks-movednote")).toBeNull();
+    press("d");
+    await flush();
+    expect(document.querySelector(".y-qi")).not.toBeNull();
   });
 
   it("the checkbox toggles too", async () => {
@@ -286,7 +308,7 @@ describe("keyboard", () => {
     await flush();
     expect(fake.writes[0]).toMatchObject({ type: "todoDelete" });
     expect(texts()).not.toContain("Buy milk");
-    expect(selected()).toBe("Re-run gPTP");
+    expect(selected()).toBeUndefined();
     expect(document.querySelector(".y-toast-action")!.textContent).toBe("Undo");
   });
 

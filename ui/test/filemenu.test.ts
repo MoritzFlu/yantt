@@ -11,6 +11,10 @@ const ops = (over: Partial<FileOps> = {}): FileOps => ({
   listFolders: async () => ["a", "b"],
   copy: vi.fn(async () => {}),
   vaultRoot: () => "/v",
+  mkdir: vi.fn(async () => {}),
+  moveDir: vi.fn(async () => {}),
+  trash: vi.fn(async () => "123/n.md"),
+  restore: vi.fn(async () => {}),
   ...over,
 });
 const hooks = { rename: vi.fn() };
@@ -18,13 +22,15 @@ const byId = (items: ReturnType<typeof buildFileMenu>, id: string) => items.find
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("file menu items", () => {
-  it("enables rename/move for notes only", () => {
+  it("enables rename/move/delete for notes and folders, not for other files", () => {
     const note = buildFileMenu({ path: "a/n.md", isDir: false }, hooks, ops());
     expect(byId(note, "rename").disabled).toBe(false);
     expect(byId(note, "move").disabled).toBe(false);
     const dir = buildFileMenu({ path: "a", isDir: true }, hooks, ops());
-    expect(byId(dir, "rename").disabled).toBe(true);
-    expect(byId(dir, "move").disabled).toBe(true);
+    expect(byId(dir, "rename").disabled).toBe(false);
+    expect(byId(dir, "move").disabled).toBe(false);
+    expect(byId(dir, "delete").disabled).toBe(false);
+    expect(byId(buildFileMenu({ path: "img.png", isDir: false }, hooks, ops()), "delete").disabled).toBe(true);
     expect(byId(buildFileMenu({ path: "img.png", isDir: false }, hooks, ops()), "rename").disabled).toBe(true);
   });
   it("show in file manager and copy paths", async () => {
@@ -65,8 +71,10 @@ describe("explorer context menu", () => {
     expect([...document.querySelectorAll(".y-menu-item")].map((i) => i.textContent)).toEqual([
       "Show in File Manager",
       "New Note Here",
+      "New Folder Here",
       "Rename",
       "Move to…",
+      "Delete",
       "Copy Path",
       "Copy Absolute Path",
     ]);

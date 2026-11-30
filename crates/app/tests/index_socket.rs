@@ -1123,3 +1123,145 @@ fn app_created_notes_are_announced_to_the_ui_at_once() {
         "todos/errands.md",
     );
 }
+
+#[test]
+fn explorer_folder_ops_trash_restore_and_move_fix_links_and_index() {
+    let f = fx(
+        &[
+            ("proj/a.md", "# A\n"),
+            ("proj/sub/b.md", "# B\n"),
+            ("proj/pic.png", "png"),
+            ("other/c.md", "# C\nsee [[a]] and [[proj/sub/b]]\n"),
+            ("todos/inbox.md", "---\ntype: todos\n---\n# Inbox\n"),
+            (
+                "templates/x.md",
+                "---\ntype: tpl\ntopics: [zz]\n---\n- [ ] {{t}}\n",
+            ),
+        ],
+        false,
+    );
+    f.ready();
+    let vp = |s: &str| VaultPath::from_rel(s).unwrap();
+    let titles = |f: &Fx| match dispatch(&f.app, Cmd::ListNotes).unwrap() {
+        Reply::Notes { notes, .. } => notes
+            .iter()
+            .map(|n| n.path.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        r => panic!("{r:?}"),
+    };
+    // Facets leave out task files and templates.
+    match dispatch(&f.app, Cmd::Facets).unwrap() {
+        Reply::Facets { types, topics, .. } => {
+            assert!(types.iter().all(|t| t.name != "todos" && t.name != "tpl"));
+            assert!(topics.iter().all(|t| t.name != "zz"));
+        }
+        r => panic!("{r:?}"),
+    }
+    // The outline for quick-open `note#heading`.
+    let Reply::Headings { headings } = dispatch(
+        &f.app,
+        Cmd::Headings {
+            path: vp("other/c.md"),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!((headings[0].text.as_str(), headings[0].line), ("C", 1));
+    // Template placeholders are no tasks of the vault.
+    let Reply::Todos { items, .. } = dispatch(
+        &f.app,
+        Cmd::TodoList {
+            query: yantt_core_types::TodoQuery {
+                groups: vec![],
+                statuses: vec![],
+                today: false,
+                open: false,
+                text: None,
+                scheduled_before: None,
+                due_before: None,
+                include_notes: true,
+            },
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(
+        items
+            .iter()
+            .all(|i| !i.path.as_str().starts_with("templates/"))
+    );
+    // New folder; an existing one is refused.
+    dispatch(
+        &f.app,
+        Cmd::Mkdir {
+            path: vp("fresh/inner"),
+        },
+    )
+    .unwrap();
+    assert!(f.root.join("fresh/inner").is_dir());
+    assert!(dispatch(&f.app, Cmd::Mkdir { path: vp("fresh") }).is_err());
+    // Folder move: notes, other files and links follow.
+    let Reply::FolderMoved { moved, skipped, .. } = dispatch(
+        &f.app,
+        Cmd::MoveDir {
+            from: vp("proj"),
+            to: vp("archive/proj"),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!((moved, skipped.len()), (3, 0), "{skipped:?}");
+    assert!(!f.root.join("proj").exists());
+    assert!(f.root.join("archive/proj/pic.png").is_file());
+    let t = titles(&f);
+    assert!(
+        t.contains(&"archive/proj/sub/b.md".to_owned()) && !t.contains(&"proj/a.md".to_owned())
+    );
+    let c = std::fs::read_to_string(f.root.join("other/c.md")).unwrap();
+    assert!(c.contains("archive/proj/sub/b"), "{c}");
+    assert!(
+        dispatch(
+            &f.app,
+            Cmd::MoveDir {
+                from: vp("archive"),
+                to: vp("archive/in"),
+            }
+        )
+        .is_err()
+    );
+    // Trash and restore.
+    let Reply::Trashed { trash, .. } = dispatch(
+        &f.app,
+        Cmd::Trash {
+            path: vp("other/c.md"),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(!f.root.join("other/c.md").exists());
+    assert!(!titles(&f).contains(&"other/c.md".to_owned()));
+    assert!(f.root.join(".trash").join(&trash).is_file());
+    dispatch(
+        &f.app,
+        Cmd::Restore {
+            trash: trash.clone(),
+            to: vp("other/c.md"),
+        },
+    )
+    .unwrap();
+    assert!(titles(&f).contains(&"other/c.md".to_owned()));
+    assert!(
+        dispatch(
+            &f.app,
+            Cmd::Restore {
+                trash: "../x".into(),
+                to: vp("zz.md"),
+            }
+        )
+        .is_err()
+    );
+}

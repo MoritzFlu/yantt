@@ -125,9 +125,23 @@ pub(crate) fn after_write(
         }
         _ => {}
     }
+    after_events(app, host, index, &events, caller);
+}
+
+/// Tells the index, the open documents and the provenance tracking about `events` the
+/// app itself caused (D94), before the reply.
+pub(crate) fn after_events(
+    app: Option<&AppState>,
+    host: &IndexHost,
+    index: &yantt_index::Index,
+    events: &[WatchEvent],
+    caller: Option<&Caller>,
+) {
+    let root = host.root();
     if events.is_empty() {
         return;
     }
+    let events = events.to_vec();
     let changed = index.apply(to_index_events(root, &events));
     if changed && let Some(app) = app {
         // D94: the indexer thread will find the hints already applied and stay silent, so the

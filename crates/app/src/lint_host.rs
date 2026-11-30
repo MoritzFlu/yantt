@@ -1,4 +1,4 @@
-//! Lint after a save (D84): never while typing, never at startup.
+//! Lint after a save and when a note opens (D84; the editor asks with `LintDoc`): never while typing, never at startup.
 //!
 //! One worker thread (the "lint lane") takes the newest pending job per document, so
 //! a burst of saves of one note costs one run. The result is sent as

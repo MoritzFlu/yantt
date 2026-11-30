@@ -6,7 +6,7 @@ import type { Recovery } from "../gen/Recovery";
 import type { ChangeOrigin } from "../gen/ChangeOrigin";
 import { AutoSaver, type ConflictInfo, type ReplayResult, type SaveStatus, type SaveTransport } from "./autosave";
 import { Banner, type BannerSpec } from "./banner";
-import { changedRegion, unifiedDiff } from "./diff";
+import { changedRegion, lineHunks, merge3, unifiedDiff } from "./diff";
 import { createEditor, setNotePath } from "./editor-view";
 import { markSeenChanges, recoveryBanner, replaceAll } from "./recovery";
 import { externalBoundary, externalBoundaryWatcher } from "./external-boundary";
@@ -311,6 +311,7 @@ export class EditorController {
       return;
     }
     if (this.dirty()) {
+      if (this.adoptByMerge(hash, text, origin ?? null)) return;
       this.diskText = text;
       this.diskHash = hash;
       this.diskOrigin = origin ?? null;
@@ -350,6 +351,7 @@ export class EditorController {
       this.showMissing();
       return;
     }
+    if (info.diskText !== null && this.adoptByMerge(info.disk, info.diskText, info.origin ?? null)) return;
     this.diskHash = info.disk;
     this.diskText = info.diskText;
     this.diskOrigin = info.origin ?? null;
@@ -363,10 +365,10 @@ export class EditorController {
   private diskLines = (): string[] => this.view.state.toText(this.diskText ?? "").toJSON();
 
   /** Shows a banner and pauses autosave until it is cleared. */
-  private setBanner(state: Exclude<BannerState, "none">, spec: BannerSpec, diff?: () => string[]): void {
+  private setBanner(state: Exclude<BannerState, "none">, spec: BannerSpec, diff?: () => string[], legend?: BannerSpec["legend"]): void {
     this.bannerState = state;
     this.saver.pause();
-    this.banner.show(spec, diff);
+    this.banner.show(legend ? { ...spec, legend } : spec, diff);
   }
 
   private showConflict(undoPast = false): void {
@@ -384,6 +386,7 @@ export class EditorController {
         ],
       },
       () => unifiedDiff(this.mineLines(), this.diskLines()),
+      undoPast ? undefined : { del: "your unsaved text", add: `${who === "the other program" ? "the version" : `${who}'s version`} on disk` },
     );
   }
 
@@ -417,6 +420,66 @@ export class EditorController {
     this.banner.hide();
     if (was !== "none" && was !== "markers") this.saver.resume();
     this.syncMarkers();
+  }
+
+  // --- automatic merge ------------------------------------------------------
+
+  /**
+   * The disk changed while the editor holds unsaved edits: when the two sides changed different
+   * lines, applies the disk's hunks to the editor text (3-way line merge against the text last
+   * synced with the disk) and keeps the unsaved edits for the next save, based on the new disk
+   * hash. Nothing of either side is dropped; overlapping changes return false and nothing changes.
+   */
+  private adoptByMerge(hash: ContentHash, text: string, origin: ChangeOrigin | null): boolean {
+    if (this.bannerState === "recovery" || this.bannerState === "missing" || this.bannerState === "binary" || this.undoPast) return false;
+    const state = this.view.state;
+    const mineText = state.sliceDoc();
+    const mine = state.doc.toJSON();
+    const r = merge3(state.toText(this.syncedText).toJSON(), mine, state.toText(text).toJSON());
+    if (!r.ok) return false;
+    const adopted = origin ?? { kind: "external", op: null, client: null, at: Date.now() };
+    const doc = state.doc;
+    const lb = state.lineBreak;
+    const merged = Text.of(r.merged);
+    const marks: MarkRange[] = [];
+    const changes = r.hunks.map((h) => {
+      const prev = h.to > h.from ? doc.sliceString(doc.line(h.from + 1).from, doc.line(h.to).to) : null;
+      const joined = h.lines.join(lb);
+      if (h.lines.length > 0) {
+        const from = merged.line(h.mergedFrom + 1).from;
+        marks.push({ from, to: merged.line(h.mergedFrom + h.lines.length).to, info: markInfo(adopted, prev, joined) });
+      }
+      if (h.to > h.from && h.lines.length > 0) return { from: doc.line(h.from + 1).from, to: doc.line(h.to).to, insert: joined };
+      if (h.lines.length === 0) {
+        // Pure deletion of whole lines (with one adjacent line break).
+        return h.from > 0 ? { from: doc.line(h.from).to, to: doc.line(h.to).to } : { from: 0, to: h.to < doc.lines ? doc.line(h.to + 1).from : doc.length };
+      }
+      return h.from < doc.lines ? { from: doc.line(h.from + 1).from, insert: joined + lb } : { from: doc.length, insert: lb + joined };
+    });
+    const keep = adopted.kind === "local" ? [] : marks;
+    if (keep.length > 0 && (this.baseline === null || externalMarkCount(this.view) === 0)) this.baseline = mineText;
+    if (changes.length > 0) {
+      this.view.dispatch({
+        changes,
+        annotations: [externalChange.of(true), Transaction.addToHistory.of(true), isolateHistory.of("full")],
+        effects: addMarksEffects(keep),
+      });
+    }
+    this.syncedText = text;
+    this.adoptedOrigin = adopted;
+    this.base = hash;
+    if (this.bannerState === "conflict") this.clearBanner();
+    this.saver.lastConflict = null;
+    if (this.view.state.sliceDoc() === text) this.saver.markSynced(hash);
+    else {
+      this.saver.resume();
+      this.saver.edited();
+    }
+    if (changes.length > 0) {
+      const who = adopted.client ?? "the other program";
+      toast(`Merged ${who}'s change into your edits`, 5000);
+    }
+    return true;
   }
 
   // --- actions -----------------------------------------------------------
@@ -538,27 +601,32 @@ export class EditorController {
       insert = lb + joined;
       mark = { from: from + lb.length, to: from + insert.length, info: markInfo(origin, null, joined) };
     }
-    if (opts.against !== undefined) mark = this.marksAgainst(opts.against, newLines, origin);
-    if (local) mark = null;
-    if (mark && (this.baseline === null || externalMarkCount(this.view) === 0)) this.baseline = opts.against ?? this.view.state.sliceDoc();
+    let marks: MarkRange[] = mark ? [mark] : [];
+    if (opts.against !== undefined) marks = this.marksAgainst(opts.against, newLines, origin);
+    if (local) marks = [];
+    if (marks.length > 0 && (this.baseline === null || externalMarkCount(this.view) === 0)) this.baseline = opts.against ?? this.view.state.sliceDoc();
     this.view.dispatch({
       changes: { from, to, insert },
       // isolateHistory: never merge with neighbouring user edits, so one Ctrl+Z undoes exactly this change.
       annotations: [externalChange.of(true), Transaction.addToHistory.of(true), isolateHistory.of("full"), ...(opts.boundary ? [externalBoundary.of(true)] : [])],
-      effects: addMarksEffects(mark ? [mark] : []),
+      effects: addMarksEffects(marks),
     });
   }
 
-  /** The mark for the lines of `newLines` (the whole new document) that differ from `against`; null for pure deletions. */
-  private marksAgainst(against: string, newLines: string[], origin: ChangeOrigin): MarkRange | null {
+  /** One mark per run of lines of `newLines` (the whole new document) that differs from `against`; deletions get none. */
+  private marksAgainst(against: string, newLines: string[], origin: ChangeOrigin): MarkRange[] {
     const before = this.view.state.toText(against).toJSON();
-    const r = changedRegion(before, newLines);
-    if (r.endB <= r.start) return null;
     const next = Text.of(newLines);
-    const from = next.line(r.start + 1).from;
-    const to = next.line(r.endB).to;
-    const prev = r.endA > r.start ? before.slice(r.start, r.endA).join(this.view.state.lineBreak) : null;
-    return { from, to, info: markInfo(origin, prev, next.sliceString(from, to, this.view.state.lineBreak)) };
+    const lb = this.view.state.lineBreak;
+    const out: MarkRange[] = [];
+    for (const h of lineHunks(before, newLines)) {
+      if (h.bTo <= h.bFrom) continue;
+      const from = next.line(h.bFrom + 1).from;
+      const to = next.line(h.bTo).to;
+      const prev = h.aTo > h.aFrom ? before.slice(h.aFrom, h.aTo).join(lb) : null;
+      out.push({ from, to, info: markInfo(origin, prev, next.sliceString(from, to, lb)) });
+    }
+    return out;
   }
 
   /**
@@ -568,6 +636,12 @@ export class EditorController {
   onDiagnostics(version: number, items: DiagItem[]): void {
     if (this.disposed || this.saver.currentVersion !== version) return;
     showDiagnostics(this.view, items);
+  }
+
+  /** Asks the core to lint the text as it is now (when the note opens, and before "Show Problems"); the findings arrive as an event. */
+  requestLint(): void {
+    if (this.disposed) return;
+    void dispatch({ type: "lintDoc", data: { id: this.docId, version: this.saver.currentVersion, text: this.view.state.sliceDoc() } }).catch(() => {});
   }
 
   clearMarks(): void {

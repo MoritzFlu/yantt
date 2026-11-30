@@ -109,7 +109,7 @@ fn add_creates_inbox_and_appends() {
     assert_eq!(w.line, 6);
     assert_eq!(
         e.read("todos/inbox.md"),
-        "---\ntype: todos\n---\n# Inbox\n\n- [ ] Ask Max\n"
+        "---\ntype: todos\n---\n# Unsorted\n\n- [ ] Ask Max\n"
     );
     let w2 = e.w(Request::TodoAdd {
         text: "Draft".into(),

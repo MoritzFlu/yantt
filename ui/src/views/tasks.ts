@@ -8,8 +8,9 @@ import { anchorOf, isMenuKey, openContextMenu, type MenuItem } from "../shell/co
 import { toast } from "../shell/toast";
 import type { TodoItem, TodoWrite } from "../gen";
 import { FILTERS, buildSections, colourVar, dateLabel, filterItems, itemKey, type Filter, type Section } from "../todo/model";
-import { pickDate, pickGroup, pickStatus } from "../todo/prompts";
-import { openQuickAdd } from "../todo/quickadd";
+import { pickDate, pickGroup, pickStatus, promptNewGroup } from "../todo/prompts";
+import { openTextInput } from "../shell/quickinput";
+import { defaultCaptureDeps, openCaptureCard } from "../commands/capture";
 import { todoStore, type TodoStore } from "../todo/store";
 
 export interface TasksDeps {
@@ -21,7 +22,7 @@ export interface TasksDeps {
 const defaultDeps: TasksDeps = {
   store: todoStore,
   open: (p, at) => openNoteAt(p, at),
-  add: (group) => openQuickAdd({ group }),
+  add: (group) => void openCaptureCard(defaultCaptureDeps, document.body, { mode: "task", group }),
 };
 
 const FILTER_LABEL: Record<Filter, string> = { today: "Today", open: "Open", all: "All" };
@@ -47,6 +48,9 @@ export class TasksView implements View {
   private off: (() => void) | null = null;
   private sel: string | null = null;
   private lastIndex = 0;
+  /** The selected task left the view (done, moved, scheduled away): nothing is selected until a navigation key (D101). */
+  private moved = false;
+  private seenView = "";
   private editing = false;
   private stale = false;
 
@@ -123,16 +127,32 @@ export class TasksView implements View {
     this.renderHead();
     const sections = this.sections();
     const flat = sections.flatMap((s) => s.items);
-    if (!flat.some((i) => itemKey(i) === this.sel)) {
-      this.sel = flat.length ? itemKey(flat[Math.min(this.lastIndex, flat.length - 1)]!) : null;
+    const view = `${store.filter}|${store.group ?? ""}|${store.showNotes}`;
+    if (view !== this.seenView) {
+      // Another filter or group: a fresh list, start at its first task.
+      this.seenView = view;
+      this.moved = false;
+      this.sel = null;
     }
-    this.lastIndex = Math.max(0, flat.findIndex((i) => itemKey(i) === this.sel));
+    if (!flat.some((i) => itemKey(i) === this.sel)) {
+      if (this.sel !== null) {
+        // The row left the view. Keep nothing selected (D101): the next editing key must not act
+        // on whichever task slid into its place; a navigation key picks that neighbour.
+        this.moved = true;
+        this.sel = null;
+      } else if (!this.moved) this.sel = flat.length ? itemKey(flat[0]!) : null;
+    } else this.moved = false;
+    if (this.sel !== null) this.lastIndex = Math.max(0, flat.findIndex((i) => itemKey(i) === this.sel));
+    else this.lastIndex = Math.min(this.lastIndex, Math.max(0, flat.length - 1));
+    this.head?.classList.toggle("y-tasks-moved", this.moved);
     if (flat.length === 0) {
       list.replaceChildren(this.empty());
       list.removeAttribute("aria-activedescendant");
       return;
     }
-    list.replaceChildren(...sections.map((s) => this.section(s)));
+    const note = this.moved ? el("div", "y-tasks-movednote y-muted", "That task left this list. Press ↓ or ↑ to select the next one.") : null;
+    if (note) note.setAttribute("role", "status");
+    list.replaceChildren(...(note ? [note] : []), ...sections.map((s) => this.section(s)));
     const row = this.rowEl(this.sel);
     if (row) {
       list.setAttribute("aria-activedescendant", row.id);
@@ -167,6 +187,11 @@ export class TasksView implements View {
     sel.title = "Show one group or all";
     sel.addEventListener("click", () => {
       const items: MenuItem[] = [{ id: "", label: "All groups", run: () => store.setGroup(null) }, ...store.groups.map((g) => ({ id: g.id, label: g.open ? `${g.name} (${g.open})` : g.name, run: () => store.setGroup(g.id) }))];
+      items.push({ id: "new-group", label: "New group…", separatorBefore: true, run: () => promptNewGroup(store, (id) => store.setGroup(id)) });
+      if (cur) {
+        items.push({ id: "rename-group", label: `Rename "${cur.name}"…`, run: () => this.renameGroup(cur.id, cur.name) });
+        items.push({ id: "delete-group", label: `Delete "${cur.name}"`, disabled: cur.open + cur.done > 0 || cur.id === store.settings.defaultGroup, run: () => void store.deleteGroup(cur.id) });
+      }
       openContextMenu(items, anchorOf(sel), { returnFocus: sel, label: "Group" });
     });
     const notes = el("button", "y-tasks-btn y-tasks-notes", "Notes");
@@ -180,6 +205,10 @@ export class TasksView implements View {
     add.setAttribute("aria-label", "Add task");
     add.addEventListener("click", () => this.deps.add(this.currentGroup()));
     head.replaceChildren(seg, sel, notes, add);
+  }
+
+  private renameGroup(id: string, name: string): void {
+    openTextInput({ placeholder: `Rename group "${name}" to`, initial: name, onSubmit: (n) => void this.store?.renameGroup(id, n) });
   }
 
   private empty(): HTMLElement {
@@ -197,7 +226,7 @@ export class TasksView implements View {
     if (store.indexing && !store.loaded) p.textContent = "indexing…";
     else if (store.group) p.textContent = `No tasks in ${store.groupName(store.group)}. Press N to add one.`;
     else if (store.items.length === 0) {
-      p.textContent = "No tasks yet. Ctrl+Alt+K adds a task from anywhere; plain text goes to the inbox, @group #status !today set fields.";
+      p.textContent = "No tasks yet. Ctrl+Alt+K adds a task from anywhere; plain text goes to Unsorted, @group status:x !today set fields.";
       button("Add your first task", () => this.deps.add(null));
     } else if (store.filter === "today") {
       p.textContent = "Nothing scheduled for today. Select a task and press D to schedule it.";
@@ -304,6 +333,7 @@ export class TasksView implements View {
     }
     row.addEventListener("click", () => {
       this.sel = key;
+      this.moved = false;
       this.render();
       this.list?.focus();
     });
@@ -420,6 +450,7 @@ export class TasksView implements View {
       const n = flat[Math.max(0, Math.min(flat.length - 1, to))];
       if (!n) return;
       this.sel = itemKey(n);
+      this.moved = false;
       this.render();
     };
     const at = i ? flat.indexOf(i) : -1;
@@ -440,12 +471,13 @@ export class TasksView implements View {
       case "ArrowDown":
       case "j":
         stop();
-        move(at + 1);
+        // With nothing selected (the task left the list) the neighbour that slid up is next.
+        move(i ? at + 1 : this.moved ? this.lastIndex : 0);
         return;
       case "ArrowUp":
       case "k":
         stop();
-        move(at < 0 ? 0 : at - 1);
+        move(i ? at - 1 : this.moved ? this.lastIndex - 1 : 0);
         return;
       case "Home":
         stop();

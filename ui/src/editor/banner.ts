@@ -11,6 +11,8 @@ export interface BannerSpec {
   /** Muted key hints after the text (what the buttons do, how to leave). */
   hint?: string;
   actions: BannerAction[];
+  /** Names the two sides of the diff below the bar ("-" lines and "+" lines). */
+  legend?: { del: string; add: string };
 }
 
 /** Thin alert bar at the top of an editor panel, with an optional inline diff below it. */
@@ -18,6 +20,7 @@ export class Banner {
   readonly bar: HTMLElement;
   readonly diffPane: HTMLElement;
   private actions: BannerAction[] = [];
+  private legend: BannerSpec["legend"];
   private diffLines: (() => string[]) | null = null;
   private onEscape: () => void = () => {};
 
@@ -50,6 +53,7 @@ export class Banner {
   show(spec: BannerSpec, diff?: () => string[]): void {
     this.actions = spec.actions;
     this.diffLines = diff ?? null;
+    this.legend = spec.legend;
     this.bar.replaceChildren();
     const t = document.createElement("span");
     t.className = "y-banner-text";
@@ -96,6 +100,17 @@ export class Banner {
 
   private renderDiff(): void {
     this.diffPane.replaceChildren();
+    if (this.legend) {
+      const l = document.createElement("div");
+      l.className = "y-diff-legend";
+      for (const [cls, sign, label] of [["y-diff-del", "\u2212", this.legend.del], ["y-diff-add", "+", this.legend.add]] as const) {
+        const e = document.createElement("span");
+        e.className = cls;
+        e.textContent = `${sign} ${label}`;
+        l.append(e);
+      }
+      this.diffPane.append(l);
+    }
     for (const line of this.diffLines?.() ?? []) {
       const d = document.createElement("div");
       d.className = line.startsWith("+") ? "y-diff-add" : line.startsWith("-") ? "y-diff-del" : "y-diff-ctx";

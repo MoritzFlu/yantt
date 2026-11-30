@@ -20,8 +20,7 @@ const TAIL_BYTES: usize = 2000;
 const READER_GRACE: Duration = Duration::from_millis(500);
 
 /// A failed git invocation. Holds no argv (it could contain secrets).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("git {subcommand} failed (code {code:?}, timed out: {timed_out}): {stderr_tail}")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitError {
     /// Exit code; `None` if killed or ended by a signal.
     pub code: Option<i32>,
@@ -31,6 +30,81 @@ pub struct GitError {
     pub timed_out: bool,
     /// The git subcommand (never its arguments).
     pub subcommand: String,
+}
+
+impl std::fmt::Display for GitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.explain().0)
+    }
+}
+
+impl std::error::Error for GitError {}
+
+impl GitError {
+    /// One readable sentence for the user and, if there is any, git's own words (the details).
+    /// Never contains Rust debug text such as `Some(128)`.
+    #[must_use]
+    pub fn explain(&self) -> (String, Option<String>) {
+        let sub = &self.subcommand;
+        if self.timed_out {
+            return (
+                format!("git {sub} timed out: the remote did not answer in time."),
+                None,
+            );
+        }
+        let raw = self.stderr_tail.trim();
+        let low = raw.to_ascii_lowercase();
+        let has = |needles: &[&str]| needles.iter().any(|n| low.contains(n));
+        let sentence = if has(&["non-fast-forward", "fetch first", "[rejected]"]) {
+            "The remote has newer commits than yours. Pull first, then push again.".to_owned()
+        } else if has(&[
+            "could not resolve host",
+            "unable to access",
+            "connection refused",
+            "connection timed out",
+            "network is unreachable",
+            "could not read from remote",
+        ]) && !has(&["permission denied", "authentication failed"])
+        {
+            "The remote cannot be reached. Check the network connection and the remote's address."
+                .to_owned()
+        } else if has(&[
+            "permission denied",
+            "authentication failed",
+            "could not read username",
+            "terminal prompts disabled",
+            "access denied",
+        ]) {
+            "The remote refused access. Check your credentials or SSH key.".to_owned()
+        } else if has(&[
+            "does not appear to be a git repository",
+            "repository not found",
+            "not found",
+        ]) && sub != "init"
+        {
+            "The remote repository was not found. Check its address.".to_owned()
+        } else if has(&["no upstream branch"]) {
+            "This branch has no upstream yet. Push it once to the remote to create one.".to_owned()
+        } else if has(&["not a git repository"]) {
+            "This folder is not a git repository.".to_owned()
+        } else {
+            let line = raw
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .trim_start_matches("fatal: ")
+                .trim_start_matches("error: ")
+                .trim_end_matches('.');
+            if line.is_empty() {
+                format!("git {sub} failed.")
+            } else {
+                format!("git {sub} failed: {line}.")
+            }
+        };
+        let details = (!raw.is_empty()).then(|| raw.to_owned());
+        (sentence, details)
+    }
 }
 
 /// What a process left behind.

@@ -61,15 +61,29 @@ pub fn repo_state(
     }
 }
 
+/// Start of every message about a missing git identity (the UI offers a form when it sees it).
+pub const IDENTITY_MARK: &str = "Git needs your name and e-mail";
+
 /// How to set the git identity.
-pub const IDENTITY_HELP: &str = "git needs your name and e-mail: run `git config --global user.name \"Your Name\"` and `git config --global user.email you@example.com` (or set them for this repository without --global)";
+pub const IDENTITY_HELP: &str = "Set them in the Git view, or run `git config --global user.name \"Your Name\"` and `git config --global user.email you@example.com` (or set them for this repository without --global)";
 
 /// A message for the user for a failed git operation.
 pub fn describe(e: &VcsError) -> String {
     match e {
         VcsError::IdentityMissing(keys) => {
-            format!("missing {}: {IDENTITY_HELP}", keys.join(" and "))
+            format!(
+                "{IDENTITY_MARK} ({} {} not set).\n\n{IDENTITY_HELP}",
+                keys.join(" and "),
+                if keys.len() == 1 { "is" } else { "are" }
+            )
         }
+        // One readable sentence; git's own words follow after a blank line (the UI folds them under "Details").
+        VcsError::Git(g) => match g.explain() {
+            (sentence, Some(details)) if !sentence.contains(&details) => {
+                format!("{sentence}\n\n{details}")
+            }
+            (sentence, _) => sentence,
+        },
         other => other.to_string(),
     }
 }

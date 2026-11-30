@@ -48,7 +48,7 @@ afterEach(() => {
 function reloaded() {
   const f = fakeTransport();
   const c = fx.make({ docId: 1, text: "a\nb\nc\n", transport: f.transport });
-  edit(c, 0, "X");
+  edit(c, 2, "X");
   changed(1, "h2", "a\nB\nc\n");
   btn(c, "Reload").click();
   return { f, c };
@@ -83,7 +83,7 @@ describe("0.4 Reload is an external boundary (D93)", () => {
   it("undo past the boundary pauses autosave and raises the conflict banner with the agent text as disk side", async () => {
     const { f, c } = reloaded();
     undo(c.view);
-    expect(docText(c)).toBe("Xa\nb\nc\n");
+    expect(docText(c)).toBe("a\nXb\nc\n");
     expect(c.bannerKind).toBe("conflict");
     expect(c.diskText).toBe("a\nB\nc\n");
     expect(c.banner.text).toMatch(/undid/i);
@@ -110,7 +110,7 @@ describe("0.4 Reload is an external boundary (D93)", () => {
     btn(c, "Keep this version").click();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.calls).toHaveLength(1);
-    expect(f.calls[0]).toMatchObject({ force: true, base: "h2", text: "Xa\nb\nc\n" });
+    expect(f.calls[0]).toMatchObject({ force: true, base: "h2", text: "a\nXb\nc\n" });
     expect(c.bannerKind).toBe("none");
     expect(overwrittenList().map((o) => [o.path, o.text])).toEqual([["n.md", "a\nB\nc\n"]]);
   });
@@ -130,7 +130,7 @@ describe("0.3 Keep mine never discards the agent's text", () => {
   it("sends the pre-conflict base, records the overwrite and says where the copy is", async () => {
     const f = fakeTransport();
     const c = fx.make({ docId: 1, text: "a\nb\nc\n", transport: f.transport });
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     changed(1, "h2", "a\nB\nc\n");
     btn(c, "Keep mine").click();
     await vi.advanceTimersByTimeAsync(0);

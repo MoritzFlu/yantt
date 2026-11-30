@@ -26,10 +26,15 @@ describe("createNoteIn", () => {
     const create = vi.fn(async () => {});
     const open = vi.fn();
     expect(await createNoteIn("a/b", "Idea", { create, open })).toBeNull();
-    expect(create).toHaveBeenCalledWith("a/b/Idea.md");
-    expect(open).toHaveBeenCalledWith("a/b/Idea.md");
+    expect(create).toHaveBeenCalledWith("a/b/idea.md", "Idea", "a/b");
+    expect(open).toHaveBeenCalledWith("a/b/idea.md");
     await createNoteIn(null, "x.md", { create, open });
-    expect(create).toHaveBeenLastCalledWith("x.md");
+    expect(create).toHaveBeenLastCalledWith("x.md", "x", null);
+  });
+  it("uses a slug file name and keeps the typed title", async () => {
+    const create = vi.fn(async () => {});
+    await createNoteIn("projects/tsn", "Talk with Anna about CQF", { create, open: vi.fn() });
+    expect(create).toHaveBeenCalledWith("projects/tsn/talk-with-anna-about-cqf.md", "Talk with Anna about CQF", "projects/tsn");
   });
   it("collision gives an inline message and does not open", async () => {
     const open = vi.fn();

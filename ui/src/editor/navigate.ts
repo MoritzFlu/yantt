@@ -1,6 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { headingsOf } from "../views/outline";
 import { controllerForPath } from "./controllers";
+import { bodyStart } from "./safe-insert";
 
 export interface At {
   /** Heading text (or slug) to jump to. */
@@ -37,8 +38,23 @@ export function findHeading(view: EditorView, wanted: string): number | null {
   if (w === "") return null;
   const hs = headingsOf(view.state, 200);
   const exact = hs.find((h) => h.text.trim().toLowerCase() === wanted.trim().toLowerCase());
-  const h = exact ?? hs.find((x) => slug(x.text) === w);
+  const h = exact ?? hs.find((x) => slug(x.text) === w) ?? hs.find((x) => slug(x.text).startsWith(w)) ?? hs.find((x) => slug(x.text).includes(w));
   return h ? h.from : null;
+}
+
+/**
+ * Focuses the editor of a freshly opened note. A cursor that was never placed (still at 0)
+ * goes to the end of the first heading line, else to the first body line (ux3#6).
+ */
+export function focusEditor(view: EditorView): void {
+  const sel = view.state.selection.main;
+  if (sel.head === 0 && sel.empty) {
+    const start = bodyStart(view.state);
+    const h = headingsOf(view.state, 50).find((x) => x.from >= start);
+    const pos = h ? view.state.doc.lineAt(h.from).to : start;
+    view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "nearest" }), userEvent: "select" });
+  }
+  view.focus();
 }
 
 /** Moves the cursor to the heading or line of `at` and centres it; false if the target does not exist. */
@@ -60,12 +76,11 @@ const WAIT_MAX_MS = 4000;
 /** Opens `path` and, once its editor exists, jumps to `at`. */
 export function openNoteAt(path: string, at?: At): void {
   opener(path);
-  if (!at || (!at.heading && !at.line)) return;
   let waited = 0;
   const tryJump = (): void => {
     const c = controllerForPath(path);
     if (c) {
-      jumpTo(c.view, at);
+      if (!(at && (at.heading || at.line) && jumpTo(c.view, at))) focusEditor(c.view);
       return;
     }
     waited += WAIT_STEP_MS;

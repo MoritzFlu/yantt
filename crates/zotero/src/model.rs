@@ -112,7 +112,8 @@ pub enum ZError {
 impl std::fmt::Display for ZError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unreachable(m) => write!(f, "Zotero is not reachable: {m}"),
+            // The system error (connection refused, os error 111, ...) is of no use to the user.
+            Self::Unreachable(_) => f.write_str("Zotero is not reachable (is it running?)"),
             Self::Timeout => f.write_str("Zotero did not answer in time"),
             Self::Http(404) => f.write_str("Zotero answered 404 (is Better BibTeX installed?)"),
             Self::Http(c) => write!(f, "Zotero answered HTTP {c}"),

@@ -210,13 +210,46 @@ describe("Git view", () => {
     const { host, git, calls } = mk([], { enableBackup: async () => "the notes folder is not a git repository" });
     expect(host.textContent).toMatch(/No git repository found/);
     expect(host.textContent).toMatch(/Shared repositories are never committed or pushed automatically/);
-    btnOf(host, "Enable backup").click();
+    btnOf(host, "Set up backup (git init if needed)").click();
     await tick();
     expect(host.textContent).toMatch(/not a git repository/);
     git.set([repo()]);
     expect(btnOf(host, "Enable backup").hidden).toBe(true);
     expect(host.textContent).toMatch(/Backup is on/);
     void calls;
+  });
+
+  it("a repository error is one sentence with git's words under Details; a missing identity shows the form", async () => {
+    const calls: string[] = [];
+    const { host, git } = mk([repo({ mode: "backup", conflicts: [], merging: false, files: [], error: "The remote has newer commits than yours. Pull first, then push again.\n\n! [rejected] main -> main (fetch first)" })], {
+      setIdentity: async (root, n, e) => (calls.push(`id:${root}:${n}:${e}`), null),
+    });
+    const err = q(host, ".y-git-error");
+    expect(err.firstChild!.textContent).toBe("The remote has newer commits than yours. Pull first, then push again.");
+    expect(err.querySelector("details summary")!.textContent).toBe("Details");
+    expect(err.querySelector("details")!.textContent).toContain("fetch first");
+    expect(err.textContent).not.toMatch(/Some\(|timed out: false/);
+    expect(q(host, ".y-git-identity").hidden).toBe(true);
+    git.set([repo({ mode: "backup", conflicts: [], merging: false, files: [], error: "Git needs your name and e-mail (user.name is not set). Set them in the Git view." })]);
+    const form = q(host, ".y-git-identity");
+    expect(form.hidden).toBe(false);
+    const [name, email] = [...form.querySelectorAll("input")];
+    name!.value = "Ada";
+    email!.value = "ada@example.com";
+    btnOf(host, "Save for this repository").click();
+    await tick();
+    expect(calls).toEqual(["id::Ada:ada@example.com"]);
+  });
+
+  it("the remote address is set from the backup section", async () => {
+    const calls: string[] = [];
+    const { host } = mk([repo({ conflicts: [], merging: false, files: [] })], { setRemote: async (u) => (calls.push(u), null) });
+    const input = q<HTMLInputElement>(host, '.y-git-backup input[aria-label="Remote address"]');
+    input.value = "git@example.org:me/notes.git";
+    btnOf(host, "Set remote").click();
+    await tick();
+    expect(calls).toEqual(["git@example.org:me/notes.git"]);
+    expect(input.value).toBe("");
   });
 });
 

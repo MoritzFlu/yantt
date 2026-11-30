@@ -25,6 +25,9 @@ pub struct Persisted {
     /// (D28).
     #[serde(default)]
     pub git_backup: Vec<PathBuf>,
+    /// Absolute paths of `claude` programs the user agreed to run (D103).
+    #[serde(default)]
+    pub claude_confirmed: Vec<String>,
 }
 
 /// Default location of the state file.

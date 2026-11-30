@@ -4,6 +4,7 @@ import { sanitisePaste } from "../terminal/sanitise";
 import { toast, toastError } from "../shell/toast";
 import { showTerminal, terminalPanel, type TerminalTab } from "../views/terminal";
 import { errorText } from "../util/error";
+import { defaultLaunchDeps, resolveClaude } from "../terminal/claude-launch";
 
 /** How long a freshly started `claude` gets to enable bracketed paste. */
 export const PASTE_MODE_TIMEOUT_MS = 5000;
@@ -76,7 +77,7 @@ async function findClaude(tabs: TerminalTab[]): Promise<TerminalTab | null> {
  * process is `claude`, else a new terminal running `claude` (waiting up to 5 s
  * for its paste mode). Pastes only; Enter is never sent.
  */
-export async function sendToClaude(payload: string, host: SendHost): Promise<SendResult> {
+export async function sendToClaude(payload: string, host: SendHost, lines?: number): Promise<SendResult> {
   let target = await findClaude(host.tabs());
   if (!target) {
     target = await host.spawnClaude();
@@ -95,15 +96,21 @@ export async function sendToClaude(payload: string, host: SendHost): Promise<Sen
     }
   }
   const r = await pasteInto(target, payload, host.notify);
-  if (r === "sent") host.reveal(target);
+  if (r === "sent") {
+    host.reveal(target);
+    host.notify(`Sent ${lines === undefined ? "the selection" : `${lines} line${lines === 1 ? "" : "s"}`} to claude. Press Enter in the terminal to submit.`);
+  }
   return r;
 }
 
 export const panelHost: SendHost = {
   tabs: () => terminalPanel()?.list().filter((t) => !t.readOnly && !t.ended) ?? [],
   async spawnClaude() {
+    // D103: the first launch of each resolved program needs the user's confirmation.
+    const path = await resolveClaude(defaultLaunchDeps((m) => toast(m, 8000)));
+    if (!path) return null;
     const p = await showTerminal();
-    return (await p?.newPty(["claude"])) ?? null;
+    return (await p?.newPty([path])) ?? null;
   },
   reveal(tab) {
     void showTerminal().then(() => tab.activate());
@@ -114,7 +121,7 @@ export const panelHost: SendHost = {
 };
 
 /** Builds the payload from the active editor; null (with a toast) if there is nothing to send. */
-export function editorPayload(): string | null {
+export function editorPayload(count?: { lines: number }): string | null {
   const ctl = activeEditor();
   const path = lastFocusedPath();
   if (!ctl || !path) {
@@ -128,6 +135,7 @@ export function editorPayload(): string | null {
   }
   const doc = ctl.view.state.doc;
   const [a, b] = lineRange(doc, from, to);
+  if (count) count.lines = b - a + 1;
   return buildPayload(path, a, b, ctl.view.state.sliceDoc(from, to));
 }
 
@@ -138,10 +146,11 @@ export function registerClaudeCommands(host: SendHost = panelHost): void {
     title: "Claude: Send Selection",
     keybinding: "Ctrl+Alt+L",
     run: async () => {
-      const payload = editorPayload();
+      const count = { lines: 0 };
+      const payload = editorPayload(count);
       if (payload === null) return;
       try {
-        await sendToClaude(payload, host);
+        await sendToClaude(payload, host, count.lines);
       } catch (e) {
         toastError(`Send to Claude failed: ${errorText(e)}`);
       }

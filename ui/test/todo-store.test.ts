@@ -43,11 +43,35 @@ describe("TodoStore", () => {
     expect(fake.writes[1]).toMatchObject({ data: { status: "open" } });
   });
 
-  it("cycles statuses in menu order and wraps", async () => {
+  it("cycles through the statuses that are not done and never wraps into done (D101)", async () => {
     await store.cycleStatus(store.items[1]!, 1);
     expect(fake.writes[0]).toMatchObject({ data: { status: "waiting" } });
     await store.cycleStatus(store.items[0]!, -1);
-    expect(fake.writes[1]).toMatchObject({ data: { status: "done" } });
+    expect(fake.writes[1]).toMatchObject({ data: { status: "waiting" } });
+    const w = fake.writes.length;
+    await store.cycleStatus(store.items[3]!, 1); // a done task is not cycled
+    expect(fake.writes).toHaveLength(w);
+  });
+
+  it("a status change offers Undo that puts the old status back", async () => {
+    const t = store.items[0]!;
+    await store.setStatus(t, "done");
+    const undo = document.querySelector<HTMLElement>(".y-toast-act button")!;
+    expect(document.querySelector(".y-toast-text")!.textContent).toBe("Done: write");
+    undo.click();
+    await tick();
+    await tick();
+    expect(fake.writes.at(-1)).toMatchObject({ type: "todoSetStatus", data: { status: "open" } });
+    expect(store.items.find((i) => i.text === "write")!.status).toBe("open");
+  });
+
+  it("a schedule change offers Undo that restores the old dates", async () => {
+    await store.schedule(store.items[0]!, { scheduled: "2026-12-01" });
+    expect(document.querySelector(".y-toast-text")!.textContent).toBe("Scheduled");
+    document.querySelector<HTMLElement>(".y-toast-act button")!.click();
+    await tick();
+    await tick();
+    expect(fake.writes.at(-1)).toMatchObject({ type: "todoSchedule", data: { scheduled: "2026-11-29" } });
   });
 
   it("refreshes on indexChanged", async () => {
@@ -64,7 +88,7 @@ describe("TodoStore", () => {
     const w = await store.setStatus(store.items[0]!, "done");
     expect(w).not.toBeNull();
     expect(fake.writes).toHaveLength(2);
-    expect(toasts()).toEqual([]);
+    expect(toasts().filter((t) => !t?.startsWith("Done"))).toEqual([]);
   });
 
   it("a second stale answer is a conflict toast, nothing else is written", async () => {

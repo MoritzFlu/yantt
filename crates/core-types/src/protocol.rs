@@ -211,6 +211,8 @@ pub enum Cmd {
     Facets,
     /// Notes linking to `path`. Replies `backlinks`.
     Backlinks { path: VaultPath },
+    /// The headings of a note on disk (quick-open `note#heading`). Replies `headings`.
+    Headings { path: VaultPath },
     /// Create an inbox note (same code path as `yantt capture`) and open it.
     /// Replies `opened`; fails with `busy` while the index is being built.
     Capture {
@@ -237,6 +239,17 @@ pub enum Cmd {
         to: VaultPath,
         expect: Option<ContentHash>,
     },
+    /// Create an empty folder (and missing parents) that must not exist yet. Replies `ok`.
+    Mkdir { path: VaultPath },
+    /// Rename or move a folder: every note in it is moved with its links fixed, other
+    /// files are moved along. `to` must not exist. Replies `folderMoved`.
+    MoveDir { from: VaultPath, to: VaultPath },
+    /// Move a note or a folder to the vault's trash (`.trash/`, D104), keeping it
+    /// restorable. Replies `trashed`.
+    Trash { path: VaultPath },
+    /// Put a trashed item back where it was (the undo of `trash`). Fails if the old
+    /// place is taken. Replies `restored`.
+    Restore { trash: String, to: VaultPath },
     /// Create a note that must not exist from `templates/<template>.md` (default
     /// `note`) with `{{title}}` (default the file stem). Replies `created`; fails with
     /// `busy` while indexing.
@@ -262,6 +275,20 @@ pub enum Cmd {
     /// differences as `docChanged` / `docMissing` events (call on window focus: a
     /// writer that swaps the file atomically can escape the file watcher). Replies `ok`.
     CheckOpenDocs,
+    /// Which `claude` program would start and where, and whether it is confirmed.
+    /// Replies `claudeInfo`.
+    ClaudeInfo,
+    /// The user agreed to run the `claude` program at `path` (the path `claudeInfo`
+    /// reported). Replies `ok`.
+    ClaudeConfirm { path: String },
+    /// Lint `text` as version `version` of document `id` and send the findings as a
+    /// `diagnostics` event (the editor asks when a note opens). Replies `ok`.
+    LintDoc {
+        id: DocId,
+        #[ts(type = "number")]
+        version: u64,
+        text: String,
+    },
     /// Closed notes whose file differs from what the user last saw (their seen
     /// snapshot), newest first. Replies `changedNotes`; empty with `indexing` set
     /// while the index is built.
@@ -274,6 +301,19 @@ pub enum Cmd {
     /// Opt the vault root in to automatic backup commits (it must already be a
     /// git repository). Replies `gitStatus`.
     GitEnableBackup,
+    /// Create a git repository (branch `main`) in the notes folder when there is
+    /// none. Replies `gitStatus`.
+    GitInit,
+    /// Set the address of `origin` of the notes folder's repository (added when
+    /// missing). Replies `gitStatus`.
+    GitSetRemote { url: String },
+    /// Set `user.name` and `user.email` for repo `root` only (repository-local).
+    /// Replies `gitStatus`.
+    GitSetIdentity {
+        root: String,
+        name: String,
+        email: String,
+    },
     /// Commit all changes of repo `root` (vault-relative, empty for the vault root)
     /// with `message`; while a merge is in progress this completes it. Replies `gitStatus`.
     GitCommit { root: String, message: String },
@@ -534,6 +574,17 @@ pub struct SearchHit {
     /// 1-based line of the first match, 0 if none.
     pub line: u32,
     pub snippet: String,
+}
+
+/// A heading of a note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HeadingItem {
+    pub level: u8,
+    pub text: String,
+    /// 1-based line.
+    pub line: u32,
 }
 
 /// A note as listed for quick-open.
@@ -834,6 +885,10 @@ pub enum Reply {
         notes: Vec<NoteSummary>,
         indexing: bool,
     },
+    /// Result of `headings`.
+    Headings {
+        headings: Vec<HeadingItem>,
+    },
     Facets {
         /// `type` values, most frequent first.
         types: Vec<FacetCount>,
@@ -867,6 +922,26 @@ pub enum Reply {
         updated: Vec<VaultPath>,
         /// Notes that could not be fixed, with the reason.
         skipped: Vec<String>,
+    },
+    /// Result of `moveDir`.
+    FolderMoved {
+        from: VaultPath,
+        to: VaultPath,
+        /// Files moved (notes and others).
+        moved: u32,
+        /// Notes whose links were rewritten.
+        updated: u32,
+        /// Files or links that could not be moved or fixed, with the reason.
+        skipped: Vec<String>,
+    },
+    /// Result of `trash`: `trash` identifies the item for `restore`.
+    Trashed {
+        path: VaultPath,
+        trash: String,
+    },
+    /// Result of `restore`.
+    Restored {
+        path: VaultPath,
     },
     /// Result of `createNote`.
     Created {
@@ -917,6 +992,13 @@ pub enum Reply {
     ChangedNotes {
         notes: Vec<ChangedNote>,
         indexing: bool,
+    },
+    /// The `claude` program that would start: its absolute path (none when it is not
+    /// installed), the notes folder it would start in, and whether the user confirmed this path.
+    ClaudeInfo {
+        path: Option<String>,
+        folder: String,
+        confirmed: bool,
     },
     /// Result of the git commands and `gitStatus`.
     GitStatus {

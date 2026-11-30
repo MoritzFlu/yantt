@@ -170,6 +170,24 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 _ => Err(unexpected()),
             }
         }
+        Cmd::Headings { path } => {
+            let Some(index) = index else {
+                return Err(busy());
+            };
+            match op(&host, &index, Request::Outline { path })? {
+                Response::Outline { headings, .. } => Ok(Reply::Headings {
+                    headings: headings
+                        .into_iter()
+                        .map(|h| yantt_core_types::HeadingItem {
+                            level: h.level,
+                            text: h.text,
+                            line: h.from_line,
+                        })
+                        .collect(),
+                }),
+                _ => Err(unexpected()),
+            }
+        }
         Cmd::Capture {
             title,
             type_,
@@ -309,6 +327,7 @@ pub(crate) fn is_index_cmd(cmd: &Cmd) -> bool {
             | Cmd::ListNotes
             | Cmd::Facets
             | Cmd::Backlinks { .. }
+            | Cmd::Headings { .. }
             | Cmd::Capture { .. }
             | Cmd::RenderTemplate { .. }
             | Cmd::SetMeta { .. }
@@ -351,14 +370,17 @@ fn counts<'a>(values: impl Iterator<Item = &'a str>) -> Vec<FacetCount> {
     out
 }
 
+/// Task files and templates are infrastructure: they stay out of the type and topic
+/// lists (ux3#13, D105).
+fn is_infra(n: &yantt_index::NoteEntry) -> bool {
+    n.is_todo_file() || n.path.as_str().starts_with("templates/")
+}
+
 fn facets(index: &Index) -> Reply {
     let snap = index.snapshot();
-    let types = counts(snap.notes.iter().filter_map(|n| n.meta.type_.as_deref()));
-    let topics = counts(
-        snap.notes
-            .iter()
-            .flat_map(|n| n.meta.topics.iter().map(String::as_str)),
-    );
+    let notes = || snap.notes.iter().filter(|n| !is_infra(n));
+    let types = counts(notes().filter_map(|n| n.meta.type_.as_deref()));
+    let topics = counts(notes().flat_map(|n| n.meta.topics.iter().map(String::as_str)));
     Reply::Facets {
         types,
         topics,

@@ -24,9 +24,9 @@ pub use path::{PathError, VaultPath};
 pub use protocol::{
     BacklinkItem, Candidate, ChangeOrigin, ChangedNote, Cmd, CompleteKind, ConfigFileKind,
     ConfigPayload, CoreEvent, DirEntry, EditorSettings, FacetCount, GitFile, GitFlag, GitKind,
-    GitMode, GitRepoState, KeyBind, MetaInput, NoteSummary, OriginKind, OutputMode, Recovery,
-    ReplayOutcome, Reply, SearchHit, Secret, ThemePayload, ThemeSummary, UiError, UiErrorKind,
-    UserCommandInfo,
+    GitMode, GitRepoState, HeadingItem, KeyBind, MetaInput, NoteSummary, OriginKind, OutputMode,
+    Recovery, ReplayOutcome, Reply, SearchHit, Secret, ThemePayload, ThemeSummary, UiError,
+    UiErrorKind, UserCommandInfo,
 };
 pub use settings::{
     ConnectionTest, FieldError, LintRow, SettingDef, SettingEdit, SettingKind, SettingValue,

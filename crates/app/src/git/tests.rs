@@ -1041,3 +1041,169 @@ fn manual_pull_of_a_backup_repo_commits_local_edits_first() {
     assert!(log.contains("Merge"), "{log}");
     assert!(fx.repo().status().unwrap().is_clean());
 }
+
+/// A vault folder that is not a repository yet, opened in the app (item 2.11).
+fn fresh_vault() -> Fx {
+    let sb = Arc::new(Sandbox::new());
+    let remote = sb.bare("remote.git");
+    let vault = sb.dir.path().join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    std::fs::write(vault.join("a.md"), "one\n").unwrap();
+    let (app, log) = app_in(&sb, true);
+    let fx = Fx {
+        vault: vault.canonicalize().unwrap(),
+        sb,
+        app,
+        log,
+        remote,
+    };
+    fx.dispatch(Cmd::OpenVault {
+        path: vault.display().to_string(),
+    })
+    .unwrap();
+    fx
+}
+
+#[test]
+fn first_run_init_remote_identity_and_first_push_sets_the_upstream() {
+    let fx = fresh_vault();
+    // Enable Backup on a folder without git says what to do instead of "run git init".
+    let e = fx.dispatch(Cmd::GitEnableBackup).unwrap_err();
+    assert!(e.message.contains("Set up backup"), "{}", e.message);
+    fx.dispatch(Cmd::GitInit).unwrap();
+    assert!(fx.vault.join(".git").exists());
+    fx.dispatch(Cmd::GitEnableBackup).unwrap();
+    // Initialising again is harmless.
+    fx.dispatch(Cmd::GitInit).unwrap();
+
+    // The sandbox's identity comes from the environment, so check the form's own path on a repository
+    // whose identity is missing: the message names the form, the setter fixes it.
+    let r = fx.repo();
+    let _ = r
+        .git()
+        .run(&["config", "--unset-all", "user.name"], K::Local, None);
+    // Without a remote, a push says so in one sentence.
+    std::fs::write(fx.vault.join("n.md"), "n\n").unwrap();
+    fx.dispatch(Cmd::GitSetIdentity {
+        root: String::new(),
+        name: "Test User".into(),
+        email: "t@example.com".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        r.git()
+            .run_text(&["config", "user.name"], K::Local)
+            .unwrap(),
+        "Test User"
+    );
+    fx.dispatch(Cmd::GitCommit {
+        root: ".".into(),
+        message: "first".into(),
+    })
+    .unwrap();
+    let e = fx.dispatch(Cmd::GitPush { root: ".".into() }).unwrap_err();
+    assert!(
+        e.message.contains("no remote is configured"),
+        "{}",
+        e.message
+    );
+    assert!(!e.message.contains("Some("), "{}", e.message);
+
+    // Bad remote addresses are refused without echoing them.
+    for bad in ["", "-x", "has space"] {
+        assert!(fx.dispatch(Cmd::GitSetRemote { url: bad.into() }).is_err());
+    }
+    fx.dispatch(Cmd::GitSetRemote {
+        url: fx.remote.clone(),
+    })
+    .unwrap();
+    // First push: `push -u origin main` (no "has no upstream branch" error).
+    fx.dispatch(Cmd::GitPush { root: ".".into() }).unwrap();
+    assert_eq!(fx.remote_log()[0], "first");
+    let st = r.status().unwrap();
+    assert_eq!(st.upstream.as_deref(), Some("origin/main"));
+    // Pointing the remote elsewhere replaces origin instead of failing.
+    fx.dispatch(Cmd::GitSetRemote {
+        url: fx.remote.clone(),
+    })
+    .unwrap();
+}
+
+#[test]
+fn missing_identity_message_leads_with_the_form_marker() {
+    let e = yantt_vcs::VcsError::IdentityMissing(vec!["user.name", "user.email"]);
+    let m = yantt_ops::git::describe(&e);
+    assert!(m.starts_with(yantt_ops::git::IDENTITY_MARK), "{m}");
+    // One sentence first, the long how-to under "Details".
+    assert!(m.lines().next().unwrap().ends_with("are not set)."), "{m}");
+    assert!(m.contains("\n\n") && m.contains("git config"), "{m}");
+}
+
+#[test]
+fn git_errors_are_sentences_without_debug_text() {
+    use yantt_vcs::GitError;
+    let g = |tail: &str, timed_out| GitError {
+        code: Some(128),
+        stderr_tail: tail.to_owned(),
+        timed_out,
+        subcommand: "push".to_owned(),
+    };
+    let all = [
+        g(
+            "fatal: The current branch main has no upstream branch.",
+            false,
+        ),
+        g(
+            "fatal: unable to access 'https://x/': Could not resolve host: x",
+            false,
+        ),
+        g("fatal: Authentication failed for 'https://x/'", false),
+        g("! [rejected] main -> main (non-fast-forward)", false),
+        g(
+            "fatal: 'nope' does not appear to be a git repository",
+            false,
+        ),
+        g("", true),
+        g("weird unmapped failure", false),
+    ];
+    for e in all {
+        let m = yantt_ops::git::describe(&yantt_vcs::VcsError::Git(e));
+        for bad in ["Some(", "timed out: false", "code "] {
+            assert!(!m.contains(bad), "{m}");
+        }
+        let first = m.lines().next().unwrap();
+        assert!(first.ends_with('.'), "{m}");
+    }
+    let m = yantt_ops::git::describe(&yantt_vcs::VcsError::Git(g(
+        "! [rejected] main (fetch first)",
+        false,
+    )));
+    assert!(m.starts_with("The remote has newer commits"), "{m}");
+    assert!(m.contains("\n\n"), "details follow after a blank line: {m}");
+}
+
+#[test]
+fn the_first_automatic_backup_pushes_with_upstream() {
+    let fx = fresh_vault();
+    fx.dispatch(Cmd::GitInit).unwrap();
+    fx.dispatch(Cmd::GitSetRemote {
+        url: fx.remote.clone(),
+    })
+    .unwrap();
+    fx.dispatch(Cmd::GitEnableBackup).unwrap();
+    // Without an identity the backup stops with the message that makes the UI show its form.
+    let e = backup(&fx.app, "").map_err(|f| f.ui).unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::Identity);
+    fx.dispatch(Cmd::GitSetIdentity {
+        root: String::new(),
+        name: "T".into(),
+        email: "t@example.com".into(),
+    })
+    .unwrap();
+    assert_eq!(backup(&fx.app, "").map_err(|f| f.ui).unwrap(), "backed up");
+    assert!(fx.remote_log()[0].starts_with("yantt: backup"));
+    assert_eq!(
+        fx.repo().status().unwrap().upstream.as_deref(),
+        Some("origin/main")
+    );
+}

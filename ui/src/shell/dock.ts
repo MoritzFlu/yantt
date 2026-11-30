@@ -106,6 +106,16 @@ interface PanelSpec {
   side: Side;
   initialWidth?: number;
   initialHeight?: number;
+  /** Share of the window height a bottom panel opens with (wins over `initialHeight`). */
+  heightShare?: number;
+}
+
+/** The terminal opens with this share of the window height: tall enough for 80x24 and Claude Code. */
+export const TERMINAL_HEIGHT_SHARE = 0.4;
+
+/** Pixel height of a bottom panel that opens with `share` of the window (at least `floor`). */
+export function bottomHeight(api: DockviewApi, share: number, floor = 160): number {
+  return Math.max(floor, Math.round(api.height * share));
 }
 
 /** The dockable side panels: what `ensurePanel` re-creates after the user closed one. */
@@ -116,7 +126,7 @@ export const PANEL_SPECS: Record<string, PanelSpec> = {
   tasks: { component: "tasks", title: "Tasks", side: "right" },
   changes: { component: "changes", title: "Changes", side: "right" },
   git: { component: "git", title: "Git", side: "right" },
-  terminal: { component: "terminal", title: "Terminal", side: "bottom", initialHeight: 240 },
+  terminal: { component: "terminal", title: "Terminal", side: "bottom", initialHeight: 240, heightShare: TERMINAL_HEIGHT_SHARE },
 };
 
 /** Panels of each side, main panel first. */
@@ -142,10 +152,9 @@ function defaultPosition(api: DockviewApi, id: string): AddPanelOptions["positio
       return { direction: "left" };
     case "right":
       return { direction: "right" };
-    case "bottom": {
-      const anchor = editorAnchor(api);
-      return anchor ? { referencePanel: anchor, direction: "below" } : { direction: "below" };
-    }
+    case "bottom":
+      // Along the whole bottom edge (not under the editor column only), so a terminal gets the full width.
+      return { direction: "below" };
   }
 }
 
@@ -161,7 +170,7 @@ export function ensurePanel(api: DockviewApi, id: string): IDockviewPanel | unde
     component: spec.component,
     title: spec.title,
     ...(spec.initialWidth ? { initialWidth: spec.initialWidth } : {}),
-    ...(spec.initialHeight ? { initialHeight: spec.initialHeight } : {}),
+    ...(spec.heightShare && api.height > 0 ? { initialHeight: bottomHeight(api, spec.heightShare) } : spec.initialHeight ? { initialHeight: spec.initialHeight } : {}),
     ...(position ? { position } : {}),
   });
 }

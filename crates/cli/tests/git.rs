@@ -64,7 +64,11 @@ fn status_commit_and_golden_output() {
 
     // No remote: a pull or push is a plain error, not a crash.
     let o = yantt(&vault, &home, &["git", "push"]);
-    assert_eq!(o.status.code(), Some(5), "{o:?}");
+    assert_eq!(o.status.code(), Some(6), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("no remote is configured"),
+        "{o:?}"
+    );
 }
 
 #[test]

@@ -1,15 +1,52 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # Fake `claude` for the headless GUI harness (rule H2, see README.md and start.sh).
 # Echoes what the app types or pastes into the terminal and logs it, escape bytes visible
-# (`cat -v`), to $YANTT_FAKE_CLAUDE_LOG. It never talks to a network or a real session.
+# (`cat -v` style), to $YANTT_FAKE_CLAUDE_LOG. It never talks to a network or a real session.
 # start.sh copies it to $GUI_DIR/bin/claude and puts that directory first on the app's PATH.
 # Testers must not rename, delete or chmod that copy: use YANTT_CLAUDE_BIN=/nonexistent to
 # test "claude not installed".
-log="${YANTT_FAKE_CLAUDE_LOG:-/tmp/fake-claude.log}"
-printf 'fake-claude started in %s\n' "$PWD"
-printf '%s start argv=%s\n' "$(date +%T)" "$*" >>"$log"
-printf '\033[?2004h' # bracketed paste on, like the real one
-while IFS= read -r line; do
-  printf '%s got: %s\n' "$(date +%T)" "$(printf '%s' "$line" | cat -v)" >>"$log"
-  printf '[fake-claude] %s\n' "$(printf '%s' "$line" | cat -v)"
-done
+#
+# The process name (/proc/<pid>/comm) is set to "claude": the app pastes into a terminal only while its
+# foreground process is named `claude`, and a script started through `env` would otherwise show up as
+# its interpreter.
+import ctypes
+import os
+import sys
+import time
+
+try:
+    ctypes.CDLL(None).prctl(15, b"claude", 0, 0, 0)  # PR_SET_NAME
+except OSError:
+    pass
+
+log = os.environ.get("YANTT_FAKE_CLAUDE_LOG", "/tmp/fake-claude.log")
+
+
+def cat_v(b: bytes) -> str:
+    out = []
+    for c in b:
+        if c >= 128:
+            out.append("M-")
+            c -= 128
+        if c == 127:
+            out.append("^?")
+        elif c < 32 and c not in (9, 10):
+            out.append("^" + chr(c + 64))
+        else:
+            out.append(chr(c))
+    return "".join(out)
+
+
+def note(msg: str) -> None:
+    with open(log, "a") as f:
+        f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
+
+
+print(f"fake-claude started in {os.getcwd()}", flush=True)
+note("start argv=" + " ".join(sys.argv[1:]))
+sys.stdout.write("\033[?2004h")  # bracketed paste on, like the real one
+sys.stdout.flush()
+for raw in iter(sys.stdin.buffer.readline, b""):
+    line = cat_v(raw.rstrip(b"\n"))
+    note("got: " + line)
+    print(f"[fake-claude] {line}", flush=True)

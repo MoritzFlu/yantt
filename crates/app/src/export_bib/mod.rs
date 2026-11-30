@@ -98,17 +98,20 @@ pub(crate) fn render_bib(
         let why = live_err.map_or_else(|| "Zotero is disabled".to_owned(), |e| e.to_string());
         return Err(err(
             UiErrorKind::Io,
-            format!("{why}, and [zotero] export_path is not set"),
+            format!(
+                "{why}. Start Zotero, or set [zotero] export_path to a Better BibTeX auto-export file"
+            ),
         ));
     };
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| err(UiErrorKind::Io, format!("{}: {e}", path.display())))?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| err(UiErrorKind::Io, unreadable(&path, &e)))?;
     (app.emitter())(yantt_core_types::CoreEvent::Toast {
         message: format!(
             "Zotero is {}; the bibliography comes from {}",
-            live_err
-                .as_ref()
-                .map_or_else(|| "disabled".to_owned(), |e| format!("not reachable ({e})")),
+            live_err.as_ref().map_or_else(
+                || "disabled".to_owned(),
+                |e| e.to_string().to_lowercase().replacen("zotero is ", "", 1)
+            ),
             path.display()
         ),
     });
@@ -234,3 +237,13 @@ pub(crate) fn export_bib(
 
 #[cfg(test)]
 mod tests;
+
+/// "Cannot read <file>: <reason>" without the operating system's wording.
+fn unreadable(path: &std::path::Path, e: &std::io::Error) -> String {
+    let why = match e.kind() {
+        std::io::ErrorKind::NotFound => "the file does not exist",
+        std::io::ErrorKind::PermissionDenied => "no permission to read it",
+        _ => "it cannot be read",
+    };
+    format!("Cannot read the BibTeX export {}: {why}", path.display())
+}

@@ -160,12 +160,100 @@ impl Repo {
         Ok(())
     }
 
-    /// Pushes the current branch to its upstream. Never forces.
+    /// Pushes the current branch. Without an upstream the first push sets it
+    /// (`push -u <remote> <branch>`; the remote is `origin`, or the only one).
+    /// Never forces.
     ///
     /// # Errors
-    /// git failure (including a rejected non-fast-forward) or timeout.
+    /// No remote or no branch ([`VcsError::Config`]), or git failure (including
+    /// a rejected non-fast-forward) or timeout.
     pub fn push(&self) -> Result<(), VcsError> {
-        self.git.run(&["push"], Kind::Network, None)?;
+        let st = self.status()?;
+        if st.upstream.is_some() {
+            self.git.run(&["push"], Kind::Network, None)?;
+            return Ok(());
+        }
+        let branch = st.branch.ok_or_else(|| {
+            VcsError::Config("cannot push a detached HEAD: switch to a branch first".into())
+        })?;
+        let remote = self.default_remote()?.ok_or_else(|| {
+            VcsError::Config(
+                "no remote is configured: add one in the Git view (Remote address) first".into(),
+            )
+        })?;
+        self.git
+            .run(&["push", "-u", &remote, &branch], Kind::Network, None)?;
+        Ok(())
+    }
+
+    /// The remote a first push goes to: `origin`, else the only remote.
+    ///
+    /// # Errors
+    /// git failure.
+    pub fn default_remote(&self) -> Result<Option<String>, VcsError> {
+        let names = self.git.run_text(&["remote"], Kind::Local)?;
+        let list: Vec<&str> = names
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        Ok(if list.contains(&"origin") {
+            Some("origin".to_owned())
+        } else if list.len() == 1 {
+            Some(list[0].to_owned())
+        } else {
+            None
+        })
+    }
+
+    /// Creates the repository in this folder (branch `main`).
+    ///
+    /// # Errors
+    /// git failure.
+    pub fn init(&self) -> Result<(), VcsError> {
+        self.git
+            .run(&["init", "-q", "-b", "main"], Kind::Local, None)?;
+        Ok(())
+    }
+
+    /// Sets the address of `origin` (adds the remote if there is none). The URL
+    /// is checked first; it may carry credentials, so it never appears in an error.
+    ///
+    /// # Errors
+    /// An unusable URL ([`VcsError::Config`]) or git failure.
+    pub fn set_remote(&self, url: &str) -> Result<(), VcsError> {
+        let url = url.trim();
+        if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_whitespace) {
+            return Err(VcsError::Config(
+                "the remote address is empty or not a valid git URL".into(),
+            ));
+        }
+        let exists = self
+            .git
+            .exec(&["remote", "get-url", "origin"], Kind::Local, None)?
+            .code
+            == 0;
+        let verb = if exists { "set-url" } else { "add" };
+        self.git
+            .run(&["remote", verb, "origin", url], Kind::Local, None)?;
+        Ok(())
+    }
+
+    /// Sets `user.name` and `user.email` for this repository only.
+    ///
+    /// # Errors
+    /// Empty values or git failure.
+    pub fn set_identity(&self, name: &str, email: &str) -> Result<(), VcsError> {
+        let (name, email) = (name.trim(), email.trim());
+        if name.is_empty() || email.is_empty() || !email.contains('@') {
+            return Err(VcsError::Config(
+                "enter your name and an e-mail address".into(),
+            ));
+        }
+        self.git
+            .run(&["config", "user.name", name], Kind::Local, None)?;
+        self.git
+            .run(&["config", "user.email", email], Kind::Local, None)?;
         Ok(())
     }
 

@@ -93,11 +93,11 @@ describe("dirty document, docChanged", () => {
   it("shows the conflict banner and pauses autosave", async () => {
     const f = fakeTransport();
     const c = make(f.transport);
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     changed(1, "h2", "a\nB\nc\n");
     expect(c.banner.shown).toBe(true);
     expect(c.banner.bar.getAttribute("role")).toBe("alert");
-    expect(docText(c)).toBe("Xa\nb\nc\n");
+    expect(docText(c)).toBe("a\nXb\nc\n");
     expect(c.diskText).toBe("a\nB\nc\n");
     edit(c, 0, "Y");
     await vi.advanceTimersByTimeAsync(5000);
@@ -107,14 +107,14 @@ describe("dirty document, docChanged", () => {
 
   it("Show changes toggles an inline diff", () => {
     const c = make(fakeTransport().transport);
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     changed(1, "h2", "a\nB\nc\n");
     expect(c.banner.diffPane.hidden).toBe(true);
     btn(c, "Show changes").click();
     expect(c.banner.diffPane.hidden).toBe(false);
     const lines = [...c.banner.diffPane.children].map((d) => d.textContent);
-    expect(lines).toContain("- Xa");
-    expect(lines).toContain("+ a");
+    expect(lines).toContain("- Xb");
+    expect(lines).toContain("+ B");
     btn(c, "Show changes").click();
     expect(c.banner.diffPane.hidden).toBe(true);
   });
@@ -122,7 +122,7 @@ describe("dirty document, docChanged", () => {
   it("Reload (Alt+R) takes the disk text; Ctrl+Z restores mine", async () => {
     const f = fakeTransport();
     const c = make(f.transport);
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     changed(1, "h2", "a\nB\nc\n");
     c.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "r", altKey: true, bubbles: true }));
     expect(docText(c)).toBe("a\nB\nc\n");
@@ -132,7 +132,7 @@ describe("dirty document, docChanged", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(f.calls.length).toBe(0);
     undo(c.view);
-    expect(docText(c)).toBe("Xa\nb\nc\n");
+    expect(docText(c)).toBe("a\nXb\nc\n");
     // D93: undoing past the reload does not save silently over the newer disk text.
     await vi.advanceTimersByTimeAsync(5000);
     expect(f.calls.length).toBe(0);
@@ -143,20 +143,20 @@ describe("dirty document, docChanged", () => {
   it("Keep mine saves with force on the pre-conflict base (D92) and closes the banner", async () => {
     const f = fakeTransport();
     const c = make(f.transport);
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     changed(1, "h2", "a\nB\nc\n");
     c.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "k", altKey: true, bubbles: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(f.calls.length).toBe(1);
-    expect(f.calls[0]).toMatchObject({ force: true, base: "h1", text: "Xa\nb\nc\n" });
+    expect(f.calls[0]).toMatchObject({ force: true, base: "h1", text: "a\nXb\nc\n" });
     expect(c.base).toBe("saved1");
     expect(c.banner.shown).toBe(false);
-    expect(docText(c)).toBe("Xa\nb\nc\n");
+    expect(docText(c)).toBe("a\nXb\nc\n");
   });
 
   it("Esc in the banner focuses the editor", () => {
     const c = make(fakeTransport().transport);
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     changed(1, "h2", "a\n");
     c.banner.bar.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(document.activeElement).toBe(c.view.contentDOM);
@@ -169,7 +169,7 @@ describe("deleted on disk", () => {
     const c = make(f.transport);
     emitCoreEvent({ type: "docMissing", data: { id: 1 } });
     expect(c.banner.text).toBe("Deleted on disk");
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     await vi.advanceTimersByTimeAsync(5000);
     expect(f.calls.length).toBe(0);
     btn(c, "Save again").click();
@@ -192,13 +192,13 @@ describe("save conflict reply", () => {
   it("shows the conflict banner with the disk text", async () => {
     const f = fakeTransport(() => ({ kind: "conflict", disk: "hd", diskText: "disk\n" }));
     const c = make(f.transport);
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     await vi.advanceTimersByTimeAsync(1000);
     expect(f.calls.length).toBe(1);
     expect(c.banner.text).toBe("An external process changed this note while you had unsaved edits");
     expect(c.diskText).toBe("disk\n");
     expect(c.diskHash).toBe("hd");
-    expect(docText(c)).toBe("Xa\nb\nc\n");
+    expect(docText(c)).toBe("a\nXb\nc\n");
     edit(c, 0, "Y");
     await vi.advanceTimersByTimeAsync(5000);
     expect(f.calls.length).toBe(1);
@@ -207,7 +207,7 @@ describe("save conflict reply", () => {
   it("missing reply shows the deleted banner", async () => {
     const f = fakeTransport(() => ({ kind: "missing" }));
     const c = make(f.transport);
-    edit(c, 0, "X");
+    edit(c, 2, "X");
     await vi.advanceTimersByTimeAsync(1000);
     expect(c.banner.text).toBe("Deleted on disk");
   });

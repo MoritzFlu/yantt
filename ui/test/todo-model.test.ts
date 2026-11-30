@@ -6,27 +6,42 @@ const GROUPS = [group("paper", "Paper"), group("inbox", "Inbox"), group("home", 
 
 describe("quick-add syntax", () => {
   const p = (s: string) => parseQuickAdd(s, GROUPS, SETTINGS.statuses);
+  const bare = { group: null, status: null, scheduled: null, due: null, problems: [], hints: [] };
   it("plain text is just text (the inbox is the caller's default)", () => {
-    expect(p("Ask Max about the testbed")).toEqual({ text: "Ask Max about the testbed", group: null, status: null, scheduled: null, due: null });
+    expect(p("Ask Max about the testbed")).toEqual({ ...bare, text: "Ask Max about the testbed" });
   });
-  it("reads @group, #status, !scheduled and ^due anywhere in the line", () => {
-    const r = p("@paper Ask Max !fri #waiting about access ^12-03");
+  it("reads @group, status:x, !scheduled and ^due anywhere in the line", () => {
+    const r = p("@paper Ask Max !fri status:waiting about access ^12-03");
     expect(r.text).toBe("Ask Max about access");
     expect(r.group?.id).toBe("paper");
-    expect(r).toMatchObject({ status: "waiting", scheduled: "fri", due: "12-03" });
+    expect(r).toMatchObject({ status: "waiting", scheduled: "fri", due: "12-03", problems: [], hints: [] });
   });
-  it("matches a group by name too and keeps unknown @ and # words as text", () => {
+  it("matches a group by id, name or a unique prefix", () => {
     expect(p("water @home-&-garden").group?.id).toBe("home");
     expect(p("buy @Inbox").group?.id).toBe("inbox");
-    expect(p("mail @bob about #hashtag").text).toBe("mail @bob about #hashtag");
+    expect(p("buy @ho").group?.id).toBe("home");
+    expect(p("x status:in").status).toBe("in-progress");
   });
-  it("! and ^ words that are not dates stay text, like unknown @ and #", () => {
-    expect(p("fix !important bug").text).toBe("fix !important bug");
-    expect(p("x^2 and ^caret !wow").text).toBe("x^2 and ^caret !wow");
-    const r = p("a !important !tom ^+2w ^later");
-    expect(r).toMatchObject({ text: "a !important ^later", scheduled: "tom", due: "+2w" });
-    for (const d of ["today", "Friday", "+3d", "2026-12-03", "12-3", "3.12."]) expect(p(`x !${d}`).scheduled).toBe(d);
-    expect(p("x !13-40").scheduled).toBeNull();
+  it("never keeps an unknown or ambiguous @group / status word as text: it is a problem", () => {
+    const r = p("mail @bob about status:later");
+    expect(r.text).toBe("mail about");
+    expect(r.problems.map((x) => [x.kind, x.token])).toEqual([["group", "@bob"], ["status", "status:later"]]);
+    expect(r.problems[0]!.create).toBe("bob");
+    const amb = parseQuickAdd("x @p", [group("paper", "Paper"), group("plan", "Plan")], SETTINGS.statuses);
+    expect(amb.problems[0]!.message).toMatch(/did you mean Paper or Plan/);
+    expect(amb.problems[0]!.create).toBeUndefined();
+  });
+  it("#status is the deprecated spelling with a hint; other hashtags are problems; #123 and escapes stay text", () => {
+    const r = p("a #waiting");
+    expect(r.status).toBe("waiting");
+    expect(r.hints[0]).toMatch(/status:waiting/);
+    expect(p("a #hashtag").problems[0]!.kind).toBe("status");
+    expect(p("fix #123 \\@bob \\!wow").text).toBe("fix #123 @bob !wow");
+  });
+  it("! and ^ words are always dates (the core flags the unreadable ones)", () => {
+    const r = p("a !someday !tom ^+2w");
+    expect(r).toMatchObject({ text: "a", scheduled: "tom", due: "+2w" });
+    expect(p("x^2").text).toBe("x^2");
   });
   it("a lone prefix is text", () => {
     expect(p("wow ! ^ @ #").text).toBe("wow ! ^ @ #");

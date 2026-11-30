@@ -106,6 +106,11 @@ pub fn open(
     rows: u16,
     out: OutputFn,
 ) -> Result<u32, UiError> {
+    let mut argv = argv;
+    if let Some(a) = argv.as_mut() {
+        // D103: an unconfirmed `claude` never starts, whatever asked for it.
+        crate::claude::gate(app, a)?;
+    }
     let root: PathBuf = lock(&app.inner)
         .vault
         .as_ref()
@@ -261,7 +266,7 @@ mod tests {
     use crate::dispatch::dispatch;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    use yantt_core_types::Cmd;
+    use yantt_core_types::{Cmd, Reply};
 
     #[derive(Default)]
     struct FakePty {
@@ -331,6 +336,88 @@ mod tests {
         v.canonicalize().unwrap()
     }
 
+    /// A harmless executable named `claude`, set as `[terminal] claude` and confirmed.
+    fn fake_claude(a: &AppState, d: &std::path::Path) -> PathBuf {
+        let p = unconfirmed_claude(a, d);
+        crate::claude::confirm(a, &p.display().to_string()).unwrap();
+        p
+    }
+
+    fn unconfirmed_claude(a: &AppState, d: &std::path::Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = d.join("claude");
+        std::fs::write(&p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        lock(&a.config).config.terminal.claude = Some(p.display().to_string());
+        p
+    }
+
+    #[test]
+    fn an_unconfirmed_claude_never_starts_and_the_confirmation_is_per_path() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, _f, sinks, _l) = app_with_fake(d.path());
+        open_vault(&a, d.path());
+        let p = unconfirmed_claude(&a, d.path());
+        let ps = p.display().to_string();
+        // Asking tells the path and that it is not confirmed.
+        let Reply::ClaudeInfo {
+            path,
+            folder,
+            confirmed,
+        } = dispatch(&a, Cmd::ClaudeInfo).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(path.as_deref(), Some(ps.as_str()));
+        assert!(!confirmed && !folder.is_empty());
+        // Neither the bare name nor the absolute path starts it.
+        for argv in [
+            vec!["claude".to_owned()],
+            vec![ps.clone(), "--x".to_owned()],
+        ] {
+            let e = open(&a, Some(argv), 80, 24, Box::new(|_| {})).unwrap_err();
+            assert!(e.message.contains("not been confirmed"), "{e:?}");
+        }
+        assert!(sinks.lock().unwrap().is_empty());
+        // Other programs are not affected.
+        open(&a, Some(vec!["htop".into()]), 80, 24, Box::new(|_| {})).unwrap();
+        // A confirmation for another path is refused; the right one is remembered across restarts.
+        assert!(
+            dispatch(
+                &a,
+                Cmd::ClaudeConfirm {
+                    path: "/usr/bin/claude".into()
+                }
+            )
+            .is_err()
+        );
+        dispatch(&a, Cmd::ClaudeConfirm { path: ps.clone() }).unwrap();
+        open(&a, Some(vec!["claude".into()]), 80, 24, Box::new(|_| {})).unwrap();
+        assert!(
+            crate::state::load(&a.state_file)
+                .claude_confirmed
+                .contains(&ps)
+        );
+        // A different resolved path asks again.
+        let other = d.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let q = unconfirmed_claude(&a, &other);
+        let Reply::ClaudeInfo {
+            path, confirmed, ..
+        } = dispatch(&a, Cmd::ClaudeInfo).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(path.as_deref(), Some(q.display().to_string().as_str()));
+        assert!(!confirmed);
+        // Not installed: no path.
+        lock(&a.config).config.terminal.claude = Some("/nonexistent/claude".into());
+        let Reply::ClaudeInfo { path, .. } = dispatch(&a, Cmd::ClaudeInfo).unwrap() else {
+            panic!()
+        };
+        assert!(path.is_none());
+    }
+
     #[test]
     fn open_needs_a_vault_and_a_program() {
         let d = tempfile::tempdir().unwrap();
@@ -347,6 +434,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (a, fake, sinks, log) = app_with_fake(d.path());
         let root = open_vault(&a, d.path());
+        let prog = fake_claude(&a, d.path());
         let got: Arc<Mutex<Vec<u8>>> = Arc::default();
         let g = Arc::clone(&got);
         let id = open(
@@ -362,7 +450,11 @@ mod tests {
             assert_eq!(s[0].0.cwd, root);
             assert_eq!(s[0].0.vault, root);
             assert_eq!((s[0].0.cols, s[0].0.rows), (100, 30));
-            assert_eq!(s[0].0.argv.as_deref(), Some(&["claude".to_owned()][..]));
+            // A bare `claude` starts as the resolved absolute path.
+            assert_eq!(
+                s[0].0.argv.as_deref(),
+                Some(&[prog.display().to_string()][..])
+            );
         }
         write(&a, id, "ls\r", false).unwrap();
         write(&a, id, "\u{e9}\u{ff}", true).unwrap();

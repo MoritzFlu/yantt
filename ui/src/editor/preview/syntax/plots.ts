@@ -75,6 +75,7 @@ const plotField = StateField.define<DecorationSet>({
 
 const MARKER = "<!-- plot:";
 const DEBOUNCE_MS = 700;
+const DIR_DEBOUNCE_MS = 250;
 
 type Fetch = (note: string, text: string) => Promise<PlotBlockInfo[]>;
 let fetchBlocks: Fetch = async () => [];
@@ -94,6 +95,8 @@ const plotPlugin = ViewPlugin.fromClass(
     constructor(private readonly view: EditorView) {
       this.off = onCoreEvent((e) => {
         if (e.type === "plotsChanged" && e.data.note === this.view.state.facet(notePath)) this.schedule(0);
+        // A script, an input or a result changed on disk (any folder): recompute the badges, no edit needed.
+        if (e.type === "dirChanged" && this.shown) this.schedule(DIR_DEBOUNCE_MS);
       });
       this.schedule(0);
     }

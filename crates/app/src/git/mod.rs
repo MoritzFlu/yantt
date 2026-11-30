@@ -138,6 +138,18 @@ pub(crate) fn handle_cmd(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             enable_backup(app)?;
             refresh_status(app);
         }
+        Cmd::GitInit => {
+            do_init(app).map_err(|f| f.ui)?;
+            refresh_status(app);
+        }
+        Cmd::GitSetRemote { url } => {
+            do_set_remote(app, &url).map_err(|f| f.ui)?;
+            refresh_status(app);
+        }
+        Cmd::GitSetIdentity { root, name, email } => {
+            do_set_identity(app, &normalize_name(&root), &name, &email).map_err(|f| f.ui)?;
+            refresh_status(app);
+        }
         Cmd::GitCommit { root, message } => {
             drop(do_commit(app, &normalize_name(&root), &message).map_err(|f| f.ui)?)
         }

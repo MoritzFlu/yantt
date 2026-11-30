@@ -66,7 +66,7 @@ describe("conflict banner names the cause", () => {
 
   it("a docChanged on a dirty note shows the agent's name and key hints", () => {
     const c = make();
-    c.view.dispatch({ changes: { from: 0, insert: "x" } });
+    c.view.dispatch({ changes: { from: 2, insert: "x" } });
     changed(1, "h2", "a\nB\nc\nd\ne\n", sock());
     expect(c.bannerKind).toBe("conflict");
     expect(c.banner.text).toBe("claude-code rewrote this note while you had unsaved edits");
@@ -80,7 +80,7 @@ describe("conflict banner names the cause", () => {
       save: async (): Promise<SaveResult> => ({ kind: "conflict", disk: "hd", diskText: "disk\n", origin: sock({ client: "agent-x" }) }),
     };
     const c = make("n.md", 1, "a\n", transport);
-    c.view.dispatch({ changes: { from: 0, insert: "x" } });
+    c.view.dispatch({ changes: { from: 1, insert: "x" } });
     await vi.advanceTimersByTimeAsync(1100);
     expect(c.bannerKind).toBe("conflict");
     expect(c.banner.text).toBe("agent-x rewrote this note while you had unsaved edits");
@@ -219,7 +219,7 @@ describe("overwritten agent text (0.3, D92)", () => {
     store.start();
     const saved: SaveTransport = { save: async (_i, v): Promise<SaveResult> => ({ kind: "saved", version: v, hash: "hs" }) };
     const c = make("n.md", 1, "a\nb\n", saved);
-    c.view.dispatch({ changes: { from: 0, insert: "x" } });
+    c.view.dispatch({ changes: { from: 2, insert: "x" } });
     changed(1, "h2", "a\nB\n", sock());
     [...c.banner.bar.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Keep mine"))!.click();
     await vi.advanceTimersByTimeAsync(0);

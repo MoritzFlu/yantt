@@ -134,16 +134,17 @@ export function buildCiteCard(key: string, opts: { close?: () => void } = {}): H
     }
     const i = s.item;
     if (!i) {
-      title.textContent = `No entry for “${key}”`;
-      meta.textContent = s.offline ? "Zotero is not reachable" : "Not in your Zotero library";
+      title.textContent = s.offline ? `Cannot look up “${key}”` : `No entry for “${key}”`;
+      meta.textContent = s.offline ? "Zotero is not reachable. Start Zotero (or set [zotero] export_path in the settings)." : "Not in your Zotero library";
       pdf.disabled = true;
+      pdf.title = s.offline ? "Zotero is not reachable" : "No entry to open";
       note.disabled = !existing;
       return;
     }
     title.textContent = i.title || key;
     meta.textContent = [i.authors.length ? i.authors.join(", ") : i.shortAuthors, i.year].filter(Boolean).join(" · ");
-    pdf.disabled = i.hasPdf === false;
-    pdf.title = i.hasPdf === false ? "This entry has no PDF" : "";
+    pdf.disabled = s.offline || i.hasPdf === false;
+    pdf.title = s.offline ? "Zotero is not reachable: start it to open the PDF" : i.hasPdf === false ? "This entry has no PDF" : "";
     note.disabled = false;
   };
   fill(cachedCite(key) ?? null);

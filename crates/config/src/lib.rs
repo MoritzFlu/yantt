@@ -173,6 +173,15 @@ fn default_version() -> u32 {
     1
 }
 
+/// Terminal section of `config.toml` (`[terminal]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    /// The `claude` program started by "Claude: Send Selection" (an absolute path;
+    /// default: looked up on `PATH`).
+    pub claude: Option<String>,
+}
+
 /// Parsed `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Config {
@@ -200,6 +209,9 @@ pub struct Config {
     /// Exports.
     #[serde(default)]
     pub export: m6::ExportConfig,
+    /// Integrated terminal.
+    #[serde(default)]
+    pub terminal: TerminalConfig,
 }
 
 impl Default for Config {
@@ -213,6 +225,7 @@ impl Default for Config {
             lint: lint::LintConfig::default(),
             plot: m6::PlotConfig::default(),
             export: m6::ExportConfig::default(),
+            terminal: TerminalConfig::default(),
         }
     }
 }
@@ -349,6 +362,12 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # export_path = "/home/me/Zotero/library.json"
 # Folder of literature notes created from the citation card:
 # literature_dir = "lit"
+
+# Integrated terminal. "Claude: Send Selection" starts the program found on PATH
+# as `claude`, after asking once for each program path; set an absolute path to
+# use a specific one:
+# [terminal]
+# claude = "/usr/local/bin/claude"
 
 # Lint runs after a note is saved (never while typing) and underlines findings;
 # F8 / Shift+F8 jump between them, Ctrl+. offers the quick fixes.
@@ -558,6 +577,7 @@ fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
         t,
         &[
             "version", "editor", "theme", "zotero", "commands", "lint", "plot", "export",
+            "terminal",
         ],
         "",
         name,
@@ -565,6 +585,9 @@ fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
     );
     if let Some(toml::Value::Table(e)) = t.get("editor") {
         unknown_keys(e, &["font_size", "line_width_ch"], "editor.", name, out);
+    }
+    if let Some(toml::Value::Table(e)) = t.get("terminal") {
+        unknown_keys(e, &["claude"], "terminal.", name, out);
     }
     if let Some(toml::Value::Table(z)) = t.get("zotero") {
         unknown_keys(

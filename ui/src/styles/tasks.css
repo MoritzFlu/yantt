@@ -256,3 +256,16 @@ button.y-chip {
   padding: 6px 12px 8px;
   font-size: 11px;
 }
+
+.y-tasks-movednote {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-bottom: 1px dashed var(--y-ui-border);
+}
+.y-ta-sugg {
+  padding: 0 12px 6px;
+  font-size: 12px;
+}
+.y-ta-hint-chip {
+  opacity: 0.75;
+}

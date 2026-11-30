@@ -85,7 +85,7 @@ describe("ExplorerTree", () => {
   it("has five enabled lenses with Alt+N hints", () => {
     const { root } = mk();
     const l = [...root.querySelectorAll<HTMLButtonElement>(".y-lens")];
-    expect(l.map((b) => b.textContent)).toEqual(["Folders", "Topics", "Types", "Inbox", "Recent"]);
+    expect(l.map((b) => b.textContent)).toEqual(["Folders", "Topics", "Types", "Inbox (notes)", "Recent"]);
     expect(l.every((b) => !b.disabled)).toBe(true);
     expect(l.map((b) => b.title)).toEqual(["Folders (Alt+1)", "Topics (Alt+2)", "Types (Alt+3)", "Inbox (Alt+4)", "Recent (Alt+5)"]);
   });
@@ -144,7 +144,7 @@ describe("ExplorerTree.refreshDir", () => {
     expect(hidden()).toEqual(["Inbox", "Recent"]);
     more.click();
     const items = [...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent);
-    expect(items).toEqual(["Inbox", "Recent"]);
+    expect(items).toEqual(["Inbox (notes)", "Recent"]);
     (document.querySelectorAll('[role="menuitem"]')[1] as HTMLElement).click();
     await tick();
     expect(tree.currentLens).toBe("Recent");

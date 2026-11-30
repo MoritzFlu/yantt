@@ -76,6 +76,15 @@ pub fn schema() -> Vec<SettingDef> {
             json!(72),
         ),
         def(
+            "terminal.claude",
+            Config,
+            "General",
+            "Claude program",
+            "Absolute path of the claude program that \"Claude: Send Selection\" starts (default: found on PATH). Asked about once per path.",
+            Path,
+            Json::Null,
+        ),
+        def(
             "zotero.url",
             Config,
             "Zotero",

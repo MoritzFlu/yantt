@@ -18,3 +18,6 @@ A test once started `/usr/bin/claude` from "Send selection to Claude". Therefore
   with `YANTT_CLAUDE_BIN=/nonexistent` (no fake is installed then; the app honours the variable
   from item 2.14 on).
 - Never launch the real `claude` from any script or tester brief.
+- `fake-claude` is a Python script that sets its process name to `claude` (`prctl`): Send Selection pastes only while the foreground
+  process is named `claude`, and a bash script started through `env` shows up as `bash`.
+- The app asks once per resolved `claude` path (D103); `start.sh` resets `state.json`, so every start asks again.

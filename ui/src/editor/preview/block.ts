@@ -4,6 +4,7 @@ import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
 import { blocks, type BlockSyntax } from "../../registry";
 import { revealed } from "./reveal";
 import { notePath } from "./note-path";
+import { refreshPreview } from "./refresh";
 import { timed } from "../../devperf";
 
 /** Registered block syntaxes by node name. */
@@ -123,7 +124,8 @@ function update(value: Value, tr: Transaction): Value {
     tr.changes.iterChangedRanges((_a, _b, from, to) => ranges.push({ from, to }));
   }
   // Widgets depend on the note path (relative image sources): rebuild everything.
-  if (tr.startState.facet(notePath) !== state.facet(notePath)) ranges.push({ from: 0, to: state.doc.length });
+  // ...and when something they were built from changed (the notes folder became known, ...).
+  if (tr.startState.facet(notePath) !== state.facet(notePath) || tr.effects.some((e) => e.is(refreshPreview))) ranges.push({ from: 0, to: state.doc.length });
   const len = treeLength(state);
   if (len > parsedTo) ranges.push({ from: parsedTo, to: len });
   parsedTo = len;

@@ -536,7 +536,12 @@ fn append_once<F: Fs>(
                 .map(|h| (h, at))
         }
         Err(OpsError::NotFound { .. }) if group == s.default_group => {
-            let mut name = group.to_owned();
+            // The default group is the place for tasks without a home (D102).
+            let mut name = if group == "inbox" {
+                "unsorted".to_owned()
+            } else {
+                group.to_owned()
+            };
             if let Some(c) = name.get_mut(..1) {
                 c.make_ascii_uppercase();
             }

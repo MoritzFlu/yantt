@@ -6,7 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import type { DockviewApi } from "dockview-core";
 import { onCoreEvent } from "../ipc";
 import { commands, views, type View } from "../registry";
-import { ensurePanel } from "../shell/dock";
+import { bottomHeight, ensurePanel, TERMINAL_HEIGHT_SHARE } from "../shell/dock";
 import { getDockApi } from "../shell/api";
 import { icon } from "../shell/icons";
 import { toast, toastError } from "../shell/toast";
@@ -15,6 +15,7 @@ import { termBackend } from "../terminal/backend";
 import { sanitisePaste } from "../terminal/sanitise";
 import { terminalKeyHandler } from "../terminal/keyhandler";
 import { errorText } from "../util/error";
+import { showModal } from "../shell/overlay";
 
 /** Acknowledge processed output after this many bytes, or after ACK_DELAY_MS. */
 export const ACK_EVERY = 64 * 1024;
@@ -22,6 +23,32 @@ const ACK_DELAY_MS = 40;
 const RESIZE_DEBOUNCE_MS = 60;
 /** The exit notice waits for output still in flight (the exit event travels separately). */
 const EXIT_NOTICE_DELAY_MS = 150;
+
+const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "ash"]);
+
+/** Whether a foreground process name is an interactive shell (a login shell shows as "-bash"). */
+export function isShellName(name: string): boolean {
+  return SHELLS.has(name.replace(/^-/, "").split("/").pop() ?? name);
+}
+
+/** Asks before ending a terminal whose foreground process is not a shell; resolves true to close. */
+export function confirmCloseRunning(process: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const body = document.createElement("div");
+    const p = document.createElement("p");
+    p.append("“", Object.assign(document.createElement("code"), { textContent: process }), "” is still running in this terminal. Closing the tab ends it.");
+    body.append(p);
+    showModal({
+      title: "Close this terminal?",
+      body,
+      dismissable: true,
+      actions: [
+        { label: "Keep running", run: (close) => (close(), resolve(false)) },
+        { label: "Close terminal", primary: true, run: (close) => (close(), resolve(true)) },
+      ],
+    });
+  });
+}
 
 /** What other features (Send to Claude) may do with a terminal tab. */
 export interface TerminalTab {
@@ -315,7 +342,7 @@ export class TerminalPanel implements View {
     close.innerHTML = icon("x", 12);
     close.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      this.closeTab(tab);
+      void this.closeTab(tab);
     });
     tab.button.append(label, close);
     tab.button.addEventListener("click", () => this.activate(tab));
@@ -328,8 +355,10 @@ export class TerminalPanel implements View {
 
   /** Starts a terminal: `argv` runs directly as its program, none starts the login shell. */
   async newPty(argv: string[] | null = null): Promise<TerminalTab | null> {
-    const tab = this.addTab(argv ? (argv[0] ?? "terminal") : `Terminal ${++this.count}`, false);
+    const tab = this.addTab(argv ? (argv[0]?.split("/").pop() ?? "terminal") : `Terminal ${++this.count}`, false);
     try {
+      // The panel may have just been shown: measure again so the PTY starts at the size it has.
+      tab.fitNow();
       const id = await termBackend().open(argv, tab.term.cols, tab.term.rows, (b) => tab.output(b));
       if (!this.tabs.includes(tab)) {
         // Closed while starting.
@@ -339,6 +368,7 @@ export class TerminalPanel implements View {
         return null;
       }
       tab.attach(id);
+      tab.scheduleFit();
       tab.term.focus();
       return tab;
     } catch (e) {
@@ -368,8 +398,14 @@ export class TerminalPanel implements View {
     if (!t.readOnly) t.term.focus();
   }
 
-  closeTab(tab: Tab): void {
+  /** Closes a tab; asks first when its foreground process is not a shell (a running program would end). */
+  async closeTab(tab: Tab, ask: (process: string) => Promise<boolean> = confirmCloseRunning): Promise<boolean> {
+    if (!tab.readOnly && !tab.ended && tab.id !== null) {
+      const fg = await tab.foreground();
+      if (fg !== null && !isShellName(fg) && !(await ask(fg))) return false;
+    }
     this.removeTab(tab);
+    return true;
   }
 
   private removeTab(tab: Tab): void {
@@ -412,8 +448,13 @@ export async function showTerminal(api: DockviewApi | undefined = getDockApi()):
   if (!api) return current;
   const panel = ensurePanel(api, "terminal");
   if (!panel) return current;
+  const wasHidden = !panel.group.api.isVisible;
   panel.group.api.setVisible(true);
   panel.api.setActive();
+  // A terminal panel that opens small is of no use for Claude Code: give it two fifths of the window.
+  if (wasHidden && api.height > 0 && panel.group.api.height < bottomHeight(api, TERMINAL_HEIGHT_SHARE) * 0.8) {
+    panel.group.api.setSize({ height: bottomHeight(api, TERMINAL_HEIGHT_SHARE) });
+  }
   if (current) return current;
   return new Promise((resolve) => {
     mountWaiters.push(resolve);

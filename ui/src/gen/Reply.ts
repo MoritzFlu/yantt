@@ -16,6 +16,7 @@ import type { DropItem } from "./DropItem";
 import type { ExportTargets } from "./ExportTargets";
 import type { FacetCount } from "./FacetCount";
 import type { GitRepoState } from "./GitRepoState";
+import type { HeadingItem } from "./HeadingItem";
 import type { JobInfo } from "./JobInfo";
 import type { NoteSummary } from "./NoteSummary";
 import type { PlotBlockInfo } from "./PlotBlockInfo";
@@ -70,7 +71,7 @@ partial: boolean,
 /**
  * The index is still being built; `hits` is empty.
  */
-indexing: boolean, } } | { "type": "notes", "data": { notes: Array<NoteSummary>, indexing: boolean, } } | { "type": "facets", "data": { 
+indexing: boolean, } } | { "type": "notes", "data": { notes: Array<NoteSummary>, indexing: boolean, } } | { "type": "headings", "data": { headings: Array<HeadingItem>, } } | { "type": "facets", "data": { 
 /**
  * `type` values, most frequent first.
  */
@@ -94,11 +95,23 @@ updated: Array<VaultPath>,
 /**
  * Notes that could not be fixed, with the reason.
  */
-skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "citeResults", "data": { items: Array<CiteItem>, source: CiteSource, 
+skipped: Array<string>, } } | { "type": "folderMoved", "data": { from: VaultPath, to: VaultPath, 
+/**
+ * Files moved (notes and others).
+ */
+moved: number, 
+/**
+ * Notes whose links were rewritten.
+ */
+updated: number, 
+/**
+ * Files or links that could not be moved or fixed, with the reason.
+ */
+skipped: Array<string>, } } | { "type": "trashed", "data": { path: VaultPath, trash: string, } } | { "type": "restored", "data": { path: VaultPath, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "citeResults", "data": { items: Array<CiteItem>, source: CiteSource, 
 /**
  * The last attempt to reach Zotero failed.
  */
-offline: boolean, } } | { "type": "settings", "data": { settings: SettingsSnapshot, } } | { "type": "settingsWritten", "data": { result: SettingsWritten, } } | { "type": "configText", "data": { path: string, text: string, hash: ContentHash, exists: boolean, } } | { "type": "connectionTest", "data": { result: ConnectionTest, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
+offline: boolean, } } | { "type": "settings", "data": { settings: SettingsSnapshot, } } | { "type": "settingsWritten", "data": { result: SettingsWritten, } } | { "type": "configText", "data": { path: string, text: string, hash: ContentHash, exists: boolean, } } | { "type": "connectionTest", "data": { result: ConnectionTest, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "claudeInfo", "data": { path: string | null, folder: string, confirmed: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
 /**
  * Local date the Today flags were computed for.
  */

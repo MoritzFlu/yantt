@@ -405,13 +405,64 @@ pub(super) fn do_overleaf_push(
     })
 }
 
-pub(super) fn enable_backup(app: &AppState) -> Result<(), UiError> {
+/// `git init` in the notes folder (nothing happens when it already is a repository).
+pub(super) fn do_init(app: &AppState) -> Result<(), Failure> {
+    let root =
+        vault_root(app).ok_or_else(|| err(UiErrorKind::NoVault, "no notes folder is open"))?;
+    if lock(&app.git.st).disabled {
+        return Err(fail(
+            UiErrorKind::Git,
+            "git is not available (missing or too old)",
+        ));
+    }
+    if !root.join(".git").exists() {
+        Repo::new(app.git.runner(&root)).init()?;
+    }
+    reload_map(app);
+    Ok(())
+}
+
+/// Sets `origin` of the notes folder's repository.
+pub(super) fn do_set_remote(app: &AppState, url: &str) -> Result<(), Failure> {
     let root =
         vault_root(app).ok_or_else(|| err(UiErrorKind::NoVault, "no notes folder is open"))?;
     if !root.join(".git").exists() {
+        return Err(fail(
+            UiErrorKind::Git,
+            "the notes folder is not a git repository yet: initialise git first",
+        ));
+    }
+    Repo::new(app.git.runner(&root)).set_remote(url)?;
+    Ok(())
+}
+
+/// Sets the identity for one repository (repository-local config, never global).
+pub(super) fn do_set_identity(
+    app: &AppState,
+    key: &str,
+    name: &str,
+    email: &str,
+) -> Result<(), Failure> {
+    let (repo, _, _) = repo_of(app, key).ok_or_else(|| {
+        err(
+            UiErrorKind::NotFound,
+            format!("no repository {key:?} in this vault"),
+        )
+    })?;
+    repo.set_identity(name, email)?;
+    record_error(app, key, None);
+    Ok(())
+}
+
+pub(super) fn enable_backup(app: &AppState) -> Result<(), UiError> {
+    let root =
+        vault_root(app).ok_or_else(|| err(UiErrorKind::NoVault, "no notes folder is open"))?;
+    // Re-detect: the folder may have been made a repository since the last look.
+    reload_map(app);
+    if !root.join(".git").exists() {
         return Err(err(
             UiErrorKind::Git,
-            "the notes folder is not a git repository: run `git init` there (and add a remote) first",
+            "the notes folder is not a git repository yet. Use \"Set up backup\" in the Git view, which creates it",
         ));
     }
     {
@@ -450,7 +501,12 @@ pub(super) fn backup(app: &AppState, key: &str) -> Result<String, Failure> {
         }
         r.commit_all(&yantt_ops::git::backup_message(), false)?;
         if r.status()?.upstream.is_none() {
-            return Ok("committed".to_owned());
+            // The first push sets the upstream (`push -u`); without a remote there is nothing to push to.
+            if r.default_remote()?.is_none() || r.head_sha()?.is_none() {
+                return Ok("committed".to_owned());
+            }
+            r.push()?;
+            return Ok("backed up".to_owned());
         }
         match r.pull()? {
             PullOutcome::UpToDate | PullOutcome::FastForwarded => {}

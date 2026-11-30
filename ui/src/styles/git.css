@@ -112,6 +112,7 @@
 .y-git-btn:focus-visible { outline: 1px solid var(--y-accent); outline-offset: 1px; }
 .y-git-note { color: var(--y-ui-fg-muted); font-size: 12px; }
 .y-git-error { color: var(--y-diag-error); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.y-git-error details { color: var(--y-ui-fg-muted); margin-top: 4px; }
 .y-git-error:empty { display: none; }
 .y-git-backup { border-top: 1px solid var(--y-ui-border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 
@@ -120,3 +121,8 @@
 .y-status-item[data-id="git"][data-state="ok"] { color: var(--y-git-added); }
 
 .y-git [hidden], .y-git-roots [hidden] { display: none !important; }
+
+.y-git-identity { display: flex; flex-direction: column; gap: 4px; }
+.y-git-field { background: var(--y-ui-bg-inset); color: var(--y-ui-fg); border: 1px solid var(--y-ui-border); border-radius: 4px; padding: 3px 6px; font: inherit; min-width: 0; flex: 1; }
+.y-git-init p { margin: 0 0 8px; }
+.y-git-remote { width: 100%; box-sizing: border-box; background: var(--y-ui-bg-inset); color: var(--y-ui-fg); border: 1px solid var(--y-ui-border); border-radius: 4px; padding: 4px 6px; font: inherit; }

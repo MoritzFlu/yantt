@@ -1,7 +1,8 @@
 import { commands, statusItems } from "../registry";
 import { refreshStatusBar } from "../shell/statusbar";
-import { openQuickAdd } from "../todo/quickadd";
+import { defaultCaptureDeps, openCaptureCard } from "./capture";
 import { todoStore } from "../todo/store";
+import { promptNewGroup } from "../todo/prompts";
 import { showTasks } from "../views/tasks";
 
 /** The "3 today" item of the status pill; a click opens the Tasks tab on Today. */
@@ -24,6 +25,8 @@ export function registerTodoStatusItem(): void {
 
 export function registerTodoCommands(): void {
   if (!commands.has("tasks.add"))
-    commands.register("tasks.add", { id: "tasks.add", title: "Tasks: Add…", keybinding: "Ctrl+Alt+K", global: true, run: () => void openQuickAdd() });
+    commands.register("tasks.add", { id: "tasks.add", title: "Tasks: Add…", keybinding: "Ctrl+Alt+K", global: true, run: () => void openCaptureCard(defaultCaptureDeps, document.body, { mode: "task" }) });
+  if (!commands.has("tasks.newGroup"))
+    commands.register("tasks.newGroup", { id: "tasks.newGroup", title: "Tasks: New Group…", run: () => void promptNewGroup(todoStore()) });
   registerTodoStatusItem();
 }

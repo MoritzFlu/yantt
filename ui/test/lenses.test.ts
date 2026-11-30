@@ -91,7 +91,7 @@ describe("Explorer lenses", () => {
     await tree.setLens("Inbox");
     expect(rows(root).map(label)).toEqual(["i1", "i2"]);
     await tick();
-    expect(root.querySelector('[data-lens="Inbox"]')!.textContent).toBe("Inbox (2)");
+    expect(root.querySelector('[data-lens="Inbox"]')!.textContent).toBe("Inbox (2 notes)");
     expect([...root.querySelectorAll<HTMLButtonElement>(".y-triage-btn")].every((b) => !b.disabled)).toBe(true);
   });
 

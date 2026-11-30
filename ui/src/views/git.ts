@@ -4,11 +4,12 @@ import type { GitFile } from "../gen/GitFile";
 import type { GitRepoState } from "../gen/GitRepoState";
 import { views, type View } from "../registry";
 import { icon } from "../shell/icons";
-import { toastError } from "../shell/toast";
+import { toast, toastError } from "../shell/toast";
 import { abortMerge, completeMerge } from "../git/commands";
 import * as actions from "../git/actions";
 import { aheadBehind, flagLetter, gitStore, vaultPath, type GitStore } from "../git/store";
-import { explainFlag, explainRepo, listedFiles, modeIcon, modeName, repoName, summary } from "../git/text";
+import { enableBackupFlow } from "../git/setup";
+import { explainFlag, explainRepo, isIdentityError, listedFiles, modeIcon, modeName, repoName, splitError, summary } from "../git/text";
 
 export interface GitViewDeps {
   store(): GitStore;
@@ -19,6 +20,8 @@ export interface GitViewDeps {
   push(root: string): Promise<string | null>;
   commit(root: string, message: string): Promise<string | null>;
   enableBackup(): Promise<string | null>;
+  setRemote?(url: string): Promise<string | null>;
+  setIdentity?(root: string, name: string, email: string): Promise<string | null>;
   completeMerge(repo: GitRepoState): Promise<void> | void;
   abortMerge(repo: GitRepoState): void;
 }
@@ -30,7 +33,9 @@ const defaultDeps: GitViewDeps = {
   pull: (r) => actions.gitPull(r),
   push: actions.gitPush,
   commit: actions.gitCommit,
-  enableBackup: actions.gitEnableBackup,
+  enableBackup: () => enableBackupFlow(),
+  setRemote: actions.gitSetRemote,
+  setIdentity: actions.gitSetIdentity,
   completeMerge,
   abortMerge: (r) => abortMerge(r),
 };
@@ -66,6 +71,9 @@ class Section {
   private readonly abortBtn: HTMLButtonElement;
   private readonly note = el("div", "y-git-note");
   private readonly error = el("div", "y-git-error");
+  private readonly identity = el("div", "y-git-identity");
+  private readonly nameIn = el("input", "y-git-field");
+  private readonly emailIn = el("input", "y-git-field");
   private repo!: GitRepoState;
 
   constructor(private readonly deps: GitViewDeps, root: string) {
@@ -94,19 +102,50 @@ class Section {
     merge.append(this.completeBtn, this.abortBtn);
     const commit = el("div", "y-git-actions");
     commit.append(this.commitBtn);
-    this.el.append(this.head, this.status, this.kindNote, merge, this.files, this.msg, commit, sync, this.note, this.error);
+    this.identity.hidden = true;
+    this.nameIn.placeholder = "Your name";
+    this.nameIn.setAttribute("aria-label", "Your name");
+    this.emailIn.placeholder = "you@example.com";
+    this.emailIn.setAttribute("aria-label", "Your e-mail");
+    const save = button("Save for this repository", "Writes user.name and user.email into this repository's own git config", () => void this.saveIdentity());
+    this.identity.append(el("div", "y-git-note", "Git needs your name and e-mail to commit. They are saved in this repository only."), this.nameIn, this.emailIn, save);
+    this.el.append(this.head, this.status, this.kindNote, merge, this.files, this.msg, commit, sync, this.note, this.identity, this.error);
+  }
+
+  private async saveIdentity(): Promise<void> {
+    const f = this.deps.setIdentity;
+    if (!f) return;
+    const e = await f(this.repo.root, this.nameIn.value, this.emailIn.value);
+    if (e) toastError(`Identity not saved: ${splitError(e).sentence}`);
+    else toast("Identity saved. Commit again.");
+  }
+
+  /** The error line: one sentence, git's own words folded under "Details". */
+  private showError(msg: string | null): void {
+    this.error.replaceChildren();
+    this.identity.hidden = !isIdentityError(msg);
+    if (!msg) return;
+    const { sentence, details } = splitError(msg);
+    this.error.append(sentence);
+    if (details) {
+      const d = document.createElement("details");
+      const sum = document.createElement("summary");
+      sum.textContent = "Details";
+      d.append(sum, document.createTextNode(details));
+      this.error.append(d);
+    }
   }
 
   private async run(what: string, f: () => Promise<string | null>): Promise<void> {
     const e = await f();
-    if (e) toastError(`${what} failed: ${e}`);
+    if (e) toastError(`${what} failed: ${splitError(e).sentence}`);
   }
 
   private async commit(): Promise<void> {
     const message = this.msg.value.trim();
     if (!message || this.commitBtn.disabled) return;
     const e = await this.deps.commit(this.repo.root, message);
-    if (e) toastError(`Commit failed: ${e}`);
+    if (e) toastError(`Commit failed: ${splitError(e).sentence}`);
     else this.msg.value = "";
     this.refreshButtons();
   }
@@ -134,7 +173,7 @@ class Section {
     this.completeBtn.title = conflicts > 0 ? "Resolve every conflicted file first (Mark resolved)" : "Commit the merge";
     this.files.replaceChildren(...listedFiles(repo).map((f) => this.row(repo, f)));
     if (focused) this.files.querySelector<HTMLElement>(`[data-file="${CSS.escape(focused)}"]`)?.focus();
-    this.error.textContent = repo.error ?? "";
+    this.showError(repo.error);
     this.refreshButtons();
   }
 
@@ -183,6 +222,8 @@ export class GitView implements View {
   private backupNote = el("div", "y-git-note");
   private backupBtn!: HTMLButtonElement;
   private backupError = el("div", "y-git-error");
+  private remoteRow = el("div", "y-git-actions");
+  private remoteIn = el("input", "y-git-field");
   private empty = el("div", "y-git-note", "No git repository found in this vault.");
 
   private header: ContextHeader | null = null;
@@ -194,7 +235,13 @@ export class GitView implements View {
     root.setAttribute("aria-label", "Git");
     this.root = root;
     this.backupBtn = button("Enable backup", "Commit the notes folder after 5 minutes idle and push it", () => void this.enableBackup());
-    this.backup.append(el("div", "y-git-head", "Vault backup"), this.backupNote, this.backupBtn, this.backupError);
+    this.remoteIn.placeholder = "Remote address, e.g. git@github.com:me/notes.git";
+    this.remoteIn.setAttribute("aria-label", "Remote address");
+    this.remoteIn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") void this.setRemote();
+    });
+    this.remoteRow.append(this.remoteIn, button("Set remote", "Point origin at this address; the first push then sets the upstream", () => void this.setRemote()));
+    this.backup.append(el("div", "y-git-head", "Vault backup"), this.backupNote, this.backupBtn, this.remoteRow, this.backupError);
     root.append(this.list, this.backup);
     host.appendChild(root);
     this.header = mountContextHeader(host);
@@ -217,10 +264,28 @@ export class GitView implements View {
     return null;
   }
 
+  private showBackupError(msg: string | null): void {
+    this.backupError.replaceChildren();
+    if (msg) this.backupError.append(splitError(msg).sentence);
+  }
+
   private async enableBackup(): Promise<void> {
-    this.backupError.textContent = "";
+    this.showBackupError(null);
     const e = await this.deps.enableBackup();
-    if (e) this.backupError.textContent = e;
+    if (e && e !== "Cancelled.") this.showBackupError(e);
+  }
+
+  private async setRemote(): Promise<void> {
+    const url = this.remoteIn.value.trim();
+    const f = this.deps.setRemote;
+    if (!url || !f) return;
+    this.showBackupError(null);
+    const e = await f(url);
+    if (e) this.showBackupError(e);
+    else {
+      toast("Remote set. The next backup or push sets the upstream.");
+      this.remoteIn.value = "";
+    }
   }
 
   private render(): void {
@@ -245,11 +310,13 @@ export class GitView implements View {
     const v = repos.find((r) => r.root === "");
     const on = v?.mode === "backup" && v.kind === "plain";
     this.backupBtn.hidden = on;
+    this.backupBtn.textContent = v ? "Enable backup" : "Set up backup (git init if needed)";
+    this.remoteRow.hidden = !v;
     this.backupNote.textContent = on
       ? "Backup is on: changes in the notes folder are committed after 5 minutes idle and pushed to its remote. A conflicting pull stops the push and is resolved in the notes."
       : v
         ? "Backup is off for the notes folder. Turn it on to commit it after 5 minutes idle and push it to its remote. Shared repositories are never committed or pushed automatically."
-        : "Backup is off. Turn it on to commit the notes folder after 5 minutes idle and push it to its remote; the folder must already be a git repository (git init, and add a remote to back up elsewhere). Shared repositories are never committed or pushed automatically.";
+        : "Backup is off. Turn it on to commit the notes folder after 5 minutes idle and push it to its remote; this also creates the git repository if there is none (you can set a remote address afterwards). Shared repositories are never committed or pushed automatically.";
   }
 }
 

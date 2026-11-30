@@ -39,7 +39,7 @@ describe("quick-add popover", () => {
     await flush();
     expect(document.activeElement).toBe(input());
     expect(document.querySelector(".y-ta")!.classList.contains("y-qi")).toBe(true);
-    expect(document.querySelector(".y-ta-hint")!.textContent).toMatch(/@group.*#status.*!date.*\^date/);
+    expect(document.querySelector(".y-ta-hint")!.textContent).toMatch(/@group.*status:x.*!date.*\^date/);
     expect(chips()).toEqual(["@inbox"]);
   });
 
@@ -49,21 +49,21 @@ describe("quick-add popover", () => {
     key("Enter");
     await flush();
     expect(fake.writes[0]).toMatchObject({ type: "todoAdd", data: { text: "Ask Max", group: "inbox", status: null, scheduled: null, due: null } });
-    expect(document.querySelector(".y-toast")!.textContent).toBe("Added to inbox");
+    expect(document.querySelector(".y-toast")!.textContent).toBe("Added to Inbox");
     expect(document.querySelector(".y-ta")).toBeNull();
     expect(store.items.some((i) => i.text === "Ask Max")).toBe(true);
   });
 
   it("shows how the text was understood, with resolved dates", async () => {
     openQuickAdd({}, store);
-    await type("Draft intro @paper #waiting !tomorrow ^2026-12-03");
-    expect(chips()).toEqual(["@paper", "#waiting", "scheduled 2026-11-30", "due 2026-12-03"]);
+    await type("Draft intro @paper status:waiting !tomorrow ^2026-12-03");
+    expect(chips()).toEqual(["@paper", "status:waiting", "scheduled 2026-11-30", "due 2026-12-03"]);
     const status = document.querySelector<HTMLElement>(".y-task-status")!;
     expect(status.style.getPropertyValue("--chip")).toBe("var(--y-task-orange)");
     key("Enter");
     await flush();
     expect(fake.writes[0]).toMatchObject({ data: { text: "Draft intro", group: "paper", status: "waiting", scheduled: "2026-11-30", due: "2026-12-03" } });
-    expect(document.querySelector(".y-toast")!.textContent).toBe("Added to paper");
+    expect(document.querySelector(".y-toast")!.textContent).toBe("Added to Paper");
   });
 
   it("opened from a group: new tasks go there unless @group says otherwise", async () => {
@@ -74,13 +74,47 @@ describe("quick-add popover", () => {
     expect(chips()).toEqual(["@inbox"]);
   });
 
-  it("a word after ! that is no date is plain text and does not block", async () => {
+  it("a word after ! that is no date is flagged and blocks Enter; a backslash keeps it as text", async () => {
     openQuickAdd({}, store);
     await type("Call !someday");
+    expect(chips()).toContain("!someday: not a date");
+    key("Enter");
+    await flush();
+    expect(fake.writes).toHaveLength(0);
+    await type("Call \\!important");
     expect(chips()).toEqual(["@inbox"]);
     key("Enter");
     await flush();
-    expect(fake.writes[0]).toMatchObject({ data: { text: "Call !someday", scheduled: null } });
+    expect(fake.writes[0]).toMatchObject({ data: { text: "Call !important", scheduled: null } });
+  });
+
+  it("an unknown @group is red and blocks Enter; Ctrl+Enter creates it explicitly", async () => {
+    openQuickAdd({}, store);
+    await type("Write intro @thesis");
+    expect(chips()).toContain("@thesis: no such group");
+    key("Enter");
+    await flush();
+    expect(fake.writes).toHaveLength(0);
+    expect(document.querySelector(".y-toast")!.textContent).toMatch(/Ctrl\+Enter to create/);
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await flush();
+    expect(fake.writes[0]).toMatchObject({ type: "todoGroupCreate", data: { name: "thesis" } });
+    expect(fake.writes.some((w) => w.type === "todoAdd" && w.data.group === "thesis" && w.data.text === "Write intro")).toBe(true);
+  });
+
+  it("@pa resolves a unique prefix; an unknown status word is red; #waiting still works with a hint; Tab completes", async () => {
+    openQuickAdd({}, store);
+    await type("x @pa");
+    expect(chips()).toEqual(["@paper"]);
+    await type("x status:wai");
+    expect(chips()).toEqual(["@inbox", "status:waiting"]);
+    await type("x status:later");
+    expect(chips().join(" ")).toMatch(/status:later: no such status/);
+    await type("x #waiting");
+    expect(chips()).toEqual(["@inbox", "status:waiting", "#waiting is the old spelling: use status:waiting"]);
+    await type("x @pa");
+    key("Tab");
+    expect(input().value).toBe("x @paper ");
   });
 
   it("two Enters in a row add once", async () => {

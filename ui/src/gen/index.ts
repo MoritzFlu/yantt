@@ -1,6 +1,7 @@
 // Hand-written barrel for the ts-rs generated bindings in this directory.
 export type { BacklinkItem } from "./BacklinkItem";
 export type { Candidate } from "./Candidate";
+export type { HeadingItem } from "./HeadingItem";
 export type { CiteItem } from "./CiteItem";
 export type { CiteSource } from "./CiteSource";
 export type { Cmd } from "./Cmd";

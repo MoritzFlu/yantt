@@ -123,8 +123,28 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             crate::watch::check_open_docs(app);
             return Ok(Reply::Ok);
         }
+        Cmd::ClaudeInfo => return crate::claude::info(app),
+        Cmd::ClaudeConfirm { path } => return crate::claude::confirm(app, &path),
+        Cmd::LintDoc { id, version, text } => {
+            let job = lock(&app.inner).vault.as_ref().and_then(|v| {
+                v.doc(id).map(|d| crate::lint_host::LintJob {
+                    id,
+                    version,
+                    text,
+                    root: v.root().to_path_buf(),
+                    file: v.root().join(d.path.as_str()),
+                })
+            });
+            if let Some(job) = job {
+                crate::lint_host::schedule(app, job);
+            }
+            return Ok(Reply::Ok);
+        }
         Cmd::GitStatus
         | Cmd::GitEnableBackup
+        | Cmd::GitInit
+        | Cmd::GitSetRemote { .. }
+        | Cmd::GitSetIdentity { .. }
         | Cmd::GitCommit { .. }
         | Cmd::GitPull { .. }
         | Cmd::GitPush { .. }
@@ -149,6 +169,10 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         _ if crate::todo_cmds::is_todo_cmd(&cmd) => {
             ensure_open(app);
             return crate::todo_cmds::handle(app, cmd);
+        }
+        _ if crate::fs_cmds::is_fs_cmd(&cmd) => {
+            ensure_open(app);
+            return crate::fs_cmds::handle(app, cmd);
         }
         _ if crate::index_cmds::is_index_cmd(&cmd) => {
             ensure_open(app);
@@ -514,18 +538,29 @@ fn execute(
         | Cmd::ListNotes
         | Cmd::Facets
         | Cmd::Backlinks { .. }
+        | Cmd::Headings { .. }
         | Cmd::Capture { .. }
         | Cmd::RenderTemplate { .. }
         | Cmd::Complete { .. }
         | Cmd::SetMeta { .. }
         | Cmd::Move { .. }
+        | Cmd::Mkdir { .. }
+        | Cmd::MoveDir { .. }
+        | Cmd::Trash { .. }
+        | Cmd::Restore { .. }
         | Cmd::CreateNote { .. }
         | Cmd::ChangedNotes
         | Cmd::MarkSeen { .. }
         | Cmd::ContextReply { .. }
         | Cmd::CheckOpenDocs
+        | Cmd::LintDoc { .. }
+        | Cmd::ClaudeInfo
+        | Cmd::ClaudeConfirm { .. }
         | Cmd::GitStatus
         | Cmd::GitEnableBackup
+        | Cmd::GitInit
+        | Cmd::GitSetRemote { .. }
+        | Cmd::GitSetIdentity { .. }
         | Cmd::GitCommit { .. }
         | Cmd::GitPull { .. }
         | Cmd::GitPush { .. }

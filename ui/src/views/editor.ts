@@ -258,6 +258,7 @@ class EditorPanel implements View {
     registerController(ctl);
     setActiveController(ctl);
     refreshStatusBar();
+    ctl.requestLint();
   }
 
   dispose(): void {

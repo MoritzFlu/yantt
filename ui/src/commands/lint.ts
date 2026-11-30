@@ -19,7 +19,10 @@ export function registerLintCommands(): void {
       },
     });
   };
-  reg("lint.panel", "Lint: Show Problems", (v) => openLintPanel(v));
+  reg("lint.panel", "Lint: Show Problems", (v) => {
+    activeEditor()?.requestLint();
+    return openLintPanel(v);
+  });
   reg("lint.next", "Lint: Next Problem", (v) => nextDiagnostic(v));
   reg("lint.prev", "Lint: Previous Problem", (v) => previousDiagnostic(v));
   reg("lint.fix", "Lint: Quick Fix", (v) => {

@@ -24,3 +24,6 @@ export const gitCommit = (root: string, message: string): Promise<string | null>
 export const gitEnableBackup = (): Promise<string | null> => runGit({ type: "gitEnableBackup" });
 export const gitCompleteMerge = (root: string, message: string): Promise<string | null> => runGit({ type: "gitCompleteMerge", data: { root, message } });
 export const gitAbortMerge = (root: string): Promise<string | null> => runGit({ type: "gitAbortMerge", data: { root } });
+export const gitInit = (): Promise<string | null> => runGit({ type: "gitInit" });
+export const gitSetRemote = (url: string): Promise<string | null> => runGit({ type: "gitSetRemote", data: { url } });
+export const gitSetIdentity = (root: string, name: string, email: string): Promise<string | null> => runGit({ type: "gitSetIdentity", data: { root, name, email } });

@@ -1,5 +1,8 @@
-import { Decoration, type EditorView, WidgetType, keymap } from "@codemirror/view";
+import { Decoration, type EditorView, ViewPlugin, WidgetType, keymap } from "@codemirror/view";
 import { Prec } from "@codemirror/state";
+import { onVaultChange } from "../../../app-state";
+import { onCoreEvent } from "../../../ipc";
+import { refreshPreview } from "../refresh";
 import { attachImageControls, enterImageMode } from "./image-controls";
 import type { EditorState, Range } from "@codemirror/state";
 import type { SyntaxNodeRef } from "@lezer/common";
@@ -77,9 +80,45 @@ export function isRemoteImage(src: string): boolean {
  */
 let urlFor: (absPath: string) => string | null = () => null;
 
+const resolverSubs = new Set<() => void>();
+
+/**
+ * Per folder, how often it changed on disk. The webview remembers a failed or old load of an image URL
+ * (a plot image that did not exist yet stays broken after the plot ran), so every change of the folder
+ * gives its images a new query string.
+ */
+const folderVersions = new Map<string, number>();
+let allVersion = 0;
+let eventsInstalled = false;
+
+function installImageEvents(): void {
+  if (eventsInstalled) return;
+  eventsInstalled = true;
+  onCoreEvent((e) => {
+    if (e.type === "dirChanged") {
+      const dir = e.data.dir ?? "";
+      folderVersions.set(dir, (folderVersions.get(dir) ?? 0) + 1);
+    } else if (e.type === "plotsChanged") allVersion++;
+    else return;
+    for (const f of [...resolverSubs]) f();
+  });
+}
+
+/** Version of the image at vault-relative `rel` (0 until its folder changed). */
+function imageVersion(rel: string): number {
+  const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+  return allVersion + (folderVersions.get(dir) ?? 0);
+}
+
+function versioned(url: string | null, rel: string): string | null {
+  const v = imageVersion(rel);
+  return url && v > 0 ? `${url}${url.includes("?") ? "&" : "?"}v=${v}` : url;
+}
+
 export function setImageUrlResolver(fn: (absPath: string) => string | null): () => void {
   const old = urlFor;
   urlFor = fn;
+  for (const f of [...resolverSubs]) f();
   return () => {
     urlFor = old;
   };
@@ -88,6 +127,8 @@ export function setImageUrlResolver(fn: (absPath: string) => string | null): () 
 class ImageWidget extends WidgetType {
   /** Identity for eq(): everything that changes what is drawn. */
   private readonly key: string;
+  /** What the image loads from; null when it cannot be shown (yet). */
+  private readonly url: string | null;
   constructor(
     readonly spec: ImageSpec,
     readonly dir: string,
@@ -95,7 +136,9 @@ class ImageWidget extends WidgetType {
     readonly block = false,
   ) {
     super();
-    this.key = [spec.src, spec.alt, spec.width, spec.align, dir, vault, block].join("\0");
+    const rel = resolveImagePath(spec.src, dir);
+    this.url = rel && vault ? versioned(urlFor(absoluteImagePath(vault, rel)), rel) : null;
+    this.key = [spec.src, spec.alt, spec.width, spec.align, dir, vault, block, this.url].join("\0");
   }
   /** Height assumed for an unrendered block image: the width attribute (px) or 200. */
   get estimatedHeight(): number {
@@ -110,8 +153,7 @@ class ImageWidget extends WidgetType {
     const { src, alt, width, align } = this.spec;
     const wrap = document.createElement(this.block ? "div" : "span");
     wrap.className = "y-img" + (this.block ? " y-img-block" : "") + (align ? ` y-img-${align}` : "");
-    const rel = resolveImagePath(src, this.dir);
-    const url = rel && this.vault ? urlFor(absoluteImagePath(this.vault, rel)) : null;
+    const url = this.url;
     if (url) {
       const img = document.createElement("img");
       img.src = url;
@@ -215,10 +257,35 @@ export const htmlImageSyntax: Syntax = {
   },
 };
 
+/**
+ * Editors restored at startup are built before the notes folder is known, so their image widgets
+ * hold no URL: rebuild the previews once the folder is known (and whenever it changes).
+ */
+const vaultWatcher = ViewPlugin.fromClass(
+  class {
+    private readonly off: () => void;
+    private dead = false;
+    constructor(view: EditorView) {
+      installImageEvents();
+      const again = (): void => queueMicrotask(() => !this.dead && view.dispatch({ effects: refreshPreview.of(null) }));
+      const offVault = onVaultChange(again);
+      resolverSubs.add(again);
+      this.off = () => {
+        offVault();
+        resolverSubs.delete(again);
+      };
+    }
+    destroy(): void {
+      this.dead = true;
+      this.off();
+    }
+  },
+);
+
 /** Markdown and HTML images, inline or as block widgets. */
 export const imageFeature: PreviewFeature = {
   syntaxes: [imageSyntax, htmlImageSyntax],
   blocks: imageBlocks,
   // Enter on a selected image starts the keyboard resize mode (see image-controls.ts).
-  extensions: [Prec.high(keymap.of([{ key: "Enter", run: enterImageMode }]))],
+  extensions: [Prec.high(keymap.of([{ key: "Enter", run: enterImageMode }])), vaultWatcher],
 };

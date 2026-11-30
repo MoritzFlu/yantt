@@ -30,6 +30,10 @@ export interface QuickInputMode {
   search?: (query: string) => Promise<Item[]> | Item[];
   /** Most rows shown for a query (default 50); `Infinity` shows every match. */
   limit?: number;
+  /** Drops fuzzy matches that read as noise (applied to the ranked rows). */
+  accept?: (r: Ranked<Item>) => boolean;
+  /** More rows for the query, shown below the fuzzy rows once they arrive (e.g. full-text hits). */
+  append?: (query: string, shown: readonly Item[]) => Promise<Item[]> | Item[];
 }
 
 export interface QuickInputOptions extends QuickInputMode {
@@ -40,6 +44,14 @@ export interface QuickInputOptions extends QuickInputMode {
 }
 
 const MAX_VISIBLE = 12;
+
+/** After a box closes by Enter or Esc, focus goes back to where it was (ux3#5); a click elsewhere keeps its own focus. */
+function restoreFocus(el: HTMLElement | null): void {
+  if (!el || !el.isConnected) return;
+  const a = document.activeElement;
+  if (a && a !== document.body && !(a as HTMLElement).closest?.(".y-qi-backdrop")) return;
+  el.focus({ preventScroll: true });
+}
 let closeCurrent: (() => void) | null = null;
 
 /** Makes `close` the current overlay (closing any open quick-input box); returns a release function. */
@@ -54,6 +66,7 @@ export function claimQuickInput(close: () => void): () => void {
 /** Opens the quick-input box (replacing any open one); returns a function that closes it. */
 export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = document.body): () => void {
   closeCurrent?.();
+  const opener = document.activeElement as HTMLElement | null;
   const backdrop = document.createElement("div");
   backdrop.className = "y-modal-backdrop y-qi-backdrop";
   const box = document.createElement("div");
@@ -82,12 +95,14 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
   let closed = false;
   let loadSeq = 0;
   let searchSeq = 0;
+  let appendSeq = 0;
 
-  const close = (): void => {
+  const close = (restore = true): void => {
     if (closed) return;
     closed = true;
     if (closeCurrent === close) closeCurrent = null;
     backdrop.remove();
+    if (restore) restoreFocus(opener);
   };
   closeCurrent = close;
 
@@ -137,6 +152,7 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
     const q = query();
     const searching = !!mode.search && !!mode.isSearch?.(q);
     if (searching) {
+      appendSeq++;
       const seq = ++searchSeq;
       const m = mode;
       void Promise.resolve()
@@ -150,7 +166,21 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
     }
     searchSeq++;
     const mq = mode.matchQuery ? mode.matchQuery(q) : q;
-    show(rank(mq, items, (t) => t.key ?? t.label, mode.limit ?? 50), mq === "");
+    let base = rank(mq, items, (t) => t.key ?? t.label, mode.limit ?? 50);
+    if (mode.accept) base = base.filter(mode.accept);
+    show(base, mq === "");
+    const seq = ++appendSeq;
+    if (!mode.append) return;
+    const m = mode;
+    void Promise.resolve()
+      .then(() => m.append!(q, base.map((r) => r.item)))
+      .catch((): Item[] => [])
+      .then((extra) => {
+        if (closed || seq !== appendSeq || m !== mode || extra.length === 0) return;
+        const keep = active;
+        show([...base, ...extra.map((item) => ({ item, score: 0, matches: [] as number[] }))], mq === "");
+        if (keep > 0 && keep < shown.length) setActive(keep);
+      });
   }
 
   function show(rows: Ranked<Item>[], headers = false): void {
@@ -252,7 +282,7 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
         break;
     }
   });
-  input.addEventListener("blur", close);
+  input.addEventListener("blur", () => close(false));
   list.addEventListener("mousedown", (e) => e.preventDefault()); // keep focus in the input
   backdrop.addEventListener("mousedown", (e) => {
     if (e.target === backdrop) close();
@@ -276,6 +306,7 @@ export interface TextInputOptions {
 /** Opens the box as a free-text prompt (replacing any open one); Enter submits the trimmed, non-empty text. */
 export function openTextInput(opts: TextInputOptions, root: HTMLElement = document.body): () => void {
   closeCurrent?.();
+  const opener = document.activeElement as HTMLElement | null;
   const backdrop = document.createElement("div");
   backdrop.className = "y-modal-backdrop y-qi-backdrop";
   const box = document.createElement("div");
@@ -290,11 +321,12 @@ export function openTextInput(opts: TextInputOptions, root: HTMLElement = docume
   box.append(input);
   backdrop.append(box);
   let closed = false;
-  const close = (): void => {
+  const close = (restore = true): void => {
     if (closed) return;
     closed = true;
     if (closeCurrent === close) closeCurrent = null;
     backdrop.remove();
+    if (restore) restoreFocus(opener);
   };
   closeCurrent = close;
   input.addEventListener("keydown", (e) => {
@@ -309,7 +341,7 @@ export function openTextInput(opts: TextInputOptions, root: HTMLElement = docume
       close();
     }
   });
-  input.addEventListener("blur", close);
+  input.addEventListener("blur", () => close(false));
   backdrop.addEventListener("mousedown", (e) => {
     if (e.target === backdrop) close();
   });

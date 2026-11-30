@@ -5,7 +5,9 @@ import { getDockApi } from "../shell/api";
 import { ensurePanel } from "../shell/dock";
 import { showModal } from "../shell/overlay";
 import { toast, toastError } from "../shell/toast";
-import { gitAbortMerge, gitCompleteMerge, gitEnableBackup, gitFetch, gitPull, gitPush } from "./actions";
+import { gitAbortMerge, gitCompleteMerge, gitFetch, gitPull, gitPush } from "./actions";
+import { enableBackupFlow } from "./setup";
+import { splitError } from "./text";
 import { gitStore, upstreamName } from "./store";
 import type { GitRepoState } from "../gen/GitRepoState";
 
@@ -81,7 +83,7 @@ export async function completeMerge(repo: GitRepoState): Promise<void> {
   const message = repo.mode === "shared" ? await promptMessage("Merge commit message", def) : def;
   if (message === null) return;
   const e = await gitCompleteMerge(repo.root, message);
-  if (e) toastError(`Merge not completed: ${e}`);
+  if (e) toastError(`Merge not completed: ${splitError(e).sentence}`);
   else toast("Merge completed");
 }
 
@@ -101,7 +103,7 @@ export function abortMerge(repo: GitRepoState, root: HTMLElement = document.body
           run: async (close) => {
             close();
             const e = await gitAbortMerge(repo.root);
-            if (e) toastError(`Merge not aborted: ${e}`);
+            if (e) toastError(`Merge not aborted: ${splitError(e).sentence}`);
             else toast("Merge aborted");
           },
         },
@@ -131,7 +133,7 @@ export function registerGitCommands(): void {
     const r = targetRepo();
     if (!r) return void toast("No git repository in this vault");
     const e = await f(r.root);
-    if (e) toastError(`${fail}: ${e}`);
+    if (e) toastError(`${fail}: ${splitError(e).sentence}`);
     else toast(done);
   };
   reg("git.next", "Git: Next Conflict", () => void (activeEditor() && gotoNextConflict(activeEditor()!.view)), inConflict);
@@ -148,8 +150,9 @@ export function registerGitCommands(): void {
     if (r) abortMerge(r);
   }, () => gitStore().merging() !== null);
   reg("git.enableBackup", "Git: Enable Backup", async () => {
-    const e = await gitEnableBackup();
-    if (e) toastError(`Backup not enabled: ${e}`);
+    const e = await enableBackupFlow();
+    if (e === "Cancelled.") return;
+    if (e) toastError(`Backup not enabled: ${splitError(e).sentence}`);
     else toast("Backup enabled: changes are committed after 5 minutes idle");
   }, () => gitStore().vaultRepo()?.mode !== "backup");
   reg("git.fetch", "Git: Fetch", op(gitFetch, "Fetched", "Fetch failed"));

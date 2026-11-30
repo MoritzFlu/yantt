@@ -85,3 +85,15 @@ export function pillSummary(repos: GitRepoState[]): { text: string; state: "ok" 
 }
 
 export { flagLetter };
+
+/** A git error as the core sends it: one sentence, then (after a blank line) git's own words. */
+export function splitError(msg: string): { sentence: string; details: string | null } {
+  const i = msg.indexOf("\n\n");
+  if (i < 0) return { sentence: msg.trim(), details: null };
+  return { sentence: msg.slice(0, i).trim(), details: msg.slice(i + 2).trim() || null };
+}
+
+/** The core's messages about a missing git identity start with this (the Git view then offers a form). */
+export const IDENTITY_MARK = "Git needs your name and e-mail";
+
+export const isIdentityError = (msg: string | null | undefined): boolean => !!msg && msg.startsWith(IDENTITY_MARK);

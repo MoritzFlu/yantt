@@ -177,6 +177,12 @@ fn offline_without_a_file_and_bad_requests_fail() {
     let f = fx(&format!("http://127.0.0.1:{dead}"), "");
     let e = export(&f, "a.md", "out.bib").unwrap_err();
     assert!(e.message.contains("export_path"), "{e:?}");
+    // Readable: Zotero's state in words, no operating-system text.
+    assert!(e.message.starts_with("Zotero is not reachable"), "{e:?}");
+    assert!(
+        !e.message.contains("os error") && !e.message.contains("io:"),
+        "{e:?}"
+    );
     assert_eq!(
         export(&f, "a.md", "out.txt").unwrap_err().kind,
         UiErrorKind::InvalidPath
@@ -226,4 +232,20 @@ fn unknown_keys_in_the_final_round_are_missing_not_a_fallback() {
     let r = export(&f, "a.md", "refs.bib").unwrap();
     assert_eq!(r.written, 0);
     assert_eq!(r.missing, ["doe1999", "ghost", "smith2020"]);
+}
+
+#[test]
+fn an_unreadable_export_file_is_explained_without_os_text() {
+    let dead = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let f = fx(
+        &format!("http://127.0.0.1:{dead}"),
+        "export_path = \"/nonexistent/lib.bib\"\n",
+    );
+    let e = export(&f, "a.md", "out.bib").unwrap_err();
+    assert!(e.message.contains("does not exist"), "{e:?}");
+    assert!(!e.message.contains("os error"), "{e:?}");
 }

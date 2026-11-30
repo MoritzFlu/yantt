@@ -115,3 +115,16 @@ export function rank<T>(query: string, items: T[], key: (t: T) => string, limit 
   out.sort((a, b) => b.score - a.score || a.idx - b.idx);
   return out.slice(0, limit);
 }
+
+/**
+ * Whether a fuzzy match reads as intended rather than as scattered letters: at most two runs of
+ * consecutive characters, or every matched character starts a word (an acronym such as `tsn`).
+ * One or two typed characters always pass.
+ */
+export function isTight(matches: readonly number[], target: string): boolean {
+  if (matches.length <= 2) return true;
+  let runs = 1;
+  for (let i = 1; i < matches.length; i++) if (matches[i] !== matches[i - 1]! + 1) runs++;
+  if (runs <= 2) return true;
+  return matches.every((j) => isWordStart(target, j));
+}

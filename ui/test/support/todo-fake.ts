@@ -137,6 +137,20 @@ export class FakeTodo implements TodoDeps {
         this.items.push(it);
         return out(it);
       }
+      case "todoGroupCreate": {
+        const id = cmd.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        if (this.groups.some((g) => g.id === id)) throw { kind: "io", message: `conflict: group ${id} exists` };
+        this.groups = [...this.groups, group(id, cmd.data.name)];
+        return { path: `todos/${id}.md`, hash: `h-todos/${id}.md`, line: 0, id: null, changed: true, written: [`todos/${id}.md`], removed: [], removedBlock: null };
+      }
+      case "todoGroupRename": {
+        this.groups = this.groups.map((g) => (g.id === cmd.data.group ? { ...g, name: cmd.data.name } : g));
+        return { path: `todos/${cmd.data.group}.md`, hash: "h", line: 0, id: null, changed: true, written: [], removed: [], removedBlock: null };
+      }
+      case "todoGroupDelete": {
+        this.groups = this.groups.filter((g) => g.id !== cmd.data.group);
+        return { path: `todos/${cmd.data.group}.md`, hash: "h", line: 0, id: null, changed: true, written: [], removed: [`todos/${cmd.data.group}.md`], removedBlock: null };
+      }
       default:
         throw new Error(`unexpected ${cmd.type}`);
     }

@@ -2,6 +2,7 @@
 
 pub mod assets;
 mod cite_cmds;
+mod claude;
 mod clipboard;
 mod clock;
 pub mod config_watch;
@@ -11,6 +12,7 @@ mod displaced;
 mod drop_cmds;
 mod export_bib;
 mod export_pandoc;
+mod fs_cmds;
 pub mod git;
 pub mod index_cmds;
 pub mod indexer;
