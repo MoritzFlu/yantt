@@ -276,8 +276,27 @@ export class TodoStore {
     return !!w;
   }
 
-  setStatus(i: TodoItem, status: string): Promise<TodoWrite | null> {
-    return this.run(i, (t) => ({ type: "todoSetStatus", data: { target: refOf(t), expect: t.fileHash, status } }));
+  /** Sets the status and offers Undo (D101); `undo: false` for the undo itself. */
+  async setStatus(i: TodoItem, status: string, opts: { undo?: boolean } = {}): Promise<TodoWrite | null> {
+    const before = i.status;
+    const w = await this.run(i, (t) => ({ type: "todoSetStatus", data: { target: refOf(t), expect: t.fileHash, status } }));
+    if (w && opts.undo !== false && before !== status) {
+      const done = this.settings.statuses.find((s) => s.name === status)?.category === "done";
+      const text = i.text.length > 40 ? `${i.text.slice(0, 39)}…` : i.text;
+      toastAction(done ? `Done: ${text}` : `${text}: ${status}`, { label: "Undo", run: () => void this.undoStatus(w, before) }, { ms: 8000 });
+    }
+    return w;
+  }
+
+  /** The undo of a status change: the task as the write left it gets the old status back. */
+  private async undoStatus(w: TodoWrite, status: string): Promise<void> {
+    await this.refresh();
+    const now = this.items.find((t) => (w.id ? t.id === w.id : t.path === w.path && t.line === w.line));
+    if (!now) {
+      toastError("The task is gone; nothing to undo.");
+      return;
+    }
+    await this.setStatus(now, status, { undo: false });
   }
 
   /** Done tasks go to the first open status, others to the first done status. */
@@ -290,17 +309,40 @@ export class TodoStore {
     return this.setStatus(i, target.name);
   }
 
-  /** Previous or next status in menu order (wraps). */
+  /**
+   * Previous or next status in menu order among the statuses that are not done (wraps inside
+   * them, never into done: finishing a task is Space; ux3#3). A done task is not cycled.
+   */
   cycleStatus(i: TodoItem, step: 1 | -1): Promise<TodoWrite | null> {
-    const names = this.settings.statuses.map((s) => s.name);
+    const names = this.settings.statuses.filter((s) => s.category !== "done").map((s) => s.name);
     const at = names.indexOf(i.status);
-    const next = names[(at + step + names.length) % names.length];
-    return next ? this.setStatus(i, next) : Promise.resolve(null);
+    if (at < 0 || names.length < 2) {
+      toast(i.category === "done" ? "Done tasks keep their status; Space reopens" : "No other status to cycle to");
+      return Promise.resolve(null);
+    }
+    return this.setStatus(i, names[(at + step + names.length) % names.length]!);
   }
 
-  /** `scheduled` / `due`: a date word, `none` to clear, undefined to keep. */
-  schedule(i: TodoItem, d: { scheduled?: string; due?: string }): Promise<TodoWrite | null> {
-    return this.run(i, (t) => ({ type: "todoSchedule", data: { target: refOf(t), expect: t.fileHash, scheduled: d.scheduled ?? null, due: d.due ?? null } }));
+  /** `scheduled` / `due`: a date word, `none` to clear, undefined to keep. Offers Undo. */
+  async schedule(i: TodoItem, d: { scheduled?: string; due?: string }, opts: { undo?: boolean } = {}): Promise<TodoWrite | null> {
+    const old = { scheduled: i.scheduled, due: i.due };
+    const w = await this.run(i, (t) => ({ type: "todoSchedule", data: { target: refOf(t), expect: t.fileHash, scheduled: d.scheduled ?? null, due: d.due ?? null } }));
+    if (w && opts.undo !== false) {
+      const back = { ...(d.scheduled !== undefined ? { scheduled: old.scheduled ?? "none" } : {}), ...(d.due !== undefined ? { due: old.due ?? "none" } : {}) };
+      const what = d.scheduled !== undefined ? (d.scheduled === "none" ? "Schedule cleared" : "Scheduled") : d.due === "none" ? "Due date cleared" : "Due date set";
+      toastAction(what, { label: "Undo", run: () => void this.undoSchedule(w, back) }, { ms: 8000 });
+    }
+    return w;
+  }
+
+  private async undoSchedule(w: TodoWrite, back: { scheduled?: string; due?: string }): Promise<void> {
+    await this.refresh();
+    const now = this.items.find((t) => (w.id ? t.id === w.id : t.path === w.path && t.line === w.line));
+    if (!now) {
+      toastError("The task is gone; nothing to undo.");
+      return;
+    }
+    await this.schedule(now, back, { undo: false });
   }
 
   edit(i: TodoItem, text: string): Promise<TodoWrite | null> {
@@ -329,6 +371,34 @@ export class TodoStore {
       if (w.line !== r.line) toast("The file changed: the task is back near its old place");
     } catch (e) {
       this.fail(e);
+    }
+  }
+
+  // ------------------------------------------------------------ groups
+
+  /** Creates the group file `todos/<slug>.md` (type: todos); resolves to the group id or null. */
+  async createGroup(name: string): Promise<string | null> {
+    const w = await this.groupWrite({ type: "todoGroupCreate", data: { name } });
+    return w ? (w.path.split("/").pop() ?? "").replace(/\.md$/, "") : null;
+  }
+
+  async renameGroup(group: string, name: string): Promise<boolean> {
+    return (await this.groupWrite({ type: "todoGroupRename", data: { group, name, expect: null } })) !== null;
+  }
+
+  async deleteGroup(group: string): Promise<boolean> {
+    const w = await this.groupWrite({ type: "todoGroupDelete", data: { group } });
+    if (w && this.group === group) this.setGroup(null);
+    return w !== null;
+  }
+
+  private async groupWrite(cmd: Cmd): Promise<TodoWrite | null> {
+    try {
+      const w = await this.deps.write(cmd);
+      await this.refresh();
+      return w;
+    } catch (e) {
+      return this.fail(e);
     }
   }
 

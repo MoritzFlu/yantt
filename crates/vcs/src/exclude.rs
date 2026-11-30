@@ -48,6 +48,8 @@ pub fn render(existing: &str, nested: &[PathBuf], yantt_dir: bool) -> String {
     if yantt_dir {
         lines.push("/.yantt/".to_owned());
     }
+    // Deleted notes go to the vault's trash (D104); never back them up.
+    lines.push("/.trash/".to_owned());
     let mut out = keep.join("\n");
     if !lines.is_empty() {
         if !out.is_empty() {
@@ -117,12 +119,18 @@ mod tests {
         let b = render(&a, &n(&["other"]), false);
         assert!(b.starts_with(user));
         assert!(b.contains("/other/") && !b.contains("thesis") && !b.contains(".yantt"));
-        assert_eq!(render(&b, &[], false), user);
+        let c = render(&b, &[], false);
+        assert!(c.starts_with(user) && c.contains("/.trash/\n") && !c.contains("other"));
     }
 
     #[test]
     fn empty_stays_empty_and_escapes() {
-        assert_eq!(render("", &[], false), "");
+        // The managed block always lists the vault trash (D104).
+        assert!(render("", &[], false).contains("/.trash/\n"));
+        assert_eq!(
+            render(&render("", &[], false), &[], false),
+            render("", &[], false)
+        );
         assert!(render("", &n(&["a b", "#x"]), false).contains("/a\\ b/\n"));
     }
 

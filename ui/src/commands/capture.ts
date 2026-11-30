@@ -7,11 +7,18 @@ import { toast, toastError } from "../shell/toast";
 import { listFacets, listNotes, type FacetList, type NoteList } from "../notes/cache";
 import { openNoteAt } from "../editor/navigate";
 import { errorText } from "../util/error";
+import { TaskComposer } from "../todo/quickadd";
+import { todoStore, type TodoStore } from "../todo/store";
+import { existingFirst } from "../shell/pickers";
+import { slugify } from "../util/slug";
+
+export { slugify };
 
 export interface CaptureArgs {
   title: string;
   type: string | null;
   topics: string[];
+  body?: string | null;
 }
 
 export interface CaptureDeps {
@@ -22,6 +29,8 @@ export interface CaptureDeps {
   /** Creates the note at `path` (which must not exist) from a template; resolves to its path. */
   create(path: string, template: string | null, title: string | null): Promise<string>;
   open(path: string): void;
+  /** The task store for the Task mode (the app-wide one by default). */
+  todo?: () => TodoStore;
 }
 
 /** Built-in types, offered next to the ones in use. */
@@ -33,7 +42,7 @@ export const defaultCaptureDeps: CaptureDeps = {
   facets: listFacets,
   notes: listNotes,
   async capture(a) {
-    const r = await dispatch({ type: "capture", data: { title: a.title, type: a.type, topics: a.topics, body: null } });
+    const r = await dispatch({ type: "capture", data: { title: a.title, type: a.type, topics: a.topics, body: a.body ?? null } });
     if (r.type !== "opened") throw new Error(`unexpected reply: ${r.type}`);
     // The core opened the new note as a document; the editor opens its own, so release this one.
     await dispatch({ type: "close", data: { id: r.data.id } }).catch(() => undefined);
@@ -56,20 +65,86 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
 
 const errText = errorText;
 
-/** Opens the capture card (title, type, topic chips); returns a function that closes it. */
-export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HTMLElement = document.body): () => void {
+/** What the note line says: `Title #topic type:meeting` (the one capture grammar, D102). */
+export interface NoteLine {
+  title: string;
+  topics: string[];
+  type: string | null;
+}
+
+/** Splits a capture line into title, `#topic` words and a `type:x` word; a backslash keeps a word as text. */
+export function parseNoteLine(line: string): NoteLine {
+  const out: NoteLine = { title: "", topics: [], type: null };
+  const keep: string[] = [];
+  for (const w of line.split(/\s+/).filter(Boolean)) {
+    const m = /^type:(.+)$/i.exec(w);
+    if (w[0] === "\\" && /^[#@!^]/.test(w.slice(1))) keep.push(w.slice(1));
+    else if (w[0] === "#" && /^[\p{L}]/u.test(w.slice(1))) out.topics.push(w.slice(1));
+    else if (m) out.type = m[1]!;
+    else keep.push(w);
+  }
+  out.title = keep.join(" ");
+  return out;
+}
+
+/** A leading `[]` / `[ ]` / `- [ ]` marks the line as a task. */
+const TASK_MARK = /^\s*(?:-\s*)?\[\s?\]\s*/;
+
+export type CaptureMode = "note" | "task";
+
+export interface CaptureOptions {
+  /** Starts in this mode (default note). */
+  mode?: CaptureMode;
+  /** Task mode: the group a task without `@group` goes to. */
+  group?: string | null;
+  /** Focus the template list (New from Template). */
+  template?: boolean;
+}
+
+/**
+ * The capture box (D102): one box, Ctrl+Alt+N, with a Note | Task toggle. A note goes to
+ * `inbox/` ("Inbox (notes)"), a task to the default group ("Unsorted"). The first line is the
+ * title (task: the text); `#topic`, `type:x` (note) and `@group`, `status:x`, `!date`, `^due`
+ * (task) are words of the line. Notes may have a body (Shift+Enter from the title) and a
+ * template; a leading `[]` switches to Task. Returns a function that closes the box.
+ */
+export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HTMLElement = document.body, opts: CaptureOptions = {}): () => void {
   const backdrop = el("div", "y-modal-backdrop y-qi-backdrop");
   const card = el("div", "y-qi y-cc");
   card.setAttribute("role", "dialog");
-  card.setAttribute("aria-label", "Capture note");
+  card.setAttribute("aria-label", "Capture");
+  const opener = document.activeElement as HTMLElement | null;
+
+  const modeRow = el("div", "y-cc-mode");
+  modeRow.setAttribute("role", "group");
+  modeRow.setAttribute("aria-label", "Capture as");
+  const modeBtn = (m: CaptureMode, label: string): HTMLButtonElement => {
+    const b = el("button", "y-cc-modebtn", label);
+    b.type = "button";
+    b.dataset.mode = m;
+    b.addEventListener("click", () => {
+      setMode(m);
+      title.focus();
+    });
+    return b;
+  };
+  const noteBtn = modeBtn("note", "Note");
+  const taskBtn = modeBtn("task", "Task");
+  const where = el("span", "y-cc-where y-muted");
+  modeRow.append(noteBtn, taskBtn, where);
 
   const title = el("input", "y-qi-input y-cc-title");
   title.type = "text";
-  title.placeholder = "Title";
   title.spellcheck = false;
   title.autocomplete = "off";
   title.setAttribute("aria-label", "Title");
   title.setAttribute("aria-required", "true");
+
+  const body = el("textarea", "y-cc-body");
+  body.rows = 3;
+  body.placeholder = "Body (optional)";
+  body.setAttribute("aria-label", "Body");
+  body.spellcheck = false;
 
   const row = el("div", "y-cc-row");
   const typeSel = el("select", "y-cc-type");
@@ -86,6 +161,13 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
   };
   setTypes(BASE_TYPES);
 
+  const tplSel = el("select", "y-cc-template");
+  tplSel.setAttribute("aria-label", "Template");
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "No template";
+  tplSel.append(none);
+
   const chipsBox = el("div", "y-cc-chips");
   const topicIn = el("input", "y-cc-topic");
   topicIn.type = "text";
@@ -94,21 +176,27 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
   topicIn.autocomplete = "off";
   topicIn.setAttribute("aria-label", "Topics");
   chipsBox.append(topicIn);
-  row.append(typeSel, chipsBox);
+  row.append(typeSel, tplSel, chipsBox);
 
   const sugg = el("div", "y-cc-sugg");
   sugg.hidden = true;
   sugg.setAttribute("role", "listbox");
-  const hint = el("div", "y-cc-hint y-muted", "Enter: capture to inbox · Ctrl+Enter: capture and open · Esc: cancel");
-  card.append(title, row, sugg, hint);
+  const taskPreview = el("div", "y-ta-preview y-cc-taskpreview");
+  taskPreview.setAttribute("aria-live", "polite");
+  const hint = el("div", "y-cc-hint y-muted");
+  card.append(modeRow, title, body, row, sugg, taskPreview, hint);
   backdrop.append(card);
 
   const topics: string[] = [];
   let known: string[] = [];
-  let shown: string[] = [];
-  let active = -1;
+  let shown: Array<{ value: string; create: boolean }> = [];
+  let active = 0;
   let closed = false;
   let busy = false;
+  let mode: CaptureMode = "note";
+  let composer: TaskComposer | null = null;
+  const taskComposer = (): TaskComposer => (composer ??= new TaskComposer((deps.todo ?? todoStore)(), opts.group ?? null));
+  let previewSeq = 0;
 
   deps
     .facets()
@@ -119,13 +207,57 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
       renderSugg();
     })
     .catch(() => undefined);
+  deps
+    .notes()
+    .then((r) => {
+      if (closed || r.indexing) return;
+      for (const n of r.notes.filter((x) => x.path.startsWith("templates/"))) {
+        const o = document.createElement("option");
+        o.value = o.textContent = stemOf(n.path);
+        tplSel.append(o);
+      }
+      if (opts.template && tplSel.options.length > 1) tplSel.selectedIndex = 1;
+      syncTemplate();
+    })
+    .catch(() => undefined);
 
   const release = claimQuickInput(() => close());
-  function close(): void {
+  function close(restore = true): void {
     if (closed) return;
     closed = true;
     release();
     backdrop.remove();
+    if (restore && opener?.isConnected && (!document.activeElement || document.activeElement === document.body)) opener.focus({ preventScroll: true });
+  }
+
+  function setMode(m: CaptureMode): void {
+    mode = m;
+    noteBtn.setAttribute("aria-pressed", String(m === "note"));
+    taskBtn.setAttribute("aria-pressed", String(m === "task"));
+    card.dataset.mode = m;
+    for (const e of [body, row]) e.hidden = m === "task";
+    taskPreview.hidden = m === "note";
+    title.placeholder = m === "note" ? "Title (#topic type:x)" : "New task (@group status:x !today ^fri)";
+    updateWhere();
+    hint.textContent = m === "note" ? "Enter: capture to inbox · Ctrl+Enter: capture and open · Shift+Enter: add a body · Esc: cancel" : "Enter: add task · Ctrl+Enter: create an unknown @group · Tab: complete · Esc: cancel";
+    if (m === "task") void updateTask();
+    else sugg.hidden = true;
+    if (m === "note") renderSugg();
+  }
+
+  /** Where the line goes: the inbox name, plus the `#topic` / `type:` words found in the title. */
+  function updateWhere(): void {
+    if (mode === "task") {
+      where.textContent = "→ Unsorted tasks";
+      return;
+    }
+    const l = parseNoteLine(title.value);
+    where.textContent = ["→ Inbox (notes)", ...l.topics.map((t) => `#${t}`), ...(l.type ? [`type:${l.type}`] : [])].join(" ");
+  }
+
+  function syncTemplate(): void {
+    body.disabled = tplSel.value !== "";
+    body.title = body.disabled ? "A template supplies the text" : "";
   }
 
   function renderChips(): void {
@@ -141,23 +273,37 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
     const t = raw.trim().replace(/^#/, "");
     if (t && !topics.some((x) => x.toLowerCase() === t.toLowerCase())) topics.push(t);
     topicIn.value = "";
+    active = 0;
     renderChips();
     renderSugg();
   }
 
   function renderSugg(): void {
-    const q = topicIn.value.trim().replace(/^#/, "").toLowerCase();
-    const have = new Set(topics.map((t) => t.toLowerCase()));
-    shown = known.filter((k) => !have.has(k.toLowerCase()) && (q === "" ? false : k.toLowerCase().includes(q))).slice(0, MAX_SUGGESTIONS);
-    if (active >= shown.length) active = shown.length - 1;
     sugg.replaceChildren();
-    shown.forEach((s, i) => {
-      const r = el("div", "y-cc-sugg-row", s);
+    if (mode !== "note") {
+      sugg.hidden = true;
+      return;
+    }
+    const q = topicIn.value.trim().replace(/^#/, "");
+    const have = new Set(topics.map((t) => t.toLowerCase()));
+    // Existing topics first (prefix, then contains); creating the typed text is the last row.
+    shown = existingFirst(
+      known.filter((k) => !have.has(k.toLowerCase())),
+      q,
+      "topic",
+      { create: !have.has(q.toLowerCase()) },
+    )
+      .filter(() => q !== "")
+      .slice(0, MAX_SUGGESTIONS)
+      .map((i) => ({ value: i.id, create: !!i.detail }));
+    if (active >= shown.length) active = Math.max(0, shown.length - 1);
+    shown.forEach((sg, i) => {
+      const r = el("div", "y-cc-sugg-row", sg.create ? `${sg.value} · new topic` : sg.value);
       r.setAttribute("role", "option");
       if (i === active) r.setAttribute("aria-selected", "true");
       r.addEventListener("mousedown", (e) => {
         e.preventDefault();
-        addTopic(s);
+        addTopic(sg.value);
         topicIn.focus();
       });
       sugg.append(r);
@@ -165,30 +311,109 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
     sugg.hidden = shown.length === 0;
   }
 
-  async function submit(andOpen: boolean): Promise<void> {
-    if (busy) return;
-    const t = title.value.trim();
-    if (!t) {
+  async function updateTask(): Promise<void> {
+    const my = ++previewSeq;
+    const c = taskComposer();
+    const pv = await c.preview(title.value);
+    if (closed || my !== previewSeq || mode !== "task") return;
+    taskPreview.replaceChildren(...c.chips(pv));
+    taskPreview.dataset.valid = String(pv.valid);
+    const comp = c.completions(title.value);
+    sugg.hidden = !comp || comp.options.length === 0;
+    sugg.replaceChildren();
+    if (comp) for (const o of comp.options) sugg.append(el("div", "y-cc-sugg-row", o));
+  }
+
+  function fail(what: string, e: unknown): void {
+    busy = false;
+    toastError(`Could not ${what}: ${errText(e)}`, "Your text is still in the dialog; fix the cause and press Enter again.");
+  }
+
+  async function submitTask(createGroup: boolean): Promise<void> {
+    const c = taskComposer();
+    const pv = await c.preview(title.value);
+    if (!pv.parsed.text) {
       title.classList.add("y-cc-invalid");
       title.focus();
+      busy = false;
+      return;
+    }
+    const creatable = pv.badDates.length === 0 && pv.parsed.problems.length > 0 && pv.parsed.problems.every((x) => x.kind === "group" && x.create);
+    if (!pv.valid && !(createGroup && creatable)) {
+      busy = false;
+      void updateTask();
+      if (creatable) toast("Unknown group: press Ctrl+Enter to create it, or fix the name");
+      return;
+    }
+    const group = await c.submit(title.value, createGroup);
+    busy = false;
+    if (!group) return; // the error is toasted; the text stays
+    toast(`Added to ${c.store.groupName(group)}`);
+    close();
+  }
+
+  async function submitNote(andOpen: boolean): Promise<void> {
+    const line = parseNoteLine(title.value);
+    if (!line.title) {
+      title.classList.add("y-cc-invalid");
+      title.focus();
+      busy = false;
       return;
     }
     if (topicIn.value.trim()) addTopic(topicIn.value);
-    busy = true;
+    const allTopics = [...topics];
+    for (const t of line.topics) if (!allTopics.some((x) => x.toLowerCase() === t.toLowerCase())) allTopics.push(t);
+    const type = line.type ?? (typeSel.value || null);
     try {
-      const path = await deps.capture({ title: t, type: typeSel.value || null, topics: [...topics] });
+      let path: string;
+      if (tplSel.value) path = await deps.create(`inbox/${todayLocal()}-${slugify(line.title)}.md`, tplSel.value, line.title);
+      else path = await deps.capture({ title: line.title, type, topics: allTopics, body: body.value.trim() ? body.value.replace(/\s+$/, "") : null });
       toast(`Captured to ${path}`);
       if (andOpen) deps.open(path);
       close();
     } catch (e) {
-      busy = false;
-      toastError(`Could not capture the note: ${errText(e)}`, "Your text is still in the dialog; fix the cause and press Enter again.");
+      fail("capture the note", e);
     }
   }
 
-  title.addEventListener("input", () => title.classList.remove("y-cc-invalid"));
+  function submit(ctrl: boolean): void {
+    if (busy) return;
+    busy = true; // before the first await: a second Enter meanwhile adds nothing
+    if (mode === "task") void submitTask(ctrl).catch((e) => fail("add the task", e));
+    else void submitNote(ctrl);
+  }
+
+  title.addEventListener("input", () => {
+    title.classList.remove("y-cc-invalid");
+    const m = TASK_MARK.exec(title.value);
+    if (m && mode === "note") {
+      title.value = title.value.slice(m[0].length);
+      setMode("task");
+    }
+    if (mode === "task") void updateTask();
+    else updateWhere();
+  });
+  title.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.shiftKey && mode === "note") {
+      e.preventDefault();
+      e.stopPropagation();
+      body.focus();
+    } else if (e.key === "Tab" && !e.shiftKey && mode === "task") {
+      const c = taskComposer().completions(title.value);
+      if (c && c.options.length) {
+        e.preventDefault();
+        title.value = `${title.value.slice(0, title.value.length - c.word.length)}${c.options[0]} `;
+        void updateTask();
+      }
+    }
+  });
+  body.addEventListener("keydown", (e) => {
+    // Enter is a newline in the body; Ctrl+Enter captures (handled by the card).
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) e.stopPropagation();
+  });
+  tplSel.addEventListener("change", syncTemplate);
   topicIn.addEventListener("input", () => {
-    active = -1;
+    active = 0;
     if (topicIn.value.endsWith(",")) addTopic(topicIn.value.slice(0, -1));
     else renderSugg();
   });
@@ -207,32 +432,34 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
       active = (active - 1 + shown.length) % shown.length;
       renderSugg();
     } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && topicIn.value.trim() !== "") {
-      // Enter in the topic box adds the chip; it does not submit the card.
+      // Enter in the topic box adds the highlighted suggestion (an existing topic before "new"), not the submit.
       e.preventDefault();
       e.stopPropagation();
-      addTopic(active >= 0 ? (shown[active] ?? topicIn.value) : topicIn.value);
-      active = -1;
+      addTopic(shown[active]?.value ?? topicIn.value);
+      active = 0;
     }
   });
   card.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
       close();
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      void submit(e.ctrlKey || e.metaKey);
+      submit(e.ctrlKey || e.metaKey);
     }
   });
   card.addEventListener("focusout", (e) => {
     const to = (e as FocusEvent).relatedTarget as Node | null;
-    if (to && !card.contains(to)) close();
+    if (to && !card.contains(to)) close(false);
   });
   backdrop.addEventListener("mousedown", (e) => {
     if (e.target === backdrop) close();
   });
 
+  setMode(opts.mode ?? "note");
   root.append(backdrop);
-  title.focus();
+  if (opts.template) tplSel.focus();
+  else title.focus();
   return close;
 }
 
@@ -261,17 +488,6 @@ export async function newDailyNote(deps: CaptureDeps = defaultCaptureDeps, today
 }
 
 const stemOf = (p: string): string => p.slice(p.lastIndexOf("/") + 1).replace(/\.md$/, "");
-
-/** File-name slug of a title (letters and digits, other runs become `-`). */
-export function slugify(title: string): string {
-  const s = title
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60)
-    .replace(/-+$/, "");
-  return s || "untitled";
-}
 
 /** Quick-input over templates/*.md, then a title prompt; creates `inbox/<date>-<slug>.md` from the chosen template and opens it. */
 export function newFromTemplate(deps: CaptureDeps = defaultCaptureDeps, today: string = todayLocal()): () => void {
@@ -306,5 +522,5 @@ export function registerCaptureCommands(deps: CaptureDeps = defaultCaptureDeps):
   };
   reg("notes.capture", "Notes: Capture…", () => void openCaptureCard(deps), "Ctrl+Alt+N");
   reg("notes.newDaily", "Notes: New Daily Note", () => newDailyNote(deps));
-  reg("notes.newFromTemplate", "Notes: New from Template…", () => void newFromTemplate(deps));
+  reg("notes.newFromTemplate", "Notes: New from Template…", () => void openCaptureCard(deps, document.body, { template: true }));
 }

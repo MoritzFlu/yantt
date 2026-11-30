@@ -1,6 +1,8 @@
-import type { NoteSummary, SearchHit } from "../gen";
+import type { HeadingItem, NoteSummary, SearchHit } from "../gen";
 import { dispatch } from "../ipc";
-import { listNotes, type NoteList } from "../notes/cache";
+import { listFacets, listNotes, type FacetList, type NoteList } from "../notes/cache";
+import { isTight, rank } from "../shell/fuzzy";
+import { isInfraPath } from "../views/lenses";
 import { openNoteAt, type At } from "../editor/navigate";
 import { commands, runCommand, type Command } from "../registry";
 import { bindingFor } from "../shell/keys";
@@ -70,10 +72,20 @@ export interface QuickOpenDeps {
   notes(): Promise<NoteList>;
   search(query: string, limit: number): Promise<SearchReply>;
   open(path: string, at?: At): void;
+  /** Facet values with counts (`topic:` and `type:` suggestions). */
+  facets?(): Promise<FacetList>;
+  /** Headings of a note on disk (`note#heading` rows). */
+  headings?(path: string): Promise<HeadingItem[]>;
 }
 
 const defaultListDeps: QuickOpenDeps = {
   notes: listNotes,
+  facets: listFacets,
+  async headings(path) {
+    const r = await dispatch({ type: "headings", data: { path } });
+    if (r.type !== "headings") throw new Error(`unexpected reply: ${r.type}`);
+    return r.data.headings;
+  },
   async search(query, limit) {
     const r = await dispatch({ type: "search", data: { query, limit } });
     if (r.type !== "searchResults") throw new Error(`unexpected reply: ${r.type}`);
@@ -109,34 +121,114 @@ export function noteItems(notes: NoteSummary[]): Item[] {
     }));
 }
 
-function hitItems(r: SearchReply): Item[] {
+function hitItems(r: SearchReply, facetQuery = false): Item[] {
   if (r.indexing) return [INDEXING];
-  return r.hits.map((h) => ({
-    id: h.path + ":" + h.line,
-    label: h.title,
-    detail: h.snippet.trim() || h.path,
-    data: { path: h.path, line: h.line },
-  }));
+  return r.hits.map((h) => {
+    const snippet = h.snippet.trim();
+    const where = h.type ? `${h.path} · ${h.type}` : h.path;
+    return {
+      id: h.path + ":" + h.line,
+      label: h.title,
+      // Facet rows keep path and type next to the matching line (ux3#7).
+      detail: facetQuery ? (snippet ? `${where} · ${snippet}` : where) : snippet || h.path,
+      data: { path: h.path, line: h.line },
+    };
+  });
+}
+
+interface Completion {
+  complete: string;
+}
+
+const FACET_TAIL = /(^|\s)(type|topic|folder):([^\s]*)$/i;
+
+/**
+ * Rows that complete the facet value being typed (`topic:ts` -> `topic:tsn`), or null when the
+ * query does not end in a facet token or its value is already complete.
+ */
+export function facetSuggestions(q: string, facets: FacetList, notes: readonly NoteSummary[]): Item[] | null {
+  const m = FACET_TAIL.exec(q);
+  if (!m) return null;
+  const key = m[2]!.toLowerCase();
+  const partial = m[3]!.replace(/^"|"$/g, "").toLowerCase();
+  const head = q.slice(0, q.length - m[0].length + m[1]!.length);
+  let values: { name: string; count: number }[];
+  if (key === "folder") {
+    const counts = new Map<string, number>();
+    for (const n of notes) {
+      const parts = n.path.split("/").slice(0, -1);
+      for (let i = 1; i <= parts.length; i++) {
+        const d = parts.slice(0, i).join("/");
+        counts.set(d, (counts.get(d) ?? 0) + 1);
+      }
+    }
+    values = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
+  } else values = key === "type" ? facets.types : facets.topics;
+  if (partial && values.some((v) => v.name.toLowerCase() === partial)) return null;
+  const starts = values.filter((v) => v.name.toLowerCase().startsWith(partial));
+  const has = values.filter((v) => !v.name.toLowerCase().startsWith(partial) && v.name.toLowerCase().includes(partial));
+  const rows = [...starts, ...has].slice(0, 50).map(
+    (v): Item => ({
+      id: `${key}:${v.name}`,
+      label: `${key}:${/\s/.test(v.name) ? `"${v.name}"` : v.name}`,
+      detail: `${v.count} note${v.count === 1 ? "" : "s"}`,
+      data: { complete: `${head}${key}:${/\s/.test(v.name) ? `"${v.name}"` : v.name} ` } satisfies Completion,
+    }),
+  );
+  return rows.length ? rows : [{ id: "", label: `No ${key} starting with "${partial}"`, disabled: true }];
 }
 
 export function openPalette(): () => void {
   return openQuickInput(commandMode);
 }
 
-export function openQuickOpen(deps: QuickOpenDeps = defaultListDeps): () => void {
+const MIN_TEXT_QUERY = 2;
+
+export function openQuickOpen(deps: QuickOpenDeps = defaultListDeps, initial = ""): () => void {
   return openQuickInput({
-    placeholder: "Go to file: title, path, type:x topic:y text, name#heading (type > for commands)",
+    placeholder: "Go to file: title, text, type:x topic:y, name#heading (> for commands)",
+    initial,
     async items() {
       const r = await deps.notes();
       return r.indexing ? [INDEXING] : noteItems(r.notes);
     },
     matchQuery: (q) => splitHeading(q).note,
+    // Scattered-letter matches ("sched" in "Thesis outline") are noise; body text finds the rest.
+    accept: (r) => isTight(r.matches, r.item.key ?? r.item.label),
+    append: async (q, shown) => {
+      const { note, heading } = splitHeading(q);
+      if (heading !== null) {
+        // `note#head`: list the best note's headings that fit.
+        const first = shown.find((i) => !i.disabled && i.id);
+        if (!first || !deps.headings) return [];
+        const title = first.label;
+        const hs = await deps.headings(first.id);
+        const rows = heading === "" ? hs : rank(heading, hs, (h) => h.text, 20).map((r) => r.item);
+        return rows.slice(0, 20).map((h): Item => ({ id: `${first.id}#${h.line}`, label: `${title} › ${h.text}`, detail: `${first.id} · line ${h.line}`, data: { path: first.id, line: h.line } }));
+      }
+      const t = note.trim();
+      if (t.length < MIN_TEXT_QUERY) return [];
+      const r = await deps.search(t, 20);
+      if (r.indexing) return [];
+      const have = new Set(shown.map((i) => i.id));
+      return hitItems({ ...r, hits: r.hits.filter((h) => !have.has(h.path) && !isInfraPath(h.path, h.type)) }).map((i) => ({ ...i, detail: `in text · ${(i.detail ?? "").trim()}`.replace(/ · $/, "") }));
+    },
     isSearch: isFacetQuery,
     async search(q) {
-      return hitItems(await deps.search(q, 50));
+      if (deps.facets) {
+        const [f, n] = await Promise.all([deps.facets(), deps.notes()]);
+        const s = facetSuggestions(q, f, n.notes);
+        if (s) return s;
+      }
+      return hitItems(await deps.search(q, 50), true);
     },
     onPick(item, q) {
-      const hit = item.data as { path: string; line: number } | undefined;
+      const data = item.data as ({ path: string; line: number } & Partial<Completion>) | Completion | undefined;
+      if (data && "complete" in data && data.complete) {
+        openQuickOpen(deps, data.complete);
+        return;
+      }
+      const hit = data as { path: string; line: number } | undefined;
       if (hit) {
         deps.open(hit.path, hit.line > 0 ? { line: hit.line } : undefined);
         return;

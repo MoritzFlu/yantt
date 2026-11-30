@@ -1,7 +1,8 @@
 import type { FacetCount, NoteSummary, SearchHit } from "../gen";
 import { dispatch } from "../ipc";
 import { invalidateNotes, listFacets, listNotes, type FacetList, type NoteList } from "../notes/cache";
-import { openQuickInput, type Item } from "../shell/quickinput";
+import { openQuickInput } from "../shell/quickinput";
+import { existingFirst } from "../shell/pickers";
 import { BASE_TYPES } from "../commands/capture";
 import { anchorOf, isMenuKey } from "../shell/contextmenu";
 import { toast, toastError } from "../shell/toast";
@@ -63,13 +64,12 @@ export function isStaleError(e: unknown): boolean {
   return kind === "staleVersion" || (typeof message === "string" && /^(stale|conflict)\b/i.test(message));
 }
 
-/** Known values filtered by the typed text, with the typed text itself first (free text is allowed). */
-function withFreeText(known: string[], query: string, what: string): Item[] {
-  const q = query.trim();
-  const ql = q.toLowerCase();
-  const items: Item[] = known.filter((k) => ql === "" || k.toLowerCase().includes(ql)).map((k) => ({ id: k, label: k }));
-  if (q && !known.some((k) => k.toLowerCase() === ql)) items.unshift({ id: q, label: q, detail: `new ${what}` });
-  return items;
+/** Known values filtered by the typed text; the row that creates the typed text comes last. */
+const withFreeText = existingFirst;
+
+/** Task files and templates are infrastructure, not notes of the vault's lenses (D105). */
+export function isInfraPath(path: string, type?: string | null): boolean {
+  return path.startsWith("todos/") || path.startsWith("templates/") || (type ?? "").toLowerCase() === "todos";
 }
 
 const CHEVRON =
@@ -153,9 +153,11 @@ export class LensPanel {
   }
 
   /** Re-reads the index data and redraws the current lens (keeps expanded groups and the selection). */
-  async refresh(): Promise<void> {
+  async refresh(focus = false): Promise<void> {
     const seq = ++this.seq;
-    const hadFocus = this.tree.contains(document.activeElement);
+    const hadFocus = focus || this.tree.contains(document.activeElement);
+    const before = this.rows();
+    const at = before.findIndex((r) => r.dataset.key === this.selectedKey);
     this.bar.hidden = this.lens !== "Inbox";
     let nodes: HTMLElement[];
     try {
@@ -166,7 +168,12 @@ export class LensPanel {
     if (seq !== this.seq) return;
     this.tree.replaceChildren(...nodes);
     const rows = this.rows();
-    const sel = rows.find((r) => r.dataset.key === this.selectedKey) ?? null;
+    let sel = rows.find((r) => r.dataset.key === this.selectedKey) ?? null;
+    if (!sel && at >= 0 && rows.length > 0) {
+      // The selected note left the list (triaged away): select the one that took its place.
+      sel = rows[Math.min(at, rows.length - 1)]!;
+      this.selectedKey = sel.dataset.key ?? null;
+    }
     const tab = sel ?? rows[0];
     if (tab) tab.tabIndex = 0;
     if (sel) sel.setAttribute("aria-selected", "true");
@@ -202,11 +209,11 @@ export class LensPanel {
     }
     const run = (p: Promise<void>): void =>
       void p
-        .then(() => this.refresh())
+        .then(() => this.refresh(true))
         .catch((e) => {
           if (isStaleError(e)) {
             invalidateNotes();
-            void this.refresh();
+            void this.refresh(true);
             toastError("The note changed on disk before your change was written", "Select it again and retry.");
           } else toastError(`Could not apply the change: ${errText(e)}`);
         });
@@ -268,20 +275,20 @@ export class LensPanel {
       case "Inbox": {
         const n = await this.deps.notes();
         if (n.indexing) return [msg("indexing…", 0)];
-        const list = n.notes.filter((x) => x.path.startsWith("inbox/")).sort((a, b) => b.mtime - a.mtime);
+        const list = n.notes.filter((x) => x.path.startsWith("inbox/") && !isInfraPath(x.path, x.type)).sort((a, b) => b.mtime - a.mtime);
         return list.length ? list.map((x) => this.noteRow(x.path, x.title, 1, relativeTime(x.mtime / 1000))) : [msg("Inbox is empty", 0)];
       }
       case "Recent": {
         const n = await this.deps.notes();
         if (n.indexing) return [msg("indexing…", 0)];
-        const list = [...n.notes].sort((a, b) => b.mtime - a.mtime).slice(0, RECENT_LIMIT);
+        const list = n.notes.filter((x) => !isInfraPath(x.path, x.type)).sort((a, b) => b.mtime - a.mtime).slice(0, RECENT_LIMIT);
         return list.length ? list.map((x) => this.noteRow(x.path, x.title, 1, relativeTime(x.mtime / 1000))) : [msg("No notes yet", 0)];
       }
     }
   }
 
   private groups(lens: "Topics" | "Types", counts: FacetCount[], notes: NoteSummary[]): HTMLElement[] {
-    const untagged = notes.filter((n) => (lens === "Topics" ? n.topics.length === 0 : n.type === null));
+    const untagged = notes.filter((n) => !isInfraPath(n.path, n.type) && (lens === "Topics" ? n.topics.length === 0 : n.type === null));
     const entries: { name: string; count: number; special: boolean }[] = counts.map((c) => ({ ...c, special: false }));
     if (untagged.length) entries.push({ name: UNTAGGED, count: untagged.length, special: true });
     if (entries.length === 0) return [msg(`No ${lens.toLowerCase()} yet`, 0)];
@@ -356,7 +363,7 @@ export class LensPanel {
       if (row.dataset.untagged) {
         const all = notes ?? (await this.deps.notes()).notes;
         const topics = this.lens === "Topics";
-        items = all.filter((n) => (topics ? n.topics.length === 0 : n.type === null));
+        items = all.filter((n) => !isInfraPath(n.path, n.type) && (topics ? n.topics.length === 0 : n.type === null));
       } else {
         const q = `${this.lens === "Topics" ? "topic" : "type"}:${quoted(row.dataset.facet!)}`;
         const r = await this.deps.search(q, GROUP_LIMIT);
@@ -364,7 +371,7 @@ export class LensPanel {
           g.replaceChildren(msg("indexing…", 1));
           return;
         }
-        items = r.hits;
+        items = r.hits.filter((h) => !isInfraPath(h.path, h.type));
       }
     } catch (e) {
       g.replaceChildren(msg(errorText(e), 1));

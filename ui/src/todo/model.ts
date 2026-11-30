@@ -122,43 +122,100 @@ export function looksLikeDate(word: string): boolean {
   return m ? md(m[2]!, m[1]!) : false;
 }
 
+/** A token of the capture line that names something that does not exist (or is unclear). */
+export interface QuickAddProblem {
+  /** The word as typed. */
+  token: string;
+  kind: "group" | "status";
+  message: string;
+  /** For an unknown group: the name `Ctrl+Enter` would create. */
+  create?: string;
+}
+
 export interface QuickAdd {
   text: string;
   group: TodoGroup | null;
   status: string | null;
-  /** As typed (`today`, `+3d`); the core resolves it. */
+  /** As typed (`today`, `+3d`); the core resolves it and flags what it cannot read. */
   scheduled: string | null;
   due: string | null;
+  /** Unknown or ambiguous `@group` / `status:` words; the line cannot be added until they are fixed. */
+  problems: QuickAddProblem[];
+  /** Deprecated spellings that were accepted (`#waiting`), with the one to use. */
+  hints: string[];
+}
+
+/** The one element of `list` that `word` names: exact (id, name, slug of the name) first, else a unique prefix. */
+function resolveBy<T>(list: readonly T[], word: string, names: (t: T) => string[]): { hit: T | null; ambiguous: T[] } {
+  const w = word.toLowerCase();
+  const exact = list.filter((t) => names(t).some((n) => n.toLowerCase() === w));
+  if (exact.length === 1) return { hit: exact[0]!, ambiguous: [] };
+  const pre = exact.length ? exact : list.filter((t) => names(t).some((n) => n.toLowerCase().startsWith(w)));
+  return pre.length === 1 ? { hit: pre[0]!, ambiguous: [] } : { hit: null, ambiguous: pre };
+}
+
+const groupNames = (g: TodoGroup): string[] => [g.id, g.name, g.name.replace(/\s+/g, "-")];
+
+/** Groups an `@word` could still become (autocomplete). */
+export function groupMatches(groups: readonly TodoGroup[], word: string): TodoGroup[] {
+  const w = word.toLowerCase();
+  return groups.filter((g) => groupNames(g).some((n) => n.toLowerCase().startsWith(w)));
+}
+
+/** Statuses a `status:` word could still become (autocomplete). */
+export function statusMatches(statuses: readonly TodoStatus[], word: string): TodoStatus[] {
+  const w = word.toLowerCase();
+  return statuses.filter((s) => s.name.toLowerCase().startsWith(w));
 }
 
 /**
- * Quick-add syntax: words starting with `@` (a group by id or name), `#` (a status),
- * `!` (scheduled date) or `^` (due date) are fields, the rest is the text. An `@` or `#`
- * word that names nothing known stays text ("mail @bob"), and so does a `!` or `^` word that
- * is not shaped like a date ("!important", "x^2").
+ * The capture grammar (D102) for tasks: `@group` (id or name, a unique prefix is enough),
+ * `status:x`, `!date` (scheduled) and `^date` (due); everything else is the text. A word that
+ * names nothing known is never kept as text: it becomes a problem the caller shows and blocks
+ * on (`@bob`, `status:later`). `#word` is the deprecated spelling of `status:word` (hint);
+ * a hashtag with digits only and a backslash (`\@bob`, `\!wow`) keep the word as text.
  */
 export function parseQuickAdd(input: string, groups: readonly TodoGroup[], statuses: readonly TodoStatus[]): QuickAdd {
-  const r: QuickAdd = { text: "", group: null, status: null, scheduled: null, due: null };
+  const r: QuickAdd = { text: "", group: null, status: null, scheduled: null, due: null, problems: [], hints: [] };
   const keep: string[] = [];
+  const status = (w: string, word: string, deprecated: boolean): boolean => {
+    const { hit, ambiguous } = resolveBy(statuses, word, (x) => [x.name]);
+    if (hit) {
+      r.status = hit.name;
+      if (deprecated) r.hints.push(`${w} is the old spelling: use status:${hit.name}`);
+      return true;
+    }
+    r.problems.push({ token: w, kind: "status", message: ambiguous.length ? `${w}: did you mean ${ambiguous.map((x) => x.name).join(" or ")}?` : `${w}: no such status (${statuses.map((x) => x.name).join(", ")})` });
+    return true;
+  };
   for (const w of input.split(/\s+/).filter(Boolean)) {
     const rest = w.slice(1);
-    const lower = rest.toLowerCase();
+    if (w[0] === "\\" && /^[@#!^]/.test(rest)) {
+      keep.push(rest);
+      continue;
+    }
     if (w[0] === "@" && rest) {
-      const g = groups.find((x) => x.id === lower || x.name.toLowerCase() === lower || x.name.toLowerCase().replace(/\s+/g, "-") === lower);
-      if (g) {
-        r.group = g;
-        continue;
-      }
-    } else if (w[0] === "#" && rest) {
-      const s = statuses.find((x) => x.name === lower);
-      if (s) {
-        r.status = s.name;
-        continue;
-      }
-    } else if (w[0] === "!" && rest && looksLikeDate(rest)) {
+      const { hit, ambiguous } = resolveBy(groups, rest, groupNames);
+      if (hit) r.group = hit;
+      else r.problems.push({ token: w, kind: "group", message: ambiguous.length ? `${w}: did you mean ${ambiguous.map((g) => g.name).join(" or ")}?` : `${w}: no such group`, ...(ambiguous.length ? {} : { create: rest }) });
+      continue;
+    }
+    if (w[0] === "#" && rest && /^[\p{L}]/u.test(rest)) {
+      // `#waiting` is the old spelling of `status:waiting`; any other hashtag is no task field.
+      if (resolveBy(statuses, rest, (x) => [x.name]).hit) status(w, rest, true);
+      else r.problems.push({ token: w, kind: "status", message: `${w}: tasks have statuses, not topics (status:x)` });
+      continue;
+    }
+    const m = /^status:(.+)$/i.exec(w);
+    if (m) {
+      status(w, m[1]!, false);
+      continue;
+    }
+    if (w[0] === "!" && rest) {
       r.scheduled = rest;
       continue;
-    } else if (w[0] === "^" && rest && looksLikeDate(rest)) {
+    }
+    if (w[0] === "^" && rest) {
       r.due = rest;
       continue;
     }

@@ -8,8 +8,9 @@ import { listFacets, onNotesChange } from "../notes/cache";
 import { changesStore, decorateChanged, type ChangesStore } from "../notes/changes";
 import { anchorOf, isMenuKey, openContextMenu } from "../shell/contextmenu";
 import { createNameField } from "../shell/namefield";
-import { validateNoteName } from "../shell/newnote";
-import { defaultFileOps, showFileMenu, type FileOps } from "./filemenu";
+import { validateFolderName, validateNoteName } from "../shell/newnote";
+import { badMove, deleteItem, defaultFileOps, moveInto, showFileMenu, type FileMenuHooks, type FileOps } from "./filemenu";
+import { openNewNotePopover } from "../shell/newnote";
 import { openFieldPopover } from "../shell/namefield";
 import { decorateGit, renderRoots } from "../git/decorate";
 import { gitStore, type GitStore } from "../git/store";
@@ -33,6 +34,9 @@ export interface ExplorerDeps {
 
 export const openRequests = new EventTarget();
 
+/** The tree row being dragged (shared: the drag data of a synthetic event may be unreadable). */
+let drag: { path: string; isDir: boolean } | null = null;
+
 export const defaultDeps: ExplorerDeps = {
   async list(dir) {
     const r = await dispatch({ type: "listDir", data: { dir } });
@@ -54,6 +58,8 @@ function msg(text: string, level: number): HTMLElement {
   return d;
 }
 
+const dir0 = (p: string): string | null => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : null);
+
 function sameEntries(a: DirEntry[], b: DirEntry[]): boolean {
   return a.length === b.length && a.every((x, i) => x.path === b[i]!.path && x.isDir === b[i]!.isDir);
 }
@@ -64,6 +70,8 @@ export class ExplorerTree {
   private readonly expanded = new Set<string>();
   private rootEntries: DirEntry[] | null = null;
   private selected: HTMLElement | null = null;
+  /** Set while a delete is in flight: where the selection goes once the row is gone. */
+  private heir: { path: string; next: string | undefined; at: number; focused: boolean } | null = null;
   private readonly strip: HTMLElement;
   private readonly lensPanel: LensPanel;
   private lens: Lens = "Folders";
@@ -83,7 +91,7 @@ export class ExplorerTree {
     LENS_NAMES.forEach((name, i) => {
       const b = document.createElement("button");
       b.className = "y-lens";
-      b.textContent = name;
+      b.textContent = name === "Inbox" ? "Inbox (notes)" : name;
       b.dataset.lens = name;
       b.title = `${name} (Alt+${i + 1})`;
       if (name === "Folders") b.classList.add("active");
@@ -163,6 +171,12 @@ export class ExplorerTree {
       this.select(row);
       this.menu(row, { x: e.clientX, y: e.clientY });
     });
+    this.tree.addEventListener("contextmenu", (e) => {
+      if ((e.target as HTMLElement).closest('[role="treeitem"]')) return;
+      e.preventDefault();
+      this.rootMenu({ x: e.clientX, y: e.clientY });
+    });
+    this.installDnd();
   }
 
   /** The folder of the selected row (the row itself for a folder), or null for none / the root. */
@@ -178,8 +192,176 @@ export class ExplorerTree {
     return this.deps.ops ?? defaultFileOps;
   }
 
+  private hooks(row: HTMLElement | null): FileMenuHooks {
+    return {
+      rename: () => row && this.startRename(row),
+      returnFocus: row,
+      newFolder: (folder) => this.newFolder(folder, row ? anchorOf(row) : undefined),
+      changed: (dirs, select) => void this.changed(dirs, select),
+    };
+  }
+
   private menu(row: HTMLElement, at: { x: number; y: number }): void {
-    showFileMenu({ path: row.dataset.path!, isDir: !!row.dataset.dir }, at, { rename: () => this.startRename(row), returnFocus: row }, this.ops());
+    showFileMenu({ path: row.dataset.path!, isDir: !!row.dataset.dir }, at, this.hooks(row), this.ops());
+  }
+
+  /** Context menu of the empty tree area: actions for the vault root. */
+  private rootMenu(at: { x: number; y: number }): void {
+    openContextMenu(
+      [
+        { id: "newNote", label: "New Note Here", run: () => openNewNotePopover(null, at) },
+        { id: "newFolder", label: "New Folder Here", run: () => this.newFolder(null, at) },
+      ],
+      at,
+      { returnFocus: this.selected, label: "Folder actions" },
+    );
+  }
+
+  /** Re-reads the listed folders, then selects `select` (a path) or the row that took the removed row's place. */
+  private async changed(dirs: Array<string | null>, select?: string | null): Promise<void> {
+    // Taken before anything is re-read: an external event may already have replaced the rows.
+    const gone = this.heir;
+    if (select !== null) this.heir = null;
+    const focused = gone?.focused ?? this.tree.contains(document.activeElement);
+    for (const d of new Set(dirs)) {
+      if (d !== null) this.cache.delete(d);
+      await this.refreshDir(d);
+    }
+    if (select) {
+      await this.reveal(select);
+      return;
+    }
+    if (select === null && gone) {
+      this.heir = null;
+      const now = this.visible();
+      const next = now.find((r) => r.dataset.path === gone.path) ?? now.find((r) => r.dataset.path === gone.next) ?? now[Math.min(gone.at, now.length - 1)];
+      if (next) this.select(next, focused);
+    }
+  }
+
+  /** Expands the folders above `path`, re-reads the listing and selects its row without taking focus. */
+  async reveal(path: string): Promise<void> {
+    if (this.lens !== "Folders") return;
+    const parts = path.split("/");
+    let dir = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      dir = dir ? `${dir}/${parts[i]}` : parts[i]!;
+      const row = this.visible().find((r) => r.dataset.path === dir && r.dataset.dir);
+      if (!row) return;
+      if (row.getAttribute("aria-expanded") !== "true") {
+        this.cache.delete(dir);
+        await this.expand(row);
+      } else {
+        this.cache.delete(dir);
+        await this.refreshDir(dir);
+      }
+    }
+    if (parts.length === 1) await this.refreshDir(null);
+    const row = this.visible().find((r) => r.dataset.path === path);
+    if (row) this.select(row, false);
+  }
+
+  private newFolder(folder: string | null, at?: { x: number; y: number }): void {
+    openFieldPopover(
+      {
+        placeholder: folder ? `New folder in ${folder}` : "New folder name",
+        submit: async (raw) => {
+          const v = validateFolderName(raw);
+          if (!v.ok) return v.error;
+          const path = folder ? `${folder}/${v.name}` : v.name;
+          try {
+            await this.ops().mkdir(path);
+          } catch (e) {
+            const m = errText(e);
+            return /exists/i.test(m) ? `${v.name} already exists here` : m;
+          }
+          await this.changed([folder], path);
+          return null;
+        },
+      },
+      at,
+    );
+  }
+
+  selectedRow(): HTMLElement | null {
+    return this.selected && this.selected.isConnected ? this.selected : null;
+  }
+
+  deleteSelected(row: HTMLElement): Promise<void> {
+    return this.deleteRow(row);
+  }
+
+  newFolderHere(): void {
+    this.newFolder(this.selectedFolder(), this.selected ? anchorOf(this.selected) : undefined);
+  }
+
+  private async deleteRow(row: HTMLElement): Promise<void> {
+    // Remember who inherits the selection: the next row, else the previous one.
+    const rows = this.visible();
+    const at = rows.indexOf(row);
+    this.heir = { path: row.dataset.path!, next: (rows[at + 1] ?? rows[at - 1])?.dataset.path, at: Math.max(0, at), focused: this.tree.contains(document.activeElement) };
+    await deleteItem({ path: row.dataset.path!, isDir: !!row.dataset.dir }, this.ops(), this.hooks(row));
+  }
+
+  /** Moves the dragged item into `dest` (null: root). */
+  private async dropInto(path: string, isDir: boolean, dest: string | null): Promise<void> {
+    const t = { path, isDir };
+    if (badMove(t, dest)) return;
+    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : null;
+    try {
+      const to = await moveInto(t, dest, this.ops());
+      if (dest) this.expanded.add(dest);
+      await this.changed([parent, dest], to);
+    } catch (e) {
+      const m = errText(e);
+      toastError(`Could not move ${path.slice(path.lastIndexOf("/") + 1)}: ${/exists|conflict/i.test(m) ? "something of that name is already there" : m}`);
+    }
+  }
+
+  private installDnd(): void {
+    const clear = (): void => {
+      for (const r of this.tree.querySelectorAll(".y-drop")) r.classList.remove("y-drop");
+      this.tree.classList.remove("y-drop-root");
+    };
+    const target = (e: DragEvent): { dest: string | null; row: HTMLElement | null } => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
+      if (!row) return { dest: null, row: null };
+      const p = row.dataset.path!;
+      if (row.dataset.dir) return { dest: p, row };
+      return { dest: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : null, row: null };
+    };
+    this.tree.addEventListener("dragstart", (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
+      if (!row) return;
+      drag = { path: row.dataset.path!, isDir: !!row.dataset.dir };
+      e.dataTransfer?.setData("text/plain", drag.path);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+    });
+    this.tree.addEventListener("dragover", (e) => {
+      if (!drag) return;
+      const { dest, row } = target(e);
+      clear();
+      if (badMove(drag, dest)) return;
+      e.preventDefault();
+      if (row) row.classList.add("y-drop");
+      else if (dest === null) this.tree.classList.add("y-drop-root");
+      else this.tree.querySelector(`[role="treeitem"][data-path="${CSS.escape(dest)}"]`)?.classList.add("y-drop");
+    });
+    this.tree.addEventListener("dragleave", (e) => {
+      if (e.target === this.tree) clear();
+    });
+    this.tree.addEventListener("dragend", () => {
+      drag = null;
+      clear();
+    });
+    this.tree.addEventListener("drop", (e) => {
+      const d = drag;
+      drag = null;
+      clear();
+      if (!d) return;
+      e.preventDefault();
+      void this.dropInto(d.path, d.isDir, target(e).dest);
+    });
   }
 
   private lensMenu(row: HTMLElement, at: { x: number; y: number }): void {
@@ -189,6 +371,7 @@ export class ExplorerTree {
       at,
       {
         returnFocus: row,
+        changed: () => void this.lensPanel.refresh(true),
         rename: () => {
           const file = path.slice(path.lastIndexOf("/") + 1);
           openFieldPopover({ placeholder: "New name", initial: file.replace(/\.md$/i, ""), submit: (raw) => this.renameTo(path, raw) }, at);
@@ -199,7 +382,8 @@ export class ExplorerTree {
   }
 
   /** Renames the note at `path` to `raw` (same folder); returns an error message or null. */
-  private async renameTo(path: string, raw: string): Promise<string | null> {
+  private async renameTo(path: string, raw: string, isDir = false): Promise<string | null> {
+    if (isDir) return this.renameDir(path, raw);
     const v = validateNoteName(raw);
     if (!v.ok) return v.error;
     const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
@@ -211,18 +395,39 @@ export class ExplorerTree {
       const m = errText(e);
       return /exists|conflict/i.test(m) ? `${v.name} already exists here` : m;
     }
-    void this.refresh();
+    await this.changed([dir0(path)], to);
     return null;
   }
 
-  private startRename(row: HTMLElement): void {
+  /** Renames a folder in place (everything inside moves, links are fixed). */
+  private async renameDir(path: string, raw: string): Promise<string | null> {
+    const v = validateFolderName(raw);
+    if (!v.ok) return v.error;
+    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : null;
+    const to = parent ? `${parent}/${v.name}` : v.name;
+    if (to === path) return null;
+    try {
+      await this.ops().moveDir(path, to);
+    } catch (e) {
+      const m = errText(e);
+      return /exists|conflict/i.test(m) ? `${v.name} already exists here` : m;
+    }
+    if (this.expanded.delete(path)) this.expanded.add(to);
+    for (const p of [...this.cache.keys()]) if (p === path || p.startsWith(`${path}/`)) this.cache.delete(p);
+    for (const p of [...this.expanded]) if (p.startsWith(`${path}/`)) this.expanded.add(`${to}${p.slice(path.length)}`), this.expanded.delete(p);
+    await this.changed([parent], to);
+    return null;
+  }
+
+  startRename(row: HTMLElement): void {
     const nameEl = row.querySelector<HTMLElement>(".y-tree-name");
-    if (!nameEl || row.dataset.dir) return;
+    if (!nameEl) return;
     const path = row.dataset.path!;
+    const isDir = !!row.dataset.dir;
     const field = createNameField({
-      placeholder: "New name",
+      placeholder: isDir ? "New folder name" : "New name",
       initial: nameEl.textContent ?? "",
-      submit: (raw) => this.renameTo(path, raw),
+      submit: (raw) => this.renameTo(path, raw, isDir),
       onClose: () => {
         field.el.remove();
         nameEl.hidden = false;
@@ -237,6 +442,14 @@ export class ExplorerTree {
   }
 
   async load(): Promise<void> {
+    const path = this.selected?.dataset.path;
+    const focused = this.tree.contains(document.activeElement);
+    await this.loadRaw();
+    const row = path ? this.visible().find((r) => r.dataset.path === path) : undefined;
+    if (row) this.select(row, focused);
+  }
+
+  private async loadRaw(): Promise<void> {
     this.tree.replaceChildren();
     this.selected = null;
     const entries = await this.fetch(null);
@@ -262,6 +475,16 @@ export class ExplorerTree {
    * and re-renders only when it differs; otherwise just forgets the cached listing.
    */
   async refreshDir(dir: string | null): Promise<void> {
+    // A re-render replaces the rows: the selection (and the focus in the tree) goes to the same path again.
+    const path = this.selected?.dataset.path;
+    const focused = this.tree.contains(document.activeElement);
+    await this.refreshDirRaw(dir);
+    if (!path) return;
+    const row = this.visible().find((r) => r.dataset.path === path);
+    if (row && row !== this.selected) this.select(row, focused);
+  }
+
+  private async refreshDirRaw(dir: string | null): Promise<void> {
     if (dir === null) {
       const before = this.rootEntries;
       let entries: DirEntry[];
@@ -342,9 +565,9 @@ export class ExplorerTree {
     if (!b) return;
     try {
       const f = await (this.deps.lens?.facets ?? listFacets)();
-      b.textContent = !f.indexing && f.inbox > 0 ? `Inbox (${f.inbox})` : "Inbox";
+      b.textContent = !f.indexing && f.inbox > 0 ? `Inbox (${f.inbox} note${f.inbox === 1 ? "" : "s"})` : "Inbox (notes)";
     } catch {
-      b.textContent = "Inbox";
+      b.textContent = "Inbox (notes)";
     }
     this.fitStrip();
   }
@@ -370,6 +593,7 @@ export class ExplorerTree {
       row.className = "y-tree-row";
       row.dataset.path = en.path;
       row.dataset.dir = en.isDir ? "1" : "";
+      row.draggable = true;
       row.style.paddingLeft = `${(level - 1) * 12 + 4}px`;
       const chev = document.createElement("span");
       chev.className = "y-tree-chevron";
@@ -430,7 +654,7 @@ export class ExplorerTree {
     } else this.deps.open(row.dataset.path!);
   }
 
-  private select(row: HTMLElement): void {
+  private select(row: HTMLElement, focus = true): void {
     if (this.selected) {
       this.selected.removeAttribute("aria-selected");
       this.selected.tabIndex = -1;
@@ -438,7 +662,8 @@ export class ExplorerTree {
     this.selected = row;
     row.setAttribute("aria-selected", "true");
     row.tabIndex = 0;
-    row.focus();
+    if (focus) row.focus();
+    else row.scrollIntoView?.({ block: "nearest" });
   }
 
   private visible(): HTMLElement[] {
@@ -452,6 +677,12 @@ export class ExplorerTree {
     if (isMenuKey(e) && cur) {
       e.preventDefault();
       this.menu(cur, anchorOf(cur));
+      return;
+    }
+    if (cur && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "F2" || e.key === "Delete")) {
+      e.preventDefault();
+      if (e.key === "F2") this.startRename(cur);
+      else await this.deleteRow(cur);
       return;
     }
     const i = cur ? rows.indexOf(cur) : -1;
@@ -503,6 +734,11 @@ let current: ExplorerTree | null = null;
 /** The Explorer's selected folder (see `ExplorerTree.selectedFolder`); null without a tree. */
 export function explorerSelectedFolder(): string | null {
   return current?.selectedFolder() ?? null;
+}
+
+/** Selects `path` in the Explorer tree (expanding its folders) without taking focus. */
+export function revealInExplorer(path: string): void {
+  void current?.reveal(path);
 }
 
 export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
@@ -566,6 +802,14 @@ export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
         },
       });
   });
+  const selRow = (): HTMLElement | null => current?.selectedRow() ?? null;
+  const regRow = (id: string, title: string, run: (r: HTMLElement) => void | Promise<void>): void => {
+    if (!commands.has(id)) commands.register(id, { id, title, when: () => selRow() !== null, run: () => void (selRow() && run(selRow()!)) });
+  };
+  regRow("explorer.rename", "Explorer: Rename", (r) => current?.startRename(r));
+  regRow("explorer.delete", "Explorer: Delete", (r) => current?.deleteSelected(r));
+  if (!commands.has("explorer.newFolder"))
+    commands.register("explorer.newFolder", { id: "explorer.newFolder", title: "Explorer: New Folder", run: () => current?.newFolderHere() });
   if (!commands.has("explorer.refresh"))
     commands.register("explorer.refresh", {
       id: "explorer.refresh",
