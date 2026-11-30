@@ -6,6 +6,7 @@ import { BASE_TYPES } from "../commands/capture";
 import { anchorOf, isMenuKey } from "../shell/contextmenu";
 import { toast, toastError } from "../shell/toast";
 import { relativeTime } from "../util/time";
+import { errorText } from "../util/error";
 
 export const LENS_NAMES = ["Folders", "Topics", "Types", "Inbox", "Recent"] as const;
 export type Lens = (typeof LENS_NAMES)[number];
@@ -53,9 +54,7 @@ export const UNTAGGED = "untagged";
 const TRIAGE_KEYS: Record<string, string> = { t: "Set type", "#": "Add topic", m: "Move to folder" };
 type Triage = "t" | "#" | "m";
 
-export function errText(e: unknown): string {
-  return e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e);
-}
+export const errText = errorText;
 
 /** A triage write lost the race against a disk change (`stale: ...` / `conflict: ...` from the core). */
 export function isStaleError(e: unknown): boolean {
@@ -162,7 +161,7 @@ export class LensPanel {
     try {
       nodes = await this.build();
     } catch (e) {
-      nodes = [msg(e instanceof Error ? e.message : String(e), 0)];
+      nodes = [msg(errorText(e), 0)];
     }
     if (seq !== this.seq) return;
     this.tree.replaceChildren(...nodes);
@@ -368,7 +367,7 @@ export class LensPanel {
         items = r.hits;
       }
     } catch (e) {
-      g.replaceChildren(msg(e instanceof Error ? e.message : String(e), 1));
+      g.replaceChildren(msg(errorText(e), 1));
       return;
     }
     if (row.getAttribute("aria-expanded") !== "true") return;

@@ -4,8 +4,9 @@ import { activeEditor, allTracked } from "../editor/controllers";
 import { commands } from "../registry";
 import { openQuickInput, openTextInput, type Item } from "../shell/quickinput";
 import { toast, toastError } from "../shell/toast";
+import { errorText } from "../util/error";
 
-const msg = (e: unknown): string => (e as { message?: string } | null)?.message ?? String(e);
+const msg = errorText;
 
 export function dirOf(path: string): string {
   const i = path.lastIndexOf("/");

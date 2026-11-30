@@ -1,4 +1,4 @@
-import { watchDockActivation } from "../editor/controllers";
+import { activeEditor, onActiveEditorChange, watchDockActivation } from "../editor/controllers";
 import { createDockview } from "dockview-core/dist/dockview-core.js";
 import type { AddPanelOptions, DockviewApi, IContentRenderer, IDockviewPanel, GroupPanelPartInitParameters } from "dockview-core";
 import { commands, views, type View } from "../registry";
@@ -20,6 +20,21 @@ import { registerGroupCommands } from "./editor-groups";
 import { registerLayoutCommands } from "./layouts";
 
 type Side = keyof StoredLayout["hidden"];
+
+/** Default widths of the side sheets; the editor gets the rest. */
+export const SIDE_WIDTH = { left: 280, right: 300 } as const;
+/** Side sheets never get narrower than this, nor wider than this share of the window. */
+export const SIDE_MIN = 200;
+export const SIDE_MAX_SHARE = 0.4;
+/** An editor group never gets narrower than this (it is shrunk first in a small window). */
+export const EDITOR_MIN = 360;
+
+/** The width a side sheet should have in a window `total` px wide: its default, within [SIDE_MIN, share of total]. */
+export function sideWidth(side: "left" | "right", total: number, current?: number): number {
+  const max = Math.max(SIDE_MIN, Math.floor(total * SIDE_MAX_SHARE));
+  const want = current !== undefined && current >= SIDE_MIN && current <= max ? current : SIDE_WIDTH[side];
+  return Math.min(max, Math.max(SIDE_MIN, want));
+}
 
 function welcomeView(): View {
   let root: HTMLElement | null = null;
@@ -95,8 +110,8 @@ interface PanelSpec {
 
 /** The dockable side panels: what `ensurePanel` re-creates after the user closed one. */
 export const PANEL_SPECS: Record<string, PanelSpec> = {
-  explorer: { component: "explorer", title: "Explorer", side: "left", initialWidth: 260 },
-  context: { component: "outline", title: "Outline", side: "right", initialWidth: 440 },
+  explorer: { component: "explorer", title: "Explorer", side: "left", initialWidth: SIDE_WIDTH.left },
+  context: { component: "outline", title: "Outline", side: "right", initialWidth: SIDE_WIDTH.right },
   backlinks: { component: "backlinks", title: "Backlinks", side: "right" },
   tasks: { component: "tasks", title: "Tasks", side: "right" },
   changes: { component: "changes", title: "Changes", side: "right" },
@@ -151,6 +166,30 @@ export function ensurePanel(api: DockviewApi, id: string): IDockviewPanel | unde
   });
 }
 
+/** Panels of the editor area: notes, the welcome tab, Settings and plain-text settings files. */
+const isEditorish = (p: { id: string }): boolean => p.id.startsWith("editor:") || p.id === "welcome" || p.id === "settings" || p.id.startsWith("textfile:");
+
+/**
+ * Sane sizes for the default layout and after a hidden side sheet is shown: side sheets get their
+ * default width (or keep a reasonable one), editor groups a minimum width, so the editor gets the
+ * rest instead of being squeezed to a sliver.
+ */
+export function enforceSizes(api: DockviewApi, reset = false): void {
+  const total = api.width;
+  for (const g of api.groups) {
+    const editor = g.panels.some(isEditorish);
+    if (editor) {
+      g.api.setConstraints({ minimumWidth: EDITOR_MIN });
+      continue;
+    }
+    const first = g.panels[0]?.id;
+    const side = first === "terminal" ? null : first === "explorer" ? "left" : "right";
+    if (!side) continue;
+    g.api.setConstraints({ minimumWidth: SIDE_MIN, maximumWidth: Math.max(SIDE_MIN, Math.floor(total * SIDE_MAX_SHARE)) });
+    if (g.api.isVisible && total > 0) g.api.setSize({ width: sideWidth(side, total, reset ? undefined : g.api.width) });
+  }
+}
+
 export function defaultLayout(api: DockviewApi): void {
   ensurePanel(api, "explorer");
   api.addPanel({
@@ -168,6 +207,7 @@ export function defaultLayout(api: DockviewApi): void {
   ensurePanel(api, "terminal");
   api.getPanel("context")?.group.api.setVisible(false);
   api.getPanel("terminal")?.group.api.setVisible(false);
+  enforceSizes(api, true);
 }
 
 export interface Dock {
@@ -214,6 +254,19 @@ export function createDock(
 
   setDockApi(api);
   watchDockActivation(api);
+  // The active editor group is marked only when there is more than one (see styles/context.css).
+  // It follows the active editor, not the focused group (a click in the Context bar keeps it).
+  const markSplits = (): void => {
+    const n = api.groups.filter((g) => g.api.isVisible && g.panels.some(isEditorish)).length;
+    el.classList.toggle("y-multi-editors", n > 1);
+    const mine = activeEditor();
+    const owner = mine ? api.getPanel(mine.panelId)?.group : undefined;
+    for (const g of api.groups) g.element.classList.toggle("y-active-editor-group", g === owner);
+  };
+  api.onDidLayoutChange(markSplits);
+  api.onDidActiveGroupChange(markSplits);
+  api.onDidActivePanelChange(markSplits);
+  onActiveEditorChange(markSplits);
   const group = (side: Side) => SIDE_PANELS[side].map((id) => api.getPanel(id)).find((p) => p)?.group;
   const isHidden = (side: Side): boolean => {
     const g = group(side);
@@ -241,6 +294,7 @@ export function createDock(
         for (const s of sides) {
           group(s)?.api.setVisible(!stored.hidden[s]);
         }
+        enforceSizes(api);
         return true;
       } catch {
         /* fall through to the default layout */
@@ -281,6 +335,7 @@ export function createDock(
         visible = true;
       } else visible = !g.api.isVisible;
       g.api.setVisible(visible);
+      if (visible) enforceSizes(api);
       onToggle(side, visible);
       save();
     },
@@ -299,12 +354,10 @@ export function createDock(
 }
 
 export function registerShellCommands(dock: Dock): void {
-  const soon = () => toast("Coming in a later milestone");
   commands.register("view.toggle.explorer", { id: "view.toggle.explorer", title: "View: Toggle Explorer", run: () => dock.toggle("left") });
   commands.register("view.toggle.sidebar", { id: "view.toggle.sidebar", title: "View: Toggle Sidebar", keybinding: "Ctrl+B", run: () => dock.toggle("left") });
   commands.register("view.toggle.panel", { id: "view.toggle.panel", title: "View: Toggle Panel", keybinding: "Ctrl+J", run: () => dock.toggle("bottom") });
   commands.register("view.toggle.context", { id: "view.toggle.context", title: "View: Toggle Context Bar", keybinding: "Ctrl+Alt+B", run: () => dock.toggle("right") });
-  commands.register("view.toggle.search", { id: "view.toggle.search", title: "View: Toggle Search", run: soon });
   commands.register("view.toggle.git", {
     id: "view.toggle.git",
     title: "View: Toggle Git",

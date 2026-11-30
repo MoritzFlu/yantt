@@ -1,9 +1,10 @@
 import type { BacklinkItem } from "../gen";
 import { dispatch, onCoreEvent } from "../ipc";
 import { commands, views, type View } from "../registry";
-import { activeEditor, onActiveEditorChange } from "../editor/controllers";
+import { contextPath, mountContextHeader, onContextChange, type ContextHeader } from "./context-header";
 import { openNoteAt, type At } from "../editor/navigate";
 import { getDockApi } from "../shell/api";
+import { errorText } from "../util/error";
 
 export interface BacklinksReply {
   backlinks: BacklinkItem[];
@@ -31,6 +32,7 @@ export class BacklinksView implements View {
   private path: string | null = null;
   private seq = 0;
   private offs: (() => void)[] = [];
+  private header: ContextHeader | null = null;
 
   constructor(private readonly deps: BacklinksDeps = defaultDeps) {}
 
@@ -40,20 +42,23 @@ export class BacklinksView implements View {
     root.setAttribute("role", "list");
     root.setAttribute("aria-label", "Backlinks");
     el.appendChild(root);
+    this.header = mountContextHeader(el);
     this.root = root;
     this.offs.push(
-      onActiveEditorChange((c) => {
-        this.path = c?.path ?? null;
+      onContextChange(() => {
+        const p = contextPath();
+        if (p === this.path) return;
+        this.path = p;
         void this.refresh();
       }),
       onCoreEvent((e) => {
         if (e.type === "indexChanged") {
-          this.path = activeEditor()?.path ?? this.path;
+          this.path = contextPath() ?? this.path;
           void this.refresh();
         }
       }),
     );
-    this.path = activeEditor()?.path ?? null;
+    this.path = contextPath();
     void this.refresh();
   }
 
@@ -61,6 +66,9 @@ export class BacklinksView implements View {
     this.seq++;
     for (const f of this.offs) f();
     this.offs = [];
+    this.header?.dispose();
+    this.header?.el.remove();
+    this.header = null;
     this.root?.remove();
     this.root = null;
   }
@@ -89,7 +97,7 @@ export class BacklinksView implements View {
     try {
       r = await this.deps.fetch(path);
     } catch (e) {
-      if (seq === this.seq) this.message(e instanceof Error ? e.message : String(e));
+      if (seq === this.seq) this.message(errorText(e));
       return;
     }
     if (seq !== this.seq || !this.root) return;

@@ -1,4 +1,5 @@
 import "../styles/tasks.css";
+import { mountContextHeader, type ContextHeader } from "./context-header";
 import { commands, views, type View } from "../registry";
 import { openNoteAt } from "../editor/navigate";
 import { getDockApi } from "../shell/api";
@@ -49,6 +50,8 @@ export class TasksView implements View {
   private editing = false;
   private stale = false;
 
+  private header: ContextHeader | null = null;
+
   constructor(private readonly deps: TasksDeps = defaultDeps) {}
 
   mount(el0: HTMLElement): void {
@@ -61,6 +64,7 @@ export class TasksView implements View {
     this.list.setAttribute("aria-label", "Tasks");
     root.append(this.head, this.list, el("div", "y-tasks-keys y-muted", "Space done · S status · D schedule · M move · E edit · N new · Del delete"));
     el0.appendChild(root);
+    this.header = mountContextHeader(el0);
     this.root = root;
     this.list.addEventListener("keydown", (e) => this.onKey(e));
     this.list.addEventListener("contextmenu", (e) => {
@@ -80,6 +84,9 @@ export class TasksView implements View {
   }
 
   dispose(): void {
+    this.header?.dispose();
+    this.header?.el.remove();
+    this.header = null;
     this.off?.();
     this.off = null;
     this.root?.remove();

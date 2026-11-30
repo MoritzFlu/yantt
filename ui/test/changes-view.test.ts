@@ -148,7 +148,7 @@ describe("changes store and view", () => {
     const v = new ChangesView({ store: () => store, open: vi.fn() });
     const host = document.body.appendChild(document.createElement("div"));
     v.mount(host);
-    const btns = [...host.querySelectorAll<HTMLButtonElement>("button")];
+    const btns = [...host.querySelector(".y-changes")!.querySelectorAll<HTMLButtonElement>("button")];
     expect(btns.map((b) => b.className)).toEqual(["y-chg-keep", "y-chg-row"]);
     btns[0]!.focus();
     host.querySelector(".y-changes")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));

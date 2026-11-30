@@ -1,4 +1,5 @@
 import type { TodoGroup, TodoItem, TodoSettings, TodoStatus } from "../gen";
+import { errorText } from "../util/error";
 
 export type Filter = "today" | "open" | "all";
 export const FILTERS: readonly Filter[] = ["today", "open", "all"];
@@ -176,7 +177,6 @@ export function parseDuplicate(message: string): { group: string; id: string } |
   return m ? { group: m[1]!, id: m[2]! } : null;
 }
 
-export const errMessage = (e: unknown): string =>
-  e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e);
+export const errMessage = errorText;
 
 export const errKind = (e: unknown): string | null => (typeof e === "object" && e && "kind" in e ? String((e as { kind: unknown }).kind) : null);

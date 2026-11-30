@@ -7,11 +7,15 @@ import { activeEditor } from "../editor/controllers";
 import { CLOSE_TAG, openTag, TEXT_COLOURS, type TextColour } from "../editor/preview/syntax/colour";
 
 /**
- * Wraps the selection in `open`/`close`; with an empty selection wraps the word at the cursor,
- * else inserts an empty pair with the cursor inside. Never edits the frontmatter (D91).
+ * Wraps the selection in `open`/`close`; with an empty selection wraps the word at the cursor.
+ * With no word there, nothing is inserted (toast). Never edits the frontmatter (D91).
  */
 export function wrapSelection(view: EditorView, open: string, close: string): void {
   const spec = wrapTransaction(view.state, open, close);
+  if (spec === "empty") {
+    toast("Select text to highlight");
+    return;
+  }
   if (!spec) {
     toast("The selection is in the note's properties; select text in the note body.");
     return;

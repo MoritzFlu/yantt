@@ -7,4 +7,8 @@ export type ThemeSummary = { id: string, title: string,
 /**
  * `"light"` or `"dark"`.
  */
-appearance: string, builtin: boolean, };
+appearance: string, builtin: boolean, 
+/**
+ * CSS colours for a preview card: editor background and text, accent, heading, link, code background.
+ */
+swatches: Array<string>, };

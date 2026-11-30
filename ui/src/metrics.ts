@@ -1,5 +1,6 @@
 import { dispatch } from "./ipc";
 import { commands } from "./registry";
+import { DEV } from "./devperf";
 import { createEditor } from "./editor/editor-view";
 import { showModal } from "./shell/overlay";
 import { toast, toastError } from "./shell/toast";
@@ -70,12 +71,23 @@ export async function keystrokeBenchmark(
   }
 }
 
+/** One row per metric name (the last value wins), in first-seen order. */
+export function uniqueEntries(entries: MetricEntries): MetricEntries {
+  const m = new Map<string, number>();
+  for (const [k, v] of entries) m.set(k, v);
+  return [...m.entries()] as MetricEntries;
+}
+
 function markdownTable(entries: MetricEntries): string {
   const rows = entries.map(([k, v]) => `| ${k} | ${v.toFixed(1)} |`);
   return ["| metric | value |", "|---|---|", ...rows].join("\n");
 }
 
-function showMetrics(entries: MetricEntries): void {
+let closeMetrics: (() => void) | null = null;
+
+function showMetrics(all: MetricEntries): void {
+  closeMetrics?.();
+  const entries = uniqueEntries(all);
   const table = document.createElement("table");
   table.className = "y-metrics-table";
   for (const [k, v] of entries) {
@@ -85,7 +97,8 @@ function showMetrics(entries: MetricEntries): void {
     c.className = "y-metrics-value";
     c.textContent = v.toFixed(1);
   }
-  showModal({
+  closeMetrics = showModal({
+    dismissable: true,
     title: "Metrics",
     body: table,
     actions: [
@@ -102,7 +115,9 @@ function showMetrics(entries: MetricEntries): void {
   });
 }
 
+/** Dev-only (YANTT_DEV=1): the benchmark command does not exist in release builds. */
 export function registerMetricsCommands(): void {
+  if (!DEV) return;
   commands.register("metrics.show", {
     id: "metrics.show",
     title: "Metrics: Run Benchmark and Show",

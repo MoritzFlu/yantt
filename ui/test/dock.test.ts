@@ -112,3 +112,25 @@ describe("closed side panels come back", () => {
     vi.restoreAllMocks();
   });
 });
+
+describe("default sizes (Reset Layout bug)", () => {
+  it("side sheets default to 280-320 px and the editor keeps the rest", async () => {
+    const { SIDE_WIDTH, EDITOR_MIN, sideWidth } = await import("../src/shell/dock");
+    expect(SIDE_WIDTH.left).toBeGreaterThanOrEqual(280);
+    expect(SIDE_WIDTH.right).toBeLessThanOrEqual(320);
+    expect(sideWidth("left", 1280)).toBe(SIDE_WIDTH.left);
+    expect(sideWidth("right", 1280)).toBe(SIDE_WIDTH.right);
+    // Sheets and editor fit at 1280, editor at least half.
+    expect(1280 - SIDE_WIDTH.left - SIDE_WIDTH.right).toBeGreaterThan(640);
+    expect(EDITOR_MIN).toBeGreaterThanOrEqual(320);
+  });
+
+  it("an absurd width (the 15 % bug) is replaced by the default; a sane one is kept", async () => {
+    const { sideWidth, SIDE_MIN } = await import("../src/shell/dock");
+    expect(sideWidth("right", 1280, 1100)).toBe(300);
+    expect(sideWidth("right", 1280, 20)).toBe(300);
+    expect(sideWidth("right", 1280, 350)).toBe(350);
+    expect(sideWidth("left", 600)).toBe(240);
+    expect(sideWidth("left", 300)).toBe(SIDE_MIN);
+  });
+});

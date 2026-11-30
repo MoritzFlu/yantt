@@ -7,24 +7,25 @@ import { bindingFor } from "./keys";
 import { terminalShown } from "../views/terminal";
 
 /** The panels the segmented control toggles. */
-export type SegmentId = "files" | "links" | "context" | "git" | "terminal";
+export type SegmentId = "files" | "links" | "context" | "terminal";
 
 interface SegmentDef {
   id: SegmentId;
   label: string;
   icon: IconName;
   title: string;
+  /** Command whose key binding is appended to the tooltip. */
+  command?: string;
 }
 
 const SEGMENTS: SegmentDef[] = [
-  { id: "files", label: "Files", icon: "folder", title: "Toggle Explorer" },
-  { id: "links", label: "Links", icon: "link", title: "Toggle Backlinks" },
-  { id: "context", label: "Context", icon: "context", title: "Toggle Outline" },
-  { id: "git", label: "Git", icon: "gitBranch", title: "Toggle Git" },
-  { id: "terminal", label: "Terminal", icon: "terminal", title: "Toggle Terminal" },
+  { id: "files", label: "Files", icon: "folder", title: "Toggle Explorer", command: "view.toggle.sidebar" },
+  { id: "links", label: "Links", icon: "link", title: "Show Backlinks in the Context panel" },
+  { id: "context", label: "Context", icon: "context", title: "Toggle Context panel (Outline, Backlinks, Tasks, Changes, Git)", command: "view.toggle.context" },
+  { id: "terminal", label: "Terminal", icon: "terminal", title: "Toggle Terminal", command: "view.toggle.panel" },
 ];
 
-const RIGHT_PANEL: Record<"links" | "context" | "git", string> = { links: "backlinks", context: "context", git: "git" };
+const RIGHT_PANEL: Record<"links" | "context", string> = { links: "backlinks", context: "context" };
 
 function button(cls: string, html: string, title: string): HTMLButtonElement {
   const b = document.createElement("button");
@@ -54,7 +55,7 @@ export function segmentActive(dock: Dock, id: SegmentId): boolean {
   }
 }
 
-/** Toggles segment `id`; Links, Context and Git share the context bar and switch its tab first. */
+/** Toggles segment `id`; Links and Context share the context bar and switch its tab first. */
 export function toggleSegment(dock: Dock, id: SegmentId): void {
   if (id === "files") return dock.toggle("left");
   if (id === "terminal") {
@@ -124,7 +125,7 @@ export function buildTopbar(el: HTMLElement, dock: Dock): Topbar {
 
   const theme = button("y-icon-btn y-theme-btn", icon("moon", 16), "Toggle light/dark theme");
   theme.addEventListener("click", () => void runCommand("theme.toggle").catch(() => undefined));
-  const settings = button("y-icon-btn y-settings-btn", icon("settings", 16), "Settings");
+  const settings = button("y-icon-btn y-settings-btn", icon("settings", 16), "Settings (Ctrl+,)");
   settings.addEventListener("click", () => void runCommand("preferences.settings").catch(() => undefined));
   const right = document.createElement("div");
   right.className = "y-topbar-right";
@@ -146,6 +147,10 @@ export function buildTopbar(el: HTMLElement, dock: Dock): Topbar {
       const on = segmentActive(dock, id);
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", String(on));
+      const def = SEGMENTS.find((x) => x.id === id)!;
+      const key = def.command ? bindingFor(def.command) : undefined;
+      b.title = key ? `${def.title} (${key})` : def.title;
+      b.setAttribute("aria-label", def.title);
     }
     vaultLabel.textContent = vaultName();
     vault.title = appState.vault ?? "Open notes folder";

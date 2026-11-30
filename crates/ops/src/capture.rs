@@ -13,6 +13,19 @@ use yantt_vault::fs::Fs;
 const DEFAULT_NOTE: &str =
     "---\ntype: note\ntopics: []\ncreated: {{date}}\n---\n\n# {{title}}\n\n{{cursor}}\n";
 
+/// Used when the folder has no `templates/daily.md`.
+const DEFAULT_DAILY: &str =
+    "---\ntype: daily\ncreated: {{date}}\n---\n\n# {{title}}\n\n{{cursor}}\n";
+
+/// The built-in skeleton of template `name`, if there is one.
+fn builtin(name: &str) -> Option<&'static str> {
+    match name {
+        "note" => Some(DEFAULT_NOTE),
+        "daily" => Some(DEFAULT_DAILY),
+        _ => None,
+    }
+}
+
 const MAX_SLUG: usize = 60;
 
 /// Replaces `{{date}}`, `{{time}}`, `{{title}}` and `{{weekday}}` and removes the
@@ -72,7 +85,12 @@ pub(crate) fn template<F: Fs>(
     name: &str,
     title: Option<&str>,
 ) -> Result<Response, OpsError> {
-    let tpl = read_template(ctx, name)?;
+    let tpl = match read_template(ctx, name) {
+        Err(OpsError::NotFound { .. }) if builtin(name).is_some() => {
+            builtin(name).unwrap_or_default().to_owned()
+        }
+        r => r?,
+    };
     let (text, cursor) = render(&tpl, title.unwrap_or("Untitled"), &(ctx.now)());
     Ok(Response::Template { text, cursor })
 }
@@ -91,7 +109,9 @@ pub(crate) fn create<F: Fs>(
     let name = template.unwrap_or("note");
     let tpl = match read_template(ctx, name) {
         Ok(t) => t,
-        Err(OpsError::NotFound { .. }) if name == "note" => DEFAULT_NOTE.to_owned(),
+        Err(OpsError::NotFound { .. }) if builtin(name).is_some() => {
+            builtin(name).unwrap_or_default().to_owned()
+        }
         Err(e) => return Err(e),
     };
     let title = title.map(str::trim).filter(|t| !t.is_empty());

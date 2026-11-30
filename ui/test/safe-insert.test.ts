@@ -27,21 +27,18 @@ function mk(text: string, sel: number | [number, number]) {
 }
 
 describe("0.1 frontmatter-safe insertion", () => {
-  it("highlight with the initial cursor at 0 leaves line 1 as ---", () => {
+  it("highlight with the initial cursor at 0 inserts nothing and toasts", () => {
     const v = mk(DOC, 0);
     wrapSelection(v, "==", "==");
-    const s = v.state.doc.toString();
-    expect(v.state.doc.line(1).text).toBe("---");
-    expect(s.startsWith(FM)).toBe(true);
-    expect(s).toContain("====");
+    expect(v.state.doc.toString()).toBe(DOC);
+    expect(document.querySelector(".y-toast")?.textContent).toBe("Select text to highlight");
   });
 
-  it("colour with the cursor at 0 inserts after the fence", () => {
+  it("colour with the cursor at 0 inserts nothing and toasts", () => {
     const v = mk(DOC, 0);
     wrapColour(v, "red");
-    expect(v.state.doc.line(1).text).toBe("---");
-    expect(v.state.doc.toString().startsWith(FM)).toBe(true);
-    expect(v.state.doc.toString()).toContain("<span");
+    expect(v.state.doc.toString()).toBe(DOC);
+    expect(document.querySelector(".y-toast")?.textContent).toBe("Select text to highlight");
   });
 
   it("an empty cursor in a word wraps the word", () => {
@@ -50,18 +47,10 @@ describe("0.1 frontmatter-safe insertion", () => {
     expect(v.state.doc.toString()).toBe(`${FM}==body== text\n`);
   });
 
-  it("an empty cursor between spaces inserts an empty pair with the cursor inside", () => {
+  it("an empty cursor between spaces inserts nothing", () => {
     const v = mk("a  b", 2);
     wrapSelection(v, "==", "==");
-    expect(v.state.doc.toString()).toBe("a ==== b");
-    expect(v.state.selection.main.head).toBe(4);
-  });
-
-  it("the pair goes behind a heading marker so the heading survives", () => {
-    const v = mk(`${FM}# Title\n\ntext\n`, 0);
-    wrapSelection(v, "==", "==");
-    expect(v.state.doc.toString()).toBe(`${FM}# ====Title\n\ntext\n`);
-    expect(v.state.doc.line(4).text.startsWith("# ")).toBe(true);
+    expect(v.state.doc.toString()).toBe("a  b");
   });
 
   it("a ranged selection still wraps", () => {
@@ -76,10 +65,10 @@ describe("0.1 frontmatter-safe insertion", () => {
     expect(v.state.doc.toString()).toBe(DOC);
   });
 
-  it("a note that is only frontmatter gets the pair on a new line", () => {
+  it("a note that is only frontmatter is not edited", () => {
     const v = mk("---\nt: 1\n---", 0);
     wrapSelection(v, "==", "==");
-    expect(v.state.doc.toString()).toBe("---\nt: 1\n---\n====");
+    expect(v.state.doc.toString()).toBe("---\nt: 1\n---");
   });
 
   it("a document without frontmatter is unchanged in behaviour", () => {
@@ -89,7 +78,7 @@ describe("0.1 frontmatter-safe insertion", () => {
     expect(v.state.doc.toString()).toBe("==hello== world");
     const w = mk("---\nnot closed\ntext", 0);
     wrapSelection(w, "==", "==");
-    expect(w.state.doc.toString()).toBe("====---\nnot closed\ntext");
+    expect(w.state.doc.toString()).toBe("---\nnot closed\ntext");
   });
 
   it("reflow with the cursor in the frontmatter never edits it", () => {

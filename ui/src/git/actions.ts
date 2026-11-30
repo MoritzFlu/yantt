@@ -1,11 +1,9 @@
 import type { Cmd } from "../gen";
 import { dispatch } from "../ipc";
 import { gitStore } from "./store";
+import { errorText } from "../util/error";
 
-function messageOf(e: unknown): string {
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
-}
+const messageOf = errorText;
 
 /** Sends a git command; returns an error text or null. The reply (the repos' new state) goes to the store. */
 export async function runGit(cmd: Cmd): Promise<string | null> {

@@ -6,6 +6,7 @@ import { commands, statusItems } from "../registry";
 import { refreshStatusBar } from "../shell/statusbar";
 import { openQuickInput, type Item } from "../shell/quickinput";
 import { toastError } from "../shell/toast";
+import { errorText } from "../util/error";
 
 const STATE_LABEL: Record<JobInfo["state"], string> = {
   queued: "waiting",
@@ -34,7 +35,7 @@ export async function cancelJob(id: number): Promise<void> {
   try {
     await dispatch({ type: "jobCancel", data: { id } });
   } catch (e) {
-    toastError(`The job could not be cancelled: ${(e as { message?: string } | null)?.message ?? String(e)}`);
+    toastError(`The job could not be cancelled: ${errorText(e)}`);
   }
 }
 

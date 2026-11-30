@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openQuickAdd } from "../src/todo/quickadd";
 import { TodoStore } from "../src/todo/store";
 import { commands, statusItems } from "../src/registry";
-import { editStatuses, NOTES_TOML, NOTES_TOML_EXAMPLE, registerTodoCommands, type TodoCommandDeps } from "../src/commands/todo";
+import { registerTodoCommands } from "../src/commands/todo";
 import { keyTable, terminalKeyPolicy } from "../src/shell/keys";
 import { setTodoStore } from "../src/todo/store";
 import { renderStatusBar } from "../src/shell/statusbar";
@@ -137,26 +137,24 @@ describe("quick-add popover", () => {
 });
 
 describe("commands and status pill", () => {
-  const deps = (over: Partial<TodoCommandDeps> = {}): TodoCommandDeps => ({ open: async () => undefined, create: async () => undefined, copy: async () => undefined, ...over });
-
   beforeEach(() => {
-    for (const id of ["tasks.add", "tasks.editStatuses"]) commands.unregister(id);
+    for (const id of ["tasks.add"]) commands.unregister(id);
     statusItems.unregister("todo.today");
     setTodoStore(store);
   });
   afterEach(() => setTodoStore(null));
 
-  it("Ctrl+Alt+K is global (works from the terminal) and the palette has both commands", () => {
-    registerTodoCommands(deps());
+  it("Ctrl+Alt+K is global (works from the terminal) and the palette has no Edit Statuses command (Settings has the table)", () => {
+    registerTodoCommands();
     expect(keyTable().get("Ctrl+Alt+K")).toBe("tasks.add");
     expect(commands.get("tasks.add")).toMatchObject({ title: "Tasks: Add…", global: true });
-    expect(commands.get("tasks.editStatuses")!.title).toBe("Tasks: Edit Statuses…");
+    expect(commands.has("tasks.editStatuses")).toBe(false);
     const e = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, altKey: true });
     expect(terminalKeyPolicy(e)).toBe("app");
   });
 
   it("the pill reads '3 today' and is hidden at zero", async () => {
-    registerTodoCommands(deps());
+    registerTodoCommands();
     fake.items.push(item({ text: "b", today: true, line: 8 }), item({ text: "c", today: true, line: 9 }), item({ text: "d", today: true, status: "done", category: "done", line: 10 }));
     await store.refresh();
     const pill = document.createElement("div");
@@ -171,29 +169,11 @@ describe("commands and status pill", () => {
   });
 
   it("clicking the pill selects the Today filter", async () => {
-    registerTodoCommands(deps());
+    registerTodoCommands();
     store.setFilter("all");
     const pill = document.createElement("div");
     renderStatusBar(pill);
     pill.querySelector<HTMLElement>('[data-id="todo.today"]')!.click();
     expect(store.filter).toBe("today");
-  });
-
-  it("Edit Statuses opens .notes.toml", async () => {
-    const opened: string[] = [];
-    await editStatuses(deps({ open: async (p) => void opened.push(p) }));
-    expect(opened).toEqual([NOTES_TOML]);
-  });
-
-  it("a missing file is created; if that is refused the example goes to the clipboard with a message", async () => {
-    const created: string[] = [];
-    await editStatuses(deps({ open: async () => Promise.reject(new Error("nf")), create: async (p) => void created.push(p) }));
-    expect(created).toEqual([NOTES_TOML]);
-    let copied = "";
-    await editStatuses(deps({ open: async () => Promise.reject(new Error("nf")), create: async () => Promise.reject(new Error("a note must have the .md extension")), copy: async (t) => void (copied = t) }));
-    expect(copied).toBe(NOTES_TOML_EXAMPLE);
-    expect(copied).toMatch(/^# Task statuses/m);
-    expect(copied.split("\n").filter((l) => l && !l.startsWith("#"))).toEqual([]);
-    expect(document.querySelector(".y-toast-error")!.textContent).toMatch(/clipboard/);
   });
 });

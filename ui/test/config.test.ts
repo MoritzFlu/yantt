@@ -13,11 +13,12 @@ import { resetCommandOutput, handleCommandFinished, registerCommandOutputView, s
 
 const payload = (over: Partial<ConfigPayload> = {}): ConfigPayload => ({
   editor: { fontSize: 16, lineWidthCh: 72 },
+  theme: null,
   keymap: [],
   userCss: null,
   themes: [
-    { id: "default", title: "Default", appearance: "dark", builtin: true },
-    { id: "mine", title: "Mine", appearance: "light", builtin: false },
+    { id: "default", title: "Default", appearance: "dark", builtin: true, swatches: [] },
+    { id: "mine", title: "Mine", appearance: "light", builtin: false, swatches: [] },
   ],
   commands: [],
   warnings: [],
@@ -68,7 +69,7 @@ describe("theme commands", () => {
     expect(commands.get("theme.mine")?.title).toBe("Theme: Mine");
     void commands.get("theme.mine")?.run();
     expect(setTheme).toHaveBeenCalledWith("mine");
-    applyConfig(payload({ themes: [{ id: "other", title: "Other", appearance: "dark", builtin: false }] }), { setTheme });
+    applyConfig(payload({ themes: [{ id: "other", title: "Other", appearance: "dark", builtin: false, swatches: [] }] }), { setTheme });
     expect(themeCmds()).toEqual(["theme.other"]);
   });
 });

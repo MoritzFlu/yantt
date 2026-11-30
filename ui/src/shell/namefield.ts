@@ -1,4 +1,5 @@
 import "../styles/namefield.css";
+import { errorText } from "../util/error";
 
 export interface NameFieldOptions {
   placeholder: string;
@@ -65,7 +66,7 @@ export function createNameField(opts: NameFieldOptions): NameField {
             } else close(true);
           } else showError(err);
         })
-        .catch((err: unknown) => showError(err instanceof Error ? err.message : String(err)))
+        .catch((err: unknown) => showError(errorText(err)))
         .finally(() => {
           busy = false;
         });

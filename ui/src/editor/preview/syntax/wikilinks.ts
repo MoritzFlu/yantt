@@ -12,6 +12,7 @@ import type { PreviewFeature } from "../feature";
 import { hide } from "../helpers";
 import { parseWikiInner, type WikiParts } from "../parser/wikilink";
 import { refreshPreview } from "../refresh";
+import { errorText } from "../../../util/error";
 
 const linkMark = Decoration.mark({ class: "y-wikilink" });
 const unresolvedMark = Decoration.mark({ class: "y-wikilink y-wikilink-unresolved" });
@@ -134,7 +135,7 @@ const domEvents: Extension = EditorView.domEventHandlers({
     const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
     if (pos == null || !wikiNodeAt(view, pos)) return false;
     e.preventDefault();
-    void openWikiLinkAt(view, pos).catch((err) => toastError(`Could not follow the link: ${err instanceof Error ? err.message : String(err)}`));
+    void openWikiLinkAt(view, pos).catch((err) => toastError(`Could not follow the link: ${errorText(err)}`));
     return true;
   },
 });

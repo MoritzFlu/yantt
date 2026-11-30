@@ -6,6 +6,7 @@ import { commands, runCommand, type Command } from "../registry";
 import { bindingFor } from "../shell/keys";
 import { toastError } from "../shell/toast";
 import { openQuickInput, type Item, type QuickInputMode } from "../shell/quickinput";
+import { errorText } from "../util/error";
 
 const RECENT_MAX = 5;
 const recent: string[] = [];
@@ -14,15 +15,32 @@ export function resetRecentCommands(): void {
   recent.length = 0;
 }
 
-function commandItems(): Item[] {
+const RECENT = "Recent";
+const GENERAL = "General";
+
+/** The category of a command title: the text before the first `:` ("Layout: Write" -> "Layout"). */
+export function categoryOf(title: string): string {
+  const i = title.indexOf(":");
+  return i > 0 ? title.slice(0, i).trim() : GENERAL;
+}
+
+/** Every available command: recent ones first (header "Recent"), then by category, then by title. */
+export function commandItems(): Item[] {
   const avail = commands.all().filter((c: Command) => !c.when || c.when());
-  const mk = (c: Command): Item => {
+  const mk = (c: Command, group: string): Item => {
     const key = bindingFor(c.id);
-    return { id: c.id, label: c.title, ...(key ? { detail: key } : {}) };
+    return { id: c.id, label: c.title, group, hint: c.id, ...(key ? { shortcut: key } : {}) };
   };
   const first = recent.map((id) => avail.find((c) => c.id === id)).filter((c): c is Command => !!c);
-  const rest = avail.filter((c) => !first.includes(c));
-  return [...first, ...rest].map(mk);
+  const rest = avail
+    .filter((c) => !first.includes(c))
+    .sort((a, b) => {
+      const ca = categoryOf(a.title);
+      const cb = categoryOf(b.title);
+      if (ca !== cb) return ca === GENERAL ? 1 : cb === GENERAL ? -1 : ca.localeCompare(cb);
+      return a.title.localeCompare(b.title);
+    });
+  return [...first.map((c) => mk(c, RECENT)), ...rest.map((c) => mk(c, categoryOf(c.title)))];
 }
 
 function runPicked(item: Item): void {
@@ -31,13 +49,14 @@ function runPicked(item: Item): void {
   const dedup = recent.filter((id) => !seen.has(id) && seen.add(id));
   recent.length = 0;
   recent.push(...dedup.slice(0, RECENT_MAX));
-  runCommand(item.id).catch((e) => toastError(`${item.label} failed: ${e instanceof Error ? e.message : String(e)}`));
+  runCommand(item.id).catch((e) => toastError(`${item.label} failed: ${errorText(e)}`));
 }
 
 export const commandMode: QuickInputMode = {
   placeholder: "Type a command",
   items: commandItems,
   onPick: runPicked,
+  limit: Infinity,
 };
 
 export interface SearchReply {

@@ -97,8 +97,10 @@ pub enum Cmd {
     },
     /// Drop the recovery journal of `path` (the UI resolved or declined it).
     DiscardRecovery { path: VaultPath },
-    /// Switch to a builtin theme.
+    /// Switch to a builtin theme and remember it as the session override (quick toggle).
     SetTheme { id: String },
+    /// Switch to a theme without remembering it (the system-appearance default).
+    PreviewTheme { id: String },
     /// The saved layouts of the open vault.
     GetLayouts,
     /// Save a layout of the open vault: `name` `None` is the current layout.
@@ -132,6 +134,31 @@ pub enum Cmd {
     /// Make sure a configuration file exists (writing a commented default) and
     /// return its absolute path.
     OpenConfigFile { which: ConfigFileKind },
+    /// The settings schema with the current values and the file hashes. Replies `settings`.
+    GetSettings,
+    /// Applies `edits` to one settings file (compare-and-swap on `expect`, the hash from
+    /// `settings`). Validation errors come back per field in `settingsWritten`; the file
+    /// is untouched unless `ok`. The config watcher applies the change live.
+    SetSettings {
+        file: crate::SettingsFile,
+        expect: ContentHash,
+        edits: Vec<crate::SettingEdit>,
+    },
+    /// The text of a settings file (a missing one as its commented default, not created).
+    /// Replies `configText`.
+    ReadConfigText { file: crate::SettingsFile },
+    /// Replaces a whole settings file (plain-text editor). Validated like `setSettings`
+    /// (syntax and the typed sections); compare-and-swap on `expect`. Replies `settingsWritten`.
+    WriteConfigText {
+        file: crate::SettingsFile,
+        expect: ContentHash,
+        text: String,
+    },
+    /// Contacts the configured Zotero URL. Replies `connectionTest`.
+    TestZotero,
+    /// Drops the quick-toggle theme of this session (state file); the theme of
+    /// `config.toml` applies again. Replies `ok`.
+    ClearThemeOverride,
     /// Show a file or folder of the vault in the system file manager (D-Bus
     /// `FileManager1`, then `xdg-open` of the parent folder). Replies `ok`.
     ShowInFileManager { path: VaultPath },
@@ -617,6 +644,8 @@ pub struct ThemeSummary {
     /// `"light"` or `"dark"`.
     pub appearance: String,
     pub builtin: bool,
+    /// CSS colours for a preview card: editor background and text, accent, heading, link, code background.
+    pub swatches: Vec<String>,
 }
 
 /// A user command as the UI needs it (the program line stays in the core).
@@ -635,6 +664,8 @@ pub struct UserCommandInfo {
 #[ts(export)]
 pub struct ConfigPayload {
     pub editor: EditorSettings,
+    /// `theme` of config.toml.
+    pub theme: Option<String>,
     pub keymap: Vec<KeyBind>,
     pub user_css: Option<String>,
     pub themes: Vec<ThemeSummary>,
@@ -694,6 +725,9 @@ pub enum Reply {
     Startup {
         vault: Option<String>,
         theme: ThemePayload,
+        /// The theme was chosen (`theme` in config.toml or a quick toggle), so it does not
+        /// follow the system appearance.
+        pinned: bool,
     },
     VaultOpened {
         root: String,
@@ -849,6 +883,25 @@ pub enum Reply {
         source: CiteSource,
         /// The last attempt to reach Zotero failed.
         offline: bool,
+    },
+    /// Result of `getSettings`.
+    Settings {
+        settings: crate::SettingsSnapshot,
+    },
+    /// Result of `setSettings` and `writeConfigText`.
+    SettingsWritten {
+        result: crate::SettingsWritten,
+    },
+    /// Result of `readConfigText`.
+    ConfigText {
+        path: String,
+        text: String,
+        hash: ContentHash,
+        exists: bool,
+    },
+    /// Result of `testZotero`.
+    ConnectionTest {
+        result: crate::ConnectionTest,
     },
     /// Result of `citeInfo`; `item` is null for an unknown key.
     CiteInfo {

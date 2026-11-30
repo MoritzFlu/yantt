@@ -6,6 +6,7 @@ import { claimQuickInput, openQuickInput, openTextInput } from "../shell/quickin
 import { toast, toastError } from "../shell/toast";
 import { listFacets, listNotes, type FacetList, type NoteList } from "../notes/cache";
 import { openNoteAt } from "../editor/navigate";
+import { errorText } from "../util/error";
 
 export interface CaptureArgs {
   title: string;
@@ -53,9 +54,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
   return e;
 }
 
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e);
-}
+const errText = errorText;
 
 /** Opens the capture card (title, type, topic chips); returns a function that closes it. */
 export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HTMLElement = document.body): () => void {

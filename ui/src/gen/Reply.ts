@@ -7,6 +7,7 @@ import type { ChangedNote } from "./ChangedNote";
 import type { CiteItem } from "./CiteItem";
 import type { CiteSource } from "./CiteSource";
 import type { ConfigPayload } from "./ConfigPayload";
+import type { ConnectionTest } from "./ConnectionTest";
 import type { ContentHash } from "./ContentHash";
 import type { DirEntry } from "./DirEntry";
 import type { DocId } from "./DocId";
@@ -21,6 +22,8 @@ import type { PlotBlockInfo } from "./PlotBlockInfo";
 import type { PlotConfirm } from "./PlotConfirm";
 import type { Recovery } from "./Recovery";
 import type { SearchHit } from "./SearchHit";
+import type { SettingsSnapshot } from "./SettingsSnapshot";
+import type { SettingsWritten } from "./SettingsWritten";
 import type { ThemePayload } from "./ThemePayload";
 import type { ThemeSummary } from "./ThemeSummary";
 import type { TodoGroup } from "./TodoGroup";
@@ -32,7 +35,12 @@ import type { VaultPath } from "./VaultPath";
 /**
  * Replies to a [`Cmd`].
  */
-export type Reply = { "type": "startup", "data": { vault: string | null, theme: ThemePayload, } } | { "type": "vaultOpened", "data": { root: string, created: Array<string>, } } | { "type": "dir", "data": { entries: Array<DirEntry>, } } | { "type": "opened", "data": { id: DocId, path: VaultPath, text: string, meta: DocMeta, hash: ContentHash, 
+export type Reply = { "type": "startup", "data": { vault: string | null, theme: ThemePayload, 
+/**
+ * The theme was chosen (`theme` in config.toml or a quick toggle), so it does not
+ * follow the system appearance.
+ */
+pinned: boolean, } } | { "type": "vaultOpened", "data": { root: string, created: Array<string>, } } | { "type": "dir", "data": { entries: Array<DirEntry>, } } | { "type": "opened", "data": { id: DocId, path: VaultPath, text: string, meta: DocMeta, hash: ContentHash, 
 /**
  * Journaled unsaved text of an earlier session that differs from the disk.
  */
@@ -90,7 +98,7 @@ skipped: Array<string>, } } | { "type": "created", "data": { path: VaultPath, ha
 /**
  * The last attempt to reach Zotero failed.
  */
-offline: boolean, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
+offline: boolean, } } | { "type": "settings", "data": { settings: SettingsSnapshot, } } | { "type": "settingsWritten", "data": { result: SettingsWritten, } } | { "type": "configText", "data": { path: string, text: string, hash: ContentHash, exists: boolean, } } | { "type": "connectionTest", "data": { result: ConnectionTest, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
 /**
  * Local date the Today flags were computed for.
  */

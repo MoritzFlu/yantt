@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyTheme, defaultThemeId, isThemePicked, markThemePicked, pairedThemeId, setXtermTheme, xtermTheme, type XtermTheme } from "../src/theme";
+import { applyTheme, defaultThemeId, isThemePinned, pairedThemeId, setXtermTheme, xtermTheme, type XtermTheme } from "../src/theme";
 
 describe("theme", () => {
   it("applies --y- vars and ignores others", () => {
@@ -24,11 +24,9 @@ describe("theme", () => {
   it("the default pair follows the system appearance until a theme is picked", () => {
     expect(defaultThemeId(true)).toBe("ink");
     expect(defaultThemeId(false)).toBe("paper");
-    const mem = new Map<string, string>();
-    const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
-    expect(isThemePicked(store)).toBe(false);
-    markThemePicked(store);
-    expect(isThemePicked(store)).toBe(true);
+    expect(isThemePinned({ config: null, overridden: false })).toBe(false);
+    expect(isThemePinned({ config: "ink", overridden: false })).toBe(true);
+    expect(isThemePinned({ config: null, overridden: true })).toBe(true);
   });
 
   it("the toggle switches within the current pair", () => {

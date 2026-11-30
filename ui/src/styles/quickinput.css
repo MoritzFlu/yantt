@@ -74,3 +74,26 @@
   cursor: default;
   font-style: italic;
 }
+.y-qi-group {
+  height: 22px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-end;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--y-ui-fg-muted, var(--y-ui-fg));
+  opacity: 0.65;
+}
+.y-qi-key {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--y-ui-border);
+  border-radius: 4px;
+  font: 11px ui-monospace, monospace;
+  opacity: 0.75;
+}
+.y-qi-row[aria-selected="true"] .y-qi-key { border-color: currentColor; }

@@ -5,6 +5,7 @@ import type { Range } from "@codemirror/state";
 import type { BlockSyntax, Syntax } from "../../../registry";
 import type { PreviewFeature } from "../feature";
 import { children } from "../helpers";
+import { errorText } from "../../../util/error";
 
 interface Entry {
   html?: string;
@@ -45,7 +46,7 @@ function lookup(tex: string, display: boolean): Entry {
       }),
     };
   } catch (e) {
-    entry = { error: e instanceof Error ? e.message : String(e) };
+    entry = { error: errorText(e) };
   }
   cache.set(key, entry);
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value as string);

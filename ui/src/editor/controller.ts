@@ -19,6 +19,7 @@ import type { DiagItem } from "../gen/DiagItem";
 import { gitStore, upstreamName, type GitStore } from "../git/store";
 import { dispatch } from "../ipc";
 import { toast, toastError } from "../shell/toast";
+import { errorText } from "../util/error";
 
 export interface ControllerOptions {
   /** Element that becomes the panel content (banner above the editor). */
@@ -208,8 +209,7 @@ export class EditorController {
     try {
       await this.git().markResolved(at.repo.root, at.rel);
     } catch (e) {
-      const m = e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
-      toastError(`Not marked resolved: ${m}`);
+      toastError(`Not marked resolved: ${errorText(e)}`);
       return false;
     }
     this.syncMarkers();

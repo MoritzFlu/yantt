@@ -50,7 +50,7 @@ describe("backlinks panel", () => {
     const host = document.body.appendChild(document.createElement("div"));
     v.mount(host);
     await tick();
-    expect(host.textContent).toContain("No note open");
+    expect(host.querySelector(".y-backlinks")!.textContent).toContain("No note open");
     setActiveController(ctl("m.md", "x"));
     await tick();
     expect(deps.fetch).toHaveBeenLastCalledWith("m.md");
@@ -69,12 +69,12 @@ describe("backlinks panel", () => {
     const v = new BacklinksView(mkDeps({ fetch: async () => ({ backlinks: [], indexing: false }) }));
     v.mount(host);
     await tick();
-    expect(host.textContent).toBe("No backlinks");
+    expect(host.querySelector(".y-backlinks")!.textContent).toBe("No backlinks");
     v.dispose();
     const v2 = new BacklinksView(mkDeps({ fetch: async () => ({ backlinks: [], indexing: true }) }));
     v2.mount(host);
     await tick();
-    expect(host.textContent).toBe("indexing…");
+    expect(host.querySelector(".y-backlinks")!.textContent).toBe("indexing…");
     v2.dispose();
   });
 });

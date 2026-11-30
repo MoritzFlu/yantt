@@ -11,6 +11,12 @@ export interface Item {
   disabled?: boolean;
   /** Payload for the mode's `onPick`. */
   data?: unknown;
+  /** Section header shown above the first row of a run of rows with this group (empty query only). */
+  group?: string;
+  /** Key binding shown right-aligned in a `<kbd>`. */
+  shortcut?: string;
+  /** Tooltip of the row (the command id). */
+  hint?: string;
 }
 
 export interface QuickInputMode {
@@ -22,6 +28,8 @@ export interface QuickInputMode {
   /** True if `query` is answered by `search` (shown as returned) instead of the fuzzy filter. */
   isSearch?: (query: string) => boolean;
   search?: (query: string) => Promise<Item[]> | Item[];
+  /** Most rows shown for a query (default 50); `Infinity` shows every match. */
+  limit?: number;
 }
 
 export interface QuickInputOptions extends QuickInputMode {
@@ -87,7 +95,7 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
 
   function setActive(i: number): void {
     active = i;
-    const rows = list.children;
+    const rows = list.querySelectorAll<HTMLElement>(".y-qi-row");
     for (let k = 0; k < rows.length; k++) {
       const r = rows[k] as HTMLElement;
       if (k === i) r.setAttribute("aria-selected", "true");
@@ -142,17 +150,27 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
     }
     searchSeq++;
     const mq = mode.matchQuery ? mode.matchQuery(q) : q;
-    show(rank(mq, items, (t) => t.key ?? t.label, 50));
+    show(rank(mq, items, (t) => t.key ?? t.label, mode.limit ?? 50), mq === "");
   }
 
-  function show(rows: Ranked<Item>[]): void {
+  function show(rows: Ranked<Item>[], headers = false): void {
     shown = rows;
     list.replaceChildren();
+    let group: string | undefined;
     shown.forEach((r, i) => {
+      if (headers && r.item.group !== undefined && r.item.group !== group) {
+        group = r.item.group;
+        const h = document.createElement("div");
+        h.className = "y-qi-group";
+        h.setAttribute("role", "presentation");
+        h.textContent = group;
+        list.append(h);
+      }
       const row = document.createElement("div");
       row.className = r.item.disabled ? "y-qi-row y-qi-disabled" : "y-qi-row";
       row.id = `${listId}-${i}`;
       row.setAttribute("role", "option");
+      if (r.item.hint) row.title = r.item.hint;
       const label = document.createElement("span");
       label.className = "y-qi-label";
       highlight(label, r.item.label, r.matches);
@@ -162,6 +180,12 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
         d.className = "y-qi-detail";
         d.textContent = r.item.detail;
         row.append(d);
+      }
+      if (r.item.shortcut) {
+        const k = document.createElement("kbd");
+        k.className = "y-qi-key";
+        k.textContent = r.item.shortcut;
+        row.append(k);
       }
       row.addEventListener("mouseenter", () => setActive(i));
       row.addEventListener("click", () => pick(i));

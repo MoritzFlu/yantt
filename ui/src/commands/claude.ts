@@ -3,6 +3,7 @@ import { commands } from "../registry";
 import { sanitisePaste } from "../terminal/sanitise";
 import { toast, toastError } from "../shell/toast";
 import { showTerminal, terminalPanel, type TerminalTab } from "../views/terminal";
+import { errorText } from "../util/error";
 
 /** How long a freshly started `claude` gets to enable bracketed paste. */
 export const PASTE_MODE_TIMEOUT_MS = 5000;
@@ -56,7 +57,7 @@ export async function pasteInto(tab: TerminalTab, payload: string, notify: (m: s
     await tab.pasteToClaude(clean, bracketed);
     return "sent";
   } catch (e) {
-    notify(`Not sent to Claude: ${e instanceof Error ? e.message : String((e as { message?: unknown } | null)?.message ?? e)}`);
+    notify(`Not sent to Claude: ${errorText(e)}`);
     return "refused";
   }
 }
@@ -142,7 +143,7 @@ export function registerClaudeCommands(host: SendHost = panelHost): void {
       try {
         await sendToClaude(payload, host);
       } catch (e) {
-        toastError(`Send to Claude failed: ${e instanceof Error ? e.message : String(e)}`);
+        toastError(`Send to Claude failed: ${errorText(e)}`);
       }
     },
   });

@@ -97,23 +97,34 @@ export function prefersDark(): boolean {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
 }
 
-const PICKED_KEY = "yantt.themePicked";
-
-/** Whether the user picked a theme explicitly (otherwise Paper/Ink follow the system). */
-export function isThemePicked(store: Pick<Storage, "getItem"> = localStorage): boolean {
-  try {
-    return store.getItem(PICKED_KEY) === "1";
-  } catch {
-    return false;
-  }
+/**
+ * What chose the theme: `theme` of config.toml (the only persistent source) and the quick toggle
+ * (a session override kept in the state file). Without either, Paper/Ink follow the system.
+ */
+export interface ThemeChoice {
+  config: string | null;
+  overridden: boolean;
 }
 
-export function markThemePicked(store: Pick<Storage, "setItem"> = localStorage): void {
-  try {
-    store.setItem(PICKED_KEY, "1");
-  } catch {
-    /* storage unavailable: the choice lasts for this run only */
-  }
+export const themeChoice: ThemeChoice = { config: null, overridden: false };
+
+const unpinnedListeners = new Set<() => void>();
+
+/** Calls `f` when the theme goes from chosen to not chosen (the system appearance applies again). */
+export function onThemeUnpinned(f: () => void): void {
+  unpinnedListeners.add(f);
+}
+
+/** Updates what chose the theme; fires {@link onThemeUnpinned} listeners on the transition to unchosen. */
+export function setThemeChoice(patch: Partial<ThemeChoice>): void {
+  const was = isThemePinned();
+  Object.assign(themeChoice, patch);
+  if (was && !isThemePinned()) for (const f of [...unpinnedListeners]) f();
+}
+
+/** Whether a theme was chosen, so it no longer follows the system appearance. */
+export function isThemePinned(c: ThemeChoice = themeChoice): boolean {
+  return c.config !== null || c.overridden;
 }
 
 /** The default theme for the system appearance: Paper (light) or Ink (dark). */

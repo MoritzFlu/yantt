@@ -21,6 +21,7 @@ import { showModal } from "../shell/overlay";
 import { openRequests } from "./explorer";
 import { registerChangeFeatures } from "../editor/changes";
 import { registerCitationCommands } from "../editor/preview/syntax/citations";
+import { errorText } from "../util/error";
 
 export const defaultTransport: SaveTransport = {
   async save(id, version, base, force, text) {
@@ -61,11 +62,6 @@ function errorKind(e: unknown): string | undefined {
   return undefined;
 }
 
-function errorText(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
-}
 
 function message(text: string): HTMLElement {
   const d = mutedMessage(text);

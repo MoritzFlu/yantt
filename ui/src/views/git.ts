@@ -1,4 +1,5 @@
 import "../styles/git.css";
+import { mountContextHeader, type ContextHeader } from "./context-header";
 import type { GitFile } from "../gen/GitFile";
 import type { GitRepoState } from "../gen/GitRepoState";
 import { views, type View } from "../registry";
@@ -184,6 +185,8 @@ export class GitView implements View {
   private backupError = el("div", "y-git-error");
   private empty = el("div", "y-git-note", "No git repository found in this vault.");
 
+  private header: ContextHeader | null = null;
+
   constructor(private readonly deps: GitViewDeps = defaultDeps) {}
 
   mount(host: HTMLElement): void {
@@ -194,12 +197,16 @@ export class GitView implements View {
     this.backup.append(el("div", "y-git-head", "Vault backup"), this.backupNote, this.backupBtn, this.backupError);
     root.append(this.list, this.backup);
     host.appendChild(root);
+    this.header = mountContextHeader(host);
     const store = this.deps.store();
     this.off = store.subscribe(() => this.render());
     this.render();
   }
 
   dispose(): void {
+    this.header?.dispose();
+    this.header?.el.remove();
+    this.header = null;
     this.off?.();
     this.off = null;
     this.root?.remove();

@@ -5,6 +5,7 @@ import { dispatch } from "../ipc";
 import { activeEditor, allControllers } from "../editor/controllers";
 import { showModal } from "../shell/overlay";
 import { toast, toastError } from "../shell/toast";
+import { errorText } from "../util/error";
 
 /** Percent-encodes what would end a markdown link destination. */
 function enc(path: string): string {
@@ -116,7 +117,7 @@ export async function handleDrop(paths: string[], x: number, y: number): Promise
     view.dispatch({ changes: { from: pos, insert }, selection: { anchor: pos + insert.length }, userEvent: "input.drop" });
     view.focus();
   } catch (e) {
-    toastError(`Could not drop the files: ${(e as { message?: string } | null)?.message ?? String(e)}`);
+    toastError(`Could not drop the files: ${errorText(e)}`);
   }
 }
 

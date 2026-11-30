@@ -14,6 +14,7 @@ import type { PreviewFeature } from "../feature";
 import { hide } from "../helpers";
 import { refreshPreview } from "../refresh";
 import { frontmatterEnd } from "./wikilinks";
+import { errorText } from "../../../util/error";
 
 const citeMark = Decoration.mark({ class: "y-cite" });
 const unresolvedMark = Decoration.mark({ class: "y-cite y-cite-unresolved" });
@@ -54,7 +55,7 @@ export const citeSyntax: Syntax = {
   },
 };
 
-const msg = (e: unknown): string => (e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e));
+const msg = errorText;
 
 /** File name stem the core gives the literature note of `key` (mirrors the core). */
 function noteStem(key: string): string {

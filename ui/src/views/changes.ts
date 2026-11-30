@@ -1,4 +1,5 @@
 import "../styles/changes.css";
+import { mountContextHeader, type ContextHeader } from "./context-header";
 import { commands, views, type View } from "../registry";
 import { openNoteAt } from "../editor/navigate";
 import { getDockApi } from "../shell/api";
@@ -27,6 +28,8 @@ export class ChangesView implements View {
   private off: (() => void) | null = null;
   private store: ChangesStore | null = null;
 
+  private header: ContextHeader | null = null;
+
   constructor(private readonly deps: ChangesDeps = defaultDeps) {}
 
   mount(el: HTMLElement): void {
@@ -35,6 +38,7 @@ export class ChangesView implements View {
     root.setAttribute("role", "list");
     root.setAttribute("aria-label", "Changes since you looked");
     el.appendChild(root);
+    this.header = mountContextHeader(el);
     this.root = root;
     root.addEventListener("keydown", (e) => this.onKey(e));
     this.store = this.deps.store();
@@ -43,6 +47,9 @@ export class ChangesView implements View {
   }
 
   dispose(): void {
+    this.header?.dispose();
+    this.header?.el.remove();
+    this.header = null;
     this.off?.();
     this.off = null;
     this.root?.remove();

@@ -3,8 +3,9 @@ import type { Dock } from "./dock";
 import { coreBackend, type LayoutBackend } from "./persist";
 import { openQuickInput, openTextInput } from "./quickinput";
 import { toast, toastError } from "./toast";
+import { errorText } from "../util/error";
 
-const fail = (what: string) => (e: unknown) => toastError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+const fail = (what: string) => (e: unknown) => toastError(`${what}: ${errorText(e)}`);
 
 async function pickName(be: LayoutBackend, placeholder: string, onPick: (name: string) => void): Promise<void> {
   let names: string[];

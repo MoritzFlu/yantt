@@ -1,12 +1,13 @@
-import type { ConfigFileKind, ConfigPayload, EditorSettings, ThemeSummary } from "./gen";
-import { appState } from "./app-state";
+import type { ConfigPayload, EditorSettings, ThemeSummary } from "./gen";
 import { dispatch } from "./ipc";
 import { syncUserCommands } from "./commands/user-commands";
 import { commands } from "./registry";
 import { setKeymap } from "./shell/keys";
-import { toast, toastError } from "./shell/toast";
+import { toastError } from "./shell/toast";
 import { setStyle } from "./theme";
-import { openNote } from "./views/editor";
+import { openSettings, testZoteroFromPalette } from "./views/settings/view";
+import { openTextFile } from "./views/textfile";
+import type { SectionId } from "./views/settings/model";
 
 /** Editor settings as CSS variables (read by base.css) in the `y-settings` style element. */
 export function applyEditorSettings(e: EditorSettings, doc: Document = document): void {
@@ -39,6 +40,8 @@ export function syncThemeCommands(themes: ReadonlyArray<ThemeSummary>, setTheme:
 
 export interface ConfigHooks {
   setTheme(id: string): void | Promise<void>;
+  /** `theme` of config.toml as last read (null: none chosen). */
+  configTheme?(theme: string | null): void;
 }
 
 /** Applies a configuration pushed by the core. */
@@ -47,6 +50,7 @@ export function applyConfig(c: ConfigPayload, hooks: ConfigHooks): void {
   applyEditorSettings(c.editor);
   applyUserCss(c.userCss);
   syncThemeCommands(c.themes, hooks.setTheme);
+  hooks.configTheme?.(c.theme);
   syncUserCommands(c.commands);
 }
 
@@ -58,31 +62,26 @@ export async function loadConfig(hooks: ConfigHooks): Promise<void> {
   if (r.data.config.warnings.length > 0) toastError(`Config: ${r.data.config.warnings.join("; ")}`, "Fix the file and save it; the app reloads it on its own.");
 }
 
-/**
- * Opens a configuration file. Editor tabs are vault-relative in M1, so only a file
- * inside the notes folder opens in a tab; otherwise the path is shown.
- */
-export async function openConfigFile(which: ConfigFileKind): Promise<void> {
-  const r = await dispatch({ type: "openConfigFile", data: { which } });
-  if (r.type !== "path") return;
-  const root = appState.vault;
-  if (root && r.data.path.startsWith(`${root}/`)) openNote(r.data.path.slice(root.length + 1));
-  else toast(`Edit this file in your own editor: ${r.data.path}`, 10000);
-}
-
+/** Palette entries of the Settings view: each jumps to its section. */
 export function registerPreferenceCommands(): void {
-  const defs: Array<[string, string, ConfigFileKind]> = [
-    ["preferences.settings", "Preferences: Open Settings (config.toml)", "config"],
-    ["preferences.keymap", "Preferences: Open Keyboard Shortcuts (keymap.toml)", "keymap"],
-    ["preferences.userCss", "Preferences: Open User CSS", "userCss"],
+  const defs: Array<[string, string, SectionId]> = [
+    ["preferences.settings", "Preferences: Open Settings", "general"],
+    ["preferences.keymap", "Preferences: Keyboard Shortcuts", "keybindings"],
+    ["preferences.appearance", "Preferences: Theme and Appearance", "appearance"],
+    ["preferences.tasks", "Preferences: Task Statuses", "tasks"],
+    ["preferences.zotero", "Preferences: Zotero", "zotero"],
   ];
-  for (const [id, title, which] of defs) {
+  for (const [id, title, section] of defs) {
     if (commands.has(id)) continue;
     commands.register(id, {
       id,
       title,
-      run: () =>
-        openConfigFile(which).catch((e) => toastError(`Could not open the file: ${e instanceof Error ? e.message : String((e as { message?: unknown })?.message ?? e)}`)),
+      ...(id === "preferences.settings" ? { keybinding: "Ctrl+," } : {}),
+      run: () => openSettings(id === "preferences.settings" ? undefined : section),
     });
   }
+  if (!commands.has("preferences.userCss"))
+    commands.register("preferences.userCss", { id: "preferences.userCss", title: "Preferences: Edit User CSS", run: () => openTextFile("userCss") });
+  if (!commands.has("zotero.test"))
+    commands.register("zotero.test", { id: "zotero.test", title: "Zotero: Test Connection", run: () => testZoteroFromPalette() });
 }

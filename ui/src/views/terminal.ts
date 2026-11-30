@@ -14,6 +14,7 @@ import { onXtermTheme, xtermTheme } from "../theme";
 import { termBackend } from "../terminal/backend";
 import { sanitisePaste } from "../terminal/sanitise";
 import { terminalKeyHandler } from "../terminal/keyhandler";
+import { errorText } from "../util/error";
 
 /** Acknowledge processed output after this many bytes, or after ACK_DELAY_MS. */
 export const ACK_EVERY = 64 * 1024;
@@ -397,11 +398,6 @@ export class TerminalPanel implements View {
   }
 }
 
-function errorText(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
-}
 
 let current: TerminalPanel | null = null;
 const mountWaiters: Array<(p: TerminalPanel) => void> = [];

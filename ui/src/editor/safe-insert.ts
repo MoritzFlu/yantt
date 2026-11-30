@@ -1,9 +1,6 @@
 import { ChangeSet, EditorSelection, type ChangeSpec, type EditorState, type TransactionSpec } from "@codemirror/state";
 import { frontmatterEnd } from "./preview/parser/frontmatter";
 
-/** Heading, quote, list or task marker at the start of a line. */
-const BLOCK_MARKER = /^(#{1,6} +|>[> ]*|[-*+] +(\[[ xX]\] +)?|\d+[.)] +)/;
-
 /**
  * Offset of the first body line: 0 without frontmatter, else just after the line
  * break that ends the closing fence (the document length if no body line exists).
@@ -46,40 +43,35 @@ export function touchesFrontmatter(state: EditorState, changes: ChangeSpec): boo
 }
 
 /**
- * The transaction that wraps the selection in `open`/`close`. A cursor in the
- * frontmatter (including the initial, never-placed cursor at 0) never edits it:
- * it wraps the word at the cursor in the body or, if there is none, inserts an
- * empty pair on the first body line. Null if a non-empty range overlaps the frontmatter.
+ * The transaction that wraps the selection in `open`/`close`. An empty selection wraps the word
+ * at the cursor in the body; with no such word (also a cursor in or before the frontmatter,
+ * including the initial, never-placed cursor at 0) it is "empty": nothing is inserted.
+ * Null if a non-empty range overlaps the frontmatter.
  */
-export function wrapTransaction(state: EditorState, open: string, close: string): TransactionSpec | null {
+export function wrapTransaction(state: EditorState, open: string, close: string): TransactionSpec | "empty" | null {
   const start = bodyStart(state);
   let refused = false;
+  let empty = false;
   const spec = state.changeByRange((r) => {
     let { from, to } = r;
-    let lead = "";
     if (from === to) {
-      if (from >= start) {
-        const w = state.wordAt(from);
-        if (w && w.from >= start) ({ from, to } = w);
-      } else {
-        from = to = start;
-        if (fenceEndsDoc(state)) lead = state.lineBreak;
-        else if (start < state.doc.length) {
-          // Behind a block marker, so "# Title" stays a heading.
-          const m = BLOCK_MARKER.exec(state.doc.lineAt(start).text);
-          if (m) from = to = start + m[0].length;
-        }
+      const w = from >= start ? state.wordAt(from) : null;
+      if (!w || w.from < start) {
+        empty = true;
+        return { range: r };
       }
+      ({ from, to } = w);
     } else if (from < start) {
       refused = true;
       return { range: r };
     }
     const inner = state.sliceDoc(from, to);
-    const a = from + lead.length + open.length;
+    const a = from + open.length;
     return {
-      changes: { from, to, insert: lead + open + inner + close },
+      changes: { from, to, insert: open + inner + close },
       range: EditorSelection.range(a, a + inner.length),
     };
   });
-  return refused ? null : spec;
+  if (refused) return null;
+  return empty ? "empty" : spec;
 }

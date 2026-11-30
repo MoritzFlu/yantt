@@ -6,6 +6,7 @@ import { showModal } from "./shell/overlay";
 import { toast, toastError } from "./shell/toast";
 import { setExplorerVaultReady } from "./views/explorer";
 import { closeAllEditors, flushAll, unsavedNotes } from "./views/editor";
+import { errorText } from "./util/error";
 
 export interface VaultDeps {
   pickFolder(): Promise<string | null>;
@@ -85,7 +86,7 @@ export async function chooseVault(deps: VaultDeps): Promise<boolean> {
     );
     return true;
   } catch (e) {
-    toastError(`Could not open the folder: ${e instanceof Error ? e.message : String(e)}`, "Check that it exists and is readable, then choose Open Folder again.");
+    toastError(`Could not open the folder: ${errorText(e)}`, "Check that it exists and is readable, then choose Open Folder again.");
     return false;
   }
 }

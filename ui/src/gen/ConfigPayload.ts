@@ -7,4 +7,8 @@ import type { UserCommandInfo } from "./UserCommandInfo";
 /**
  * The user configuration as sent to the UI.
  */
-export type ConfigPayload = { editor: EditorSettings, keymap: Array<KeyBind>, userCss: string | null, themes: Array<ThemeSummary>, commands: Array<UserCommandInfo>, warnings: Array<string>, };
+export type ConfigPayload = { editor: EditorSettings, 
+/**
+ * `theme` of config.toml.
+ */
+theme: string | null, keymap: Array<KeyBind>, userCss: string | null, themes: Array<ThemeSummary>, commands: Array<UserCommandInfo>, warnings: Array<string>, };

@@ -23,6 +23,7 @@ mod plot;
 mod post_lock;
 mod reveal;
 mod runner_cmds;
+mod settings_cmds;
 pub mod socket;
 pub mod state;
 pub mod terminal;

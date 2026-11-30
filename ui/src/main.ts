@@ -5,6 +5,7 @@ import "./styles/preview.css";
 import "katex/dist/katex.css";
 import "./styles/math.css";
 import "./styles/terminal.css";
+import "./styles/settings.css";
 import { buildShell } from "./shell/layout";
 import { buildTopbar, type Topbar } from "./shell/topbar";
 import { createDock, registerShellCommands, registerViews } from "./shell/dock";
@@ -14,7 +15,7 @@ import { registerQuickInputCommands } from "./commands/quickopen";
 import { commands } from "./registry";
 import { connectTauri } from "./bridge";
 import { disableInvoke, dispatch, onCoreEvent } from "./ipc";
-import { applyTheme, defaultThemeId, isThemePicked, markThemePicked, pairedThemeId, prefersDark, setXtermTheme, toXtermTheme } from "./theme";
+import { applyTheme, defaultThemeId, isThemePinned, onThemeUnpinned, setThemeChoice, pairedThemeId, prefersDark, setXtermTheme, toXtermTheme } from "./theme";
 import { toast } from "./shell/toast";
 import { appState } from "./app-state";
 import { registerVaultCommands, showWelcome, tauriVaultDeps } from "./firstrun";
@@ -25,6 +26,9 @@ import { registerFormatCommands } from "./commands/format";
 import { loadConfig, applyConfig, registerPreferenceCommands } from "./config";
 import { handleCommandFinished, registerCommandOutputView } from "./commands/user-commands";
 import { registerMetricsCommands, reportStartupMetrics } from "./metrics";
+import { registerSettingsView } from "./views/settings/view";
+import { setConfigTheme } from "./views/settings/store";
+import { registerTextFileView } from "./views/textfile";
 import { registerOutlineView } from "./views/outline";
 import { registerBacklinksView } from "./views/backlinks";
 import { registerChangesView } from "./views/changes";
@@ -54,6 +58,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   if (!root) return;
   const shell = buildShell(root);
   registerViews();
+  registerSettingsView();
+  registerTextFileView();
   registerExplorerView();
   registerEditorView();
   registerOutlineView();
@@ -81,7 +87,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   commands.register("theme.toggle", {
     id: "theme.toggle",
     title: "Theme: Toggle Light/Dark",
-    run: () => setTheme(pairedThemeId(currentTheme.id, currentTheme.appearance)),
+    run: () => toggleTheme(),
   });
   registerQuickInputCommands();
   installKeybindings();
@@ -100,22 +106,34 @@ function useTheme(t: ThemePayload): void {
   topbar?.setAppearance(currentTheme.appearance);
 }
 
-async function applyThemeId(id: string): Promise<void> {
-  const r: Reply = await dispatch({ type: "setTheme", data: { id } });
+async function applyThemeId(id: string, remember = true): Promise<void> {
+  const r: Reply = await dispatch({ type: remember ? "setTheme" : "previewTheme", data: { id } });
   if (r.type === "theme") useTheme(r.data.theme);
 }
 
-/** The user picked a theme: it sticks and no longer follows the system appearance. */
-async function setTheme(id: string): Promise<void> {
-  markThemePicked();
-  await applyThemeId(id);
+/** The quick toggle: a session override within the pair, kept in the state file (shown in Settings). */
+async function toggleTheme(): Promise<void> {
+  setThemeChoice({ overridden: true });
+  await applyThemeId(pairedThemeId(currentTheme.id, currentTheme.appearance));
 }
 
-/** Until a theme is picked the default pair follows prefers-color-scheme. */
+/** The theme picked from the palette or Settings: stored in config.toml only; the core pushes it back. */
+async function setTheme(id: string): Promise<void> {
+  const r = await setConfigTheme(id);
+  if (!r.ok) toast(`Theme not saved: ${r.errors[0]?.message ?? "unknown error"}`);
+  else setThemeChoice({ overridden: false });
+}
+
+/** Until a theme is chosen the default pair follows prefers-color-scheme. */
 async function followSystemTheme(): Promise<void> {
-  if (isThemePicked()) return;
+  if (isThemePinned()) return;
   const id = defaultThemeId();
-  if (id !== currentTheme.id) await applyThemeId(id);
+  if (id !== currentTheme.id) await applyThemeId(id, false);
+}
+
+/** Called by `loadConfig`/`configChanged`: config.toml's theme, and the unpinned case. */
+function configTheme(theme: string | null): void {
+  setThemeChoice(theme !== null ? { config: theme, overridden: false } : { config: null });
 }
 
 async function startBackend(): Promise<void> {
@@ -128,6 +146,8 @@ async function startBackend(): Promise<void> {
   if (r.type !== "startup") return;
   appState.vault = r.data.vault;
   useTheme(r.data.theme);
+  setThemeChoice({ overridden: r.data.pinned });
+  onThemeUnpinned(() => void followSystemTheme().catch((e) => console.warn("cannot apply default theme", e)));
   registerMetricsCommands();
   reportStartupMetrics();
   registerVaultCommands();
@@ -140,7 +160,7 @@ async function startBackend(): Promise<void> {
   installFocusCheck();
   registerFormatCommands();
   registerPreferenceCommands();
-  await loadConfig({ setTheme }).catch((e) => console.warn("cannot load config", e));
+  await loadConfig({ setTheme, configTheme }).catch((e) => console.warn("cannot load config", e));
   if (typeof r.data.vault === "string") setExplorerVaultReady(true);
   else showWelcome(document.body, tauriVaultDeps);
   onCoreEvent((e: CoreEvent) => {
@@ -152,7 +172,7 @@ async function startBackend(): Promise<void> {
         toast(e.data.message);
         break;
       case "configChanged":
-        applyConfig(e.data.config, { setTheme });
+        applyConfig(e.data.config, { setTheme, configTheme });
         break;
       case "commandFinished":
         handleCommandFinished(e.data);

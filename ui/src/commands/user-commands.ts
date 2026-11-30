@@ -5,6 +5,7 @@ import { commands, views, type View } from "../registry";
 import { openInCenter } from "../shell/api";
 import { toast, toastError } from "../shell/toast";
 import { showCommandOutput } from "../views/terminal";
+import { errorText } from "../util/error";
 
 /** What a user command needs to know about the editor. */
 export interface UserCommandHost {
@@ -24,11 +25,6 @@ export const editorHost: UserCommandHost = {
   },
 };
 
-function errorText(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
-}
 
 /** Asks the core to run user command `name`; the result arrives as `commandFinished`. */
 export async function runUserCommand(name: string, host: UserCommandHost = editorHost): Promise<void> {

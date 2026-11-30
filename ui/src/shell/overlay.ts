@@ -9,6 +9,8 @@ export interface ModalSpec {
   title: string;
   body: HTMLElement;
   actions: ModalAction[];
+  /** Escape and a click on the backdrop close the dialog (only for dialogs without a decision to make). */
+  dismissable?: boolean;
 }
 
 /** Shows a modal dialog over the whole window; returns a function that closes it. */
@@ -23,7 +25,21 @@ export function showModal(spec: ModalSpec, root: HTMLElement = document.body): (
   h.textContent = spec.title;
   const bar = document.createElement("div");
   bar.className = "y-modal-actions";
-  const close = (): void => backdrop.remove();
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    e.preventDefault();
+    close();
+  };
+  const close = (): void => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey, true);
+  };
+  if (spec.dismissable) {
+    document.addEventListener("keydown", onKey, true);
+    backdrop.addEventListener("mousedown", (e) => {
+      if (e.target === backdrop) close();
+    });
+  }
   for (const a of spec.actions) {
     const b = document.createElement("button");
     b.className = a.primary ? "y-modal-btn y-modal-btn-primary" : "y-modal-btn";

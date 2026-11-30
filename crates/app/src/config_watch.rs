@@ -26,7 +26,12 @@ pub fn config_changed(app: &AppState) {
         });
     }
     emit(CoreEvent::ConfigChanged { config });
-    let active = lock(&app.inner).persisted.theme.clone();
+    // A quick-toggle override of this session wins over `theme` in config.toml.
+    let active = lock(&app.inner)
+        .persisted
+        .theme
+        .clone()
+        .or_else(|| lock(&app.config).config.theme.clone());
     if let Some(id) = active
         && let Some(theme) = crate::dispatch::theme_payload(app, &id)
     {

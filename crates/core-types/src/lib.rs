@@ -8,6 +8,7 @@ pub mod jobs;
 pub mod lint;
 pub mod path;
 pub mod protocol;
+pub mod settings;
 pub mod todo;
 
 pub use date::{CivilDate, parse_when};
@@ -26,6 +27,10 @@ pub use protocol::{
     GitMode, GitRepoState, KeyBind, MetaInput, NoteSummary, OriginKind, OutputMode, Recovery,
     ReplayOutcome, Reply, SearchHit, Secret, ThemePayload, ThemeSummary, UiError, UiErrorKind,
     UserCommandInfo,
+};
+pub use settings::{
+    ConnectionTest, FieldError, LintRow, SettingDef, SettingEdit, SettingKind, SettingValue,
+    SettingsFile, SettingsFileState, SettingsSnapshot, SettingsWritten, UserCommandRow,
 };
 pub use todo::{
     TASK_COLORS, TodoCategory, TodoGroup, TodoItem, TodoQuery, TodoRef, TodoRemoved, TodoSettings,

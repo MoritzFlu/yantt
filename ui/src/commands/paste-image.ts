@@ -1,8 +1,12 @@
 import { dispatch } from "../ipc";
 import { commands } from "../registry";
+import { DEV } from "../devperf";
 import { toast, toastError } from "../shell/toast";
+import { errorText } from "../util/error";
 
+/** Dev-only (YANTT_DEV=1): a manual test of the clipboard path; release builds paste with Ctrl+V. */
 export function registerPasteImageCommand(getActiveNote: () => string | null): void {
+  if (!DEV) return;
   commands.register("image.paste", {
     id: "image.paste",
     title: "Image: Paste from Clipboard (test)",
@@ -16,8 +20,7 @@ export function registerPasteImageCommand(getActiveNote: () => string | null): v
         const r = await dispatch({ type: "pasteImage", data: { note } });
         if (r.type === "imageSaved") toast(`Image saved: ${r.data.path}`);
       } catch (e) {
-        const msg = (e as { message?: string } | null)?.message;
-        toastError(`Could not paste the image: ${msg ?? String(e)}`, "Copy an image to the clipboard and try again.");
+        toastError(`Could not paste the image: ${errorText(e)}`, "Copy an image to the clipboard and try again.");
       }
     },
   });

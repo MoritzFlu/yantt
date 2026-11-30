@@ -224,7 +224,7 @@ describe("colour spans", () => {
     }
   });
 
-  it("commands wrap the selection or insert an empty pair", () => {
+  it("commands wrap the selection or do nothing", () => {
     const v = mk("hello world", 0);
     v.dispatch({ selection: EditorSelection.range(0, 5) });
     wrapColour(v, "green");
@@ -232,8 +232,7 @@ describe("colour spans", () => {
     expect(v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to)).toBe("hello");
     const w = mk("a  b", 2);
     wrapColour(w, "blue");
-    expect(w.state.sliceDoc()).toBe(`a ${sp("blue", "")} b`);
-    expect(w.state.selection.main.head).toBe(2 + '<span style="color:blue">'.length);
+    expect(w.state.sliceDoc()).toBe("a  b");
     const h = mk("x y", 0);
     h.dispatch({ selection: EditorSelection.range(2, 3) });
     wrapSelection(h, "==", "==");

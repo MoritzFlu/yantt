@@ -46,18 +46,25 @@ describe("top bar segments", () => {
     expect(seg("files").getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("Git segment shows the Git tab of the context bar, also when its panel was closed", () => {
-    expect(seg("git").getAttribute("aria-pressed")).toBe("false");
-    seg("git").click();
-    expect(segmentActive(dock, "git")).toBe(true);
+  it("has no Git segment (D100): Git lives as a Context tab, opened by the sync icon / View: Show Git", async () => {
+    expect(el.querySelector('[data-segment="git"]')).toBeNull();
+    const { showGit } = await import("../src/git/commands");
+    showGit();
     expect(dock.api.getPanel("git")?.group).toBe(dock.api.getPanel("context")?.group);
-    expect(seg("links").getAttribute("aria-pressed")).toBe("false");
-    seg("git").click();
-    expect(segmentActive(dock, "git")).toBe(false);
-    dock.api.getPanel("git")!.api.close();
-    seg("git").click();
     expect(dock.api.getPanel("git")?.group.api.isVisible).toBe(true);
-    expect(seg("git").getAttribute("aria-pressed")).toBe("true");
+    dock.api.getPanel("git")!.api.close();
+    showGit();
+    expect(dock.api.getPanel("git")?.group.api.isVisible).toBe(true);
+  });
+
+  it("tooltips name what the segment toggles and carry the shortcut", () => {
+    if (!commands.has("view.toggle.context")) commands.register("view.toggle.context", { id: "view.toggle.context", title: "x", keybinding: "Ctrl+Alt+B", run: () => {} });
+    bar.refresh();
+    expect(seg("context").title).toMatch(/^Toggle Context panel \(Outline, Backlinks/);
+    expect(seg("context").title).toMatch(/Ctrl\+Alt\+B\)$/);
+    expect(seg("links").title).toBe("Show Backlinks in the Context panel");
+    expect(seg("files").title).toMatch(/^Toggle Explorer/);
+    expect(seg("context").title).not.toContain("Outline)");
   });
 
   it("toggle the panels, re-adding closed ones", () => {

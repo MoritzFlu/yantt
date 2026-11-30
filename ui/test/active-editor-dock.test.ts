@@ -120,4 +120,20 @@ describe("the active editor follows dockview's active panel", () => {
     expect(activeEditor()?.path).toBe("a.md");
     o.dispose();
   });
+
+  it("marks the active editor's group in splits; a click in the Context bar keeps the mark", () => {
+    open("a.md");
+    open("b.md");
+    const a = dock.api.getPanel("editor:a.md")!;
+    const b = dock.api.getPanel("editor:b.md")!;
+    b.api.moveTo({ group: b.group, position: "right" });
+    const marked = () => dock.api.groups.filter((g) => g.element.classList.contains("y-active-editor-group"));
+    a.api.setActive();
+    expect(marked()).toEqual([a.group]);
+    b.api.setActive();
+    expect(marked()).toEqual([b.group]);
+    dock.api.getPanel("explorer")!.api.setActive();
+    expect(marked()).toEqual([b.group]);
+    expect(document.querySelector(".y-dock, .dockview-theme-yantt")!.classList.contains("y-multi-editors")).toBe(true);
+  });
 });

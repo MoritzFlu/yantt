@@ -91,6 +91,44 @@ describe("palette", () => {
     expect(rows()[0]).toBe("Cmd c");
   });
 
+  it("shows every command (no 50 cap), grouped by category with headers, shortcut per row", async () => {
+    for (let i = 0; i < 120; i++) {
+      const cat = ["Zed", "Alpha", "Mid"][i % 3];
+      commands.register(`c${i}`, { id: `c${i}`, title: `${cat}: Do ${i}`, run: () => {}, ...(i === 1 ? { keybinding: "Ctrl+Alt+Q" } : {}) });
+    }
+    commands.register("plain", { id: "plain", title: "Plain Thing", run: () => {} });
+    openPalette();
+    await tick();
+    expect(rows()).toHaveLength(121);
+    const headers = [...document.querySelectorAll(".y-qi-group")].map((h) => h.textContent);
+    expect(headers).toEqual(["Alpha", "Mid", "Zed", "General"]);
+    // The id is the row's tooltip; a binding shows as a right-aligned <kbd> only on its own row.
+    expect(document.querySelector(".y-qi-row")!.getAttribute("title")).toMatch(/^c\d+$/);
+    expect(document.querySelectorAll(".y-qi-key").length).toBeLessThanOrEqual(1);
+    // A query is a flat list without headers but still unlimited.
+    type("do");
+    expect(rows()).toHaveLength(120);
+    expect(document.querySelectorAll(".y-qi-group")).toHaveLength(0);
+    // Headers are not options: arrow keys and aria-selected only count rows.
+    type("");
+    expect(document.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+    expect(document.querySelector(".y-qi-row")!.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("recent commands come first under a Recent header, without duplicates", async () => {
+    commands.register("x", { id: "x", title: "Cat: X", run: () => {} });
+    commands.register("y", { id: "y", title: "Cat: Y", run: () => {} });
+    openPalette();
+    await tick();
+    key("ArrowDown");
+    key("Enter");
+    await tick();
+    openPalette();
+    await tick();
+    expect(rows()).toEqual(["Cat: Y", "Cat: X"]);
+    expect([...document.querySelectorAll(".y-qi-group")].map((h) => h.textContent)).toEqual(["Recent", "Cat"]);
+  });
+
   it("caps recents at 5", async () => {
     for (let i = 0; i < 7; i++) commands.register(`c${i}`, { id: `c${i}`, title: `C${i}`, run: () => {} });
     for (let i = 0; i < 7; i++) {

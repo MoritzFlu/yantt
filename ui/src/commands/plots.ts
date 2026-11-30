@@ -6,8 +6,9 @@ import { setPlotFetcher, setPlotRunner } from "../editor/preview/syntax/plots";
 import { commands } from "../registry";
 import { showModal } from "../shell/overlay";
 import { toast, toastError } from "../shell/toast";
+import { errorText } from "../util/error";
 
-const msg = (e: unknown): string => (e as { message?: string } | null)?.message ?? String(e);
+const msg = errorText;
 
 /** The confirmation dialog: the script, every hashed file and what the decision does not cover. */
 export function confirmBody(c: PlotConfirm): HTMLElement {

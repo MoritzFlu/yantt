@@ -14,6 +14,7 @@ import { openFieldPopover } from "../shell/namefield";
 import { decorateGit, renderRoots } from "../git/decorate";
 import { gitStore, type GitStore } from "../git/store";
 import { LENS_NAMES, LensPanel, errText, defaultLensDeps, type Lens, type LensDeps } from "./lenses";
+import { errorText } from "../util/error";
 
 export interface ExplorerDeps {
   list(dir: string | null): Promise<DirEntry[]>;
@@ -355,7 +356,7 @@ export class ExplorerTree {
       if (dir !== null) this.cache.set(dir, entries);
       return entries;
     } catch (e) {
-      toastError(`Could not read the folder: ${e instanceof Error ? e.message : String(e)}`, "Refresh the Explorer to try again.");
+      toastError(`Could not read the folder: ${errorText(e)}`, "Refresh the Explorer to try again.");
       return null;
     }
   }
@@ -529,7 +530,7 @@ export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
             b.className = "y-explorer-open";
             b.textContent = "Open folder…";
             b.addEventListener("click", () => {
-              runCommand("vault.open").catch((e) => toastError(`Could not open the folder: ${e instanceof Error ? e.message : String(e)}`));
+              runCommand("vault.open").catch((e) => toastError(`Could not open the folder: ${errorText(e)}`));
             });
             host.append(m, b);
           } else if (!tree) {

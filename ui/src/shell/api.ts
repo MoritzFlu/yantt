@@ -24,6 +24,7 @@ export function openInCenter(id: string, component: string, title: string, param
   const ref =
     welcome ??
     api.panels.find((p) => p.id.startsWith("editor:")) ??
+    api.panels.find((p) => p.id === "settings" || p.id.startsWith("textfile:")) ??
     api.activePanel ??
     undefined;
   api.addPanel({

@@ -50,7 +50,7 @@ pub(crate) fn theme_payload(app: &AppState, id: &str) -> Option<ThemePayload> {
     })
 }
 
-fn persist(app: &AppState, inner: &Inner) {
+pub(crate) fn persist(app: &AppState, inner: &Inner) {
     if let Err(e) = store(&app.state_file, &inner.persisted) {
         eprintln!("yantt: cannot write {}: {e}", app.state_file.display());
     }
@@ -85,6 +85,9 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             return Ok(Reply::Path {
                 path: path.display().to_string(),
             });
+        }
+        _ if crate::settings_cmds::is_settings_cmd(&cmd) => {
+            return crate::settings_cmds::handle(app, cmd);
         }
         Cmd::RunUserCommand {
             name,
@@ -214,9 +217,12 @@ fn execute(
             let theme = theme_payload(app, &id)
                 .or_else(|| theme_payload(app, DEFAULT_THEME))
                 .ok_or_else(|| err(UiErrorKind::Internal, "builtin theme missing"))?;
+            let pinned =
+                inner.persisted.theme.is_some() || lock(&app.config).config.theme.is_some();
             Ok(Reply::Startup {
                 vault: dir.map(|d| d.display().to_string()),
                 theme,
+                pinned,
             })
         }
         Cmd::OpenVault { path } => {
@@ -453,6 +459,11 @@ fn execute(
             persist(app, inner);
             Ok(Reply::Theme { theme })
         }
+        Cmd::PreviewTheme { id } => {
+            let theme = theme_payload(app, &id)
+                .ok_or_else(|| err(UiErrorKind::NotFound, format!("unknown theme: {id}")))?;
+            Ok(Reply::Theme { theme })
+        }
         Cmd::GetLayouts
         | Cmd::SaveLayout { .. }
         | Cmd::LoadLayout { .. }
@@ -491,6 +502,12 @@ fn execute(
         | Cmd::GetConfig
         | Cmd::ListThemes
         | Cmd::OpenConfigFile { .. }
+        | Cmd::GetSettings
+        | Cmd::SetSettings { .. }
+        | Cmd::ReadConfigText { .. }
+        | Cmd::WriteConfigText { .. }
+        | Cmd::TestZotero
+        | Cmd::ClearThemeOverride
         | Cmd::ShowInFileManager { .. }
         | Cmd::RunUserCommand { .. }
         | Cmd::Search { .. }
@@ -932,7 +949,7 @@ mod tests {
     fn startup_defaults() {
         let d = tempfile::tempdir().unwrap();
         let a = app(d.path());
-        let Reply::Startup { vault, theme } = dispatch(&a, Cmd::GetStartup).unwrap() else {
+        let Reply::Startup { vault, theme, .. } = dispatch(&a, Cmd::GetStartup).unwrap() else {
             panic!()
         };
         assert!(vault.is_none());

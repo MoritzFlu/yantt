@@ -672,6 +672,33 @@ fn backlink_snippet_is_trimmed_and_cut() {
 }
 
 #[test]
+fn create_daily_without_template_uses_builtin() {
+    let e = env(&[("daily/notes.md", b"x")]);
+    let Response::Capture { path, .. } = e
+        .run(Request::Create {
+            path: vp("daily/2024-02-29.md"),
+            template: Some("daily".into()),
+            title: Some("2024-02-29".into()),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(path.as_str(), "daily/2024-02-29.md");
+    assert_eq!(
+        String::from_utf8(e.read("daily/2024-02-29.md")).unwrap(),
+        "---\ntype: daily\ncreated: 2024-02-29\n---\n\n# 2024-02-29\n\n\n"
+    );
+    // A missing template with no builtin stays an error.
+    let r = e.run(Request::Create {
+        path: vp("x.md"),
+        template: Some("nope".into()),
+        title: None,
+    });
+    assert!(matches!(r, Err(OpsError::NotFound { .. })));
+}
+
+#[test]
 fn create_from_template() {
     let e = env(&[
         (

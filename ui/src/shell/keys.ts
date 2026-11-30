@@ -76,6 +76,13 @@ export function terminalKeyPolicy(e: KeyboardEvent): "app" | "terminal" {
   return id !== undefined && commands.get(id)?.global === true ? "app" : "terminal";
 }
 
+let capture: ((e: KeyboardEvent) => void) | null = null;
+
+/** While set, every keydown goes to `f` instead of running a command (recording a new key). */
+export function setKeyCapture(f: ((e: KeyboardEvent) => void) | null): void {
+  capture = f;
+}
+
 /** How long the first stroke of a chord (Ctrl+K) waits for the second. */
 export const CHORD_TIMEOUT_MS = 1500;
 const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph"]);
@@ -103,6 +110,13 @@ export function disarmChord(): void {
  * are ignored entirely.
  */
 export function handleKey(e: KeyboardEvent): boolean {
+  if (capture) {
+    // A key-recording session (Settings > Keybindings) gets every key, nothing runs.
+    e.preventDefault();
+    e.stopPropagation();
+    capture(e);
+    return true;
+  }
   if (e.isComposing || e.keyCode === 229) return false;
   if (MODIFIER_KEYS.has(e.key)) return false;
   if (inTerminal(e.target) && terminalKeyPolicy(e) === "terminal") return false;

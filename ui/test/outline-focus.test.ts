@@ -105,7 +105,7 @@ describe("outline view", () => {
     const o = new OutlineView();
     const el = document.body.appendChild(document.createElement("div"));
     o.mount(el);
-    expect(el.textContent).toBe("No note open");
+    expect(el.querySelector(".y-outline")!.textContent).toBe("No note open");
     o.dispose();
   });
 });

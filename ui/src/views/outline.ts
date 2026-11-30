@@ -2,7 +2,8 @@ import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { commands, views, type View } from "../registry";
-import { activeEditor, allControllers, onActiveEditorChange, setActiveController } from "../editor/controllers";
+import { allControllers, setActiveController } from "../editor/controllers";
+import { contextController, mountContextHeader, onContextChange, pinnedPath, type ContextHeader } from "./context-header";
 import { getDockApi } from "../shell/api";
 
 export interface Heading {
@@ -51,6 +52,8 @@ export function headingAt(hs: readonly Heading[], pos: number): number {
 
 const instances = new Set<OutlineView>();
 const attached = new WeakSet<EditorView>();
+/** Outline scroll offset per editor, so switching tabs keeps the reading position. */
+const scrolls = new WeakMap<EditorView, number>();
 
 /** Appends (once per view) a listener that keeps open outlines in sync. */
 function attach(view: EditorView): void {
@@ -74,6 +77,8 @@ export class OutlineView implements View {
   private current = -1;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private unsub: (() => void) | null = null;
+  private header: ContextHeader | null = null;
+  private ro: ResizeObserver | null = null;
 
   mount(el: HTMLElement): void {
     const root = document.createElement("div");
@@ -82,10 +87,28 @@ export class OutlineView implements View {
     root.setAttribute("aria-label", "Outline");
     root.addEventListener("keydown", (e) => this.onKey(e));
     el.appendChild(root);
+    this.header = mountContextHeader(el);
     this.root = root;
     instances.add(this);
-    this.unsub = onActiveEditorChange((c) => this.setView(c?.view ?? null));
-    this.setView(activeEditor()?.view ?? null);
+    root.addEventListener("scroll", () => this.rememberScroll());
+    // A hidden tab is detached and loses its scroll offset: put it back when it shows again.
+    if (typeof ResizeObserver !== "undefined") {
+      this.ro = new ResizeObserver(() => this.restoreScroll());
+      this.ro.observe(root);
+    }
+    this.unsub = onContextChange(() => this.setView(contextController()?.view ?? null));
+    this.setView(contextController()?.view ?? null);
+  }
+
+  private rememberScroll(): void {
+    if (this.view && this.root && this.root.clientHeight > 0) scrolls.set(this.view, this.root.scrollTop);
+  }
+
+  private restoreScroll(): void {
+    const root = this.root;
+    if (!root || !this.view || root.clientHeight === 0) return;
+    const y = scrolls.get(this.view);
+    if (y !== undefined && root.scrollTop !== y) root.scrollTop = y;
   }
 
   dispose(): void {
@@ -93,6 +116,10 @@ export class OutlineView implements View {
     instances.delete(this);
     this.unsub?.();
     this.unsub = null;
+    this.ro?.disconnect();
+    this.header?.dispose();
+    this.header?.el.remove();
+    this.header = null;
     this.root?.remove();
     this.root = null;
     this.view = null;
@@ -104,9 +131,20 @@ export class OutlineView implements View {
 
   private setView(v: EditorView | null): void {
     clearTimeout(this.timer);
+    if (v !== this.view) this.rememberScroll();
+    const changed = v !== this.view;
     this.view = v;
     if (v) attach(v);
     this.refresh();
+    if (changed) {
+      this.restoreScroll();
+      if (this.root && !scrolls.has(v as EditorView)) this.revealCurrent();
+    }
+  }
+
+  /** Scrolls the outline so the current heading is visible. */
+  private revealCurrent(): void {
+    this.items()[this.current]?.scrollIntoView?.({ block: "nearest" });
   }
 
   /** Called by the listener appended to every editor view. */
@@ -137,7 +175,7 @@ export class OutlineView implements View {
     if (this.headings.length === 0) {
       const m = document.createElement("div");
       m.className = "y-muted y-outline-empty";
-      m.textContent = this.view ? "No headings" : "No note open";
+      m.textContent = this.view ? "No headings" : pinnedPath() !== null ? "The pinned note is not open" : "No note open";
       root.appendChild(m);
       return;
     }
