@@ -66,10 +66,11 @@ pub(crate) fn finish(
         crate::git::switch(app, &root);
     }
     for job in fx.displaced {
-        drop(crate::displaced::spawn(
+        drop(crate::displaced::spawn_logged(
             job,
             app.conflicts_dir(),
             app.emitter(),
+            app.self_ref.clone(),
         ));
     }
     if let Some(job) = fx.lint {

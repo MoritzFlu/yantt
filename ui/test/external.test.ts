@@ -154,6 +154,20 @@ describe("dirty document, docChanged", () => {
     expect(docText(c)).toBe("a\nXb\nc\n");
   });
 
+  it("Keep mine shows one toast with Undo, which puts the other text back", async () => {
+    document.body.innerHTML = "";
+    const f = fakeTransport();
+    const c = make(f.transport);
+    edit(c, 2, "X");
+    changed(1, "h2", "a\nB\nc\n");
+    await c.keepMine();
+    const t = [...document.querySelectorAll(".y-toast")];
+    expect(t.length).toBe(1);
+    expect(t[0]!.textContent).toMatch(/Kept your version of .*saved as a copy/);
+    t[0]!.querySelector<HTMLButtonElement>(".y-toast-action")!.click();
+    expect(docText(c)).toBe("a\nB\nc\n");
+  });
+
   it("Esc in the banner focuses the editor", () => {
     const c = make(fakeTransport().transport);
     edit(c, 2, "X");
@@ -168,7 +182,7 @@ describe("deleted on disk", () => {
     const f = fakeTransport();
     const c = make(f.transport);
     emitCoreEvent({ type: "docMissing", data: { id: 1 } });
-    expect(c.banner.text).toBe("Deleted on disk");
+    expect(c.banner.text).toBe("This note was deleted outside the app");
     edit(c, 2, "X");
     await vi.advanceTimersByTimeAsync(5000);
     expect(f.calls.length).toBe(0);
@@ -209,7 +223,42 @@ describe("save conflict reply", () => {
     const c = make(f.transport);
     edit(c, 2, "X");
     await vi.advanceTimersByTimeAsync(1000);
-    expect(c.banner.text).toBe("Deleted on disk");
+    expect(c.banner.text).toBe("This note was deleted outside the app");
+  });
+});
+
+describe("scroll position per tab", () => {
+  it("is put back when a hidden tab shows again", () => {
+    const sizes: Array<() => void> = [];
+    const RO = class {
+      constructor(cb: () => void) {
+        sizes.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    };
+    vi.stubGlobal("ResizeObserver", RO);
+    try {
+      const c = make(fakeTransport().transport, "x\n".repeat(200));
+      const sc = c.view.scrollDOM;
+      sc.scrollTop = 320;
+      sc.dispatchEvent(new Event("scroll"));
+      sc.scrollTop = 0; // what detaching does
+      sizes.forEach((f) => f());
+      expect(sc.scrollTop).toBe(320);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("deleted inside the app", () => {
+  it("a retired controller shows no banner when the file disappears", async () => {
+    const f = fakeTransport();
+    const c = make(f.transport);
+    c.retire();
+    emitCoreEvent({ type: "docMissing", data: { id: 1 } });
+    expect(c.banner.shown).toBe(false);
   });
 });
 

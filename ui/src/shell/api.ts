@@ -24,16 +24,17 @@ export function openInCenter(id: string, component: string, title: string, param
   const ref =
     welcome ??
     api.panels.find((p) => p.id.startsWith("editor:")) ??
-    api.panels.find((p) => p.id === "settings" || p.id.startsWith("textfile:")) ??
-    api.activePanel ??
-    undefined;
-  api.addPanel({
-    id,
-    component,
-    title,
-    params,
-    position: ref ? { referencePanel: ref.id, direction: "within" } : undefined,
-  });
+    api.panels.find((p) => p.id === "settings" || p.id.startsWith("textfile:"));
+  // No editor area left (the last note was closed or deleted): open beside the Explorer, not as one of its tabs.
+  const explorer = api.getPanel("explorer");
+  const position = ref
+    ? { referencePanel: ref.id, direction: "within" as const }
+    : explorer
+      ? { referencePanel: explorer.id, direction: "right" as const }
+      : api.activePanel
+        ? { referencePanel: api.activePanel.id, direction: "within" as const }
+        : undefined;
+  api.addPanel({ id, component, title, params, position });
   if (welcome && welcome.group.panels.length === 2) welcome.api.close();
 }
 

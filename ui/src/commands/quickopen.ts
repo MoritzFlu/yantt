@@ -213,6 +213,10 @@ export function openQuickOpen(deps: QuickOpenDeps = defaultListDeps, initial = "
       const have = new Set(shown.map((i) => i.id));
       return hitItems({ ...r, hits: r.hits.filter((h) => !have.has(h.path) && !isInfraPath(h.path, h.type)) }).map((i) => ({ ...i, detail: `in text · ${(i.detail ?? "").trim()}`.replace(/ · $/, "") }));
     },
+    empty: (q) =>
+      isFacetQuery(q)
+        ? `No matches — try fewer filters, a shorter value, or check the spelling of type: / topic:`
+        : `No matches for "${q.trim()}" — try fewer letters, a word from the text, type:meeting, topic:name or note#heading`,
     isSearch: isFacetQuery,
     async search(q) {
       if (deps.facets) {

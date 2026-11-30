@@ -48,6 +48,27 @@ beforeEach(() => {
   document.body.innerHTML = "";
 });
 
+describe("quick-open with no result", () => {
+  it("a word that matches nothing says what to try, and the row cannot be picked", async () => {
+    const d = deps();
+    openQuickOpen(d);
+    await flush();
+    await type("zzzzzz");
+    expect(rows().length).toBe(1);
+    expect(rows()[0]).toMatch(/^No matches for "zzzzzz" — try /);
+    key("Enter");
+    await flush();
+    expect(d.open).not.toHaveBeenCalled();
+  });
+
+  it("a facet query without hits also gets a hint", async () => {
+    openQuickOpen(deps());
+    await flush();
+    await type("type:meeting nosuchword");
+    expect(rows()[0]).toMatch(/^No matches — try /);
+  });
+});
+
 describe("quick-open facets", () => {
   it("`topic:ts` suggests values with counts; picking one continues the query", async () => {
     const d = deps();
@@ -125,7 +146,7 @@ describe("quick-open text and headings", () => {
     openQuickOpen(deps());
     await flush();
     await type("sched");
-    expect(rows()).toEqual([]);
+    expect(rows().filter((r) => !r!.startsWith("No matches"))).toEqual([]);
     await type("tsn");
     expect(rows()).toContain("TSN overview");
     expect(isTight([0, 4, 9], "abcdefghij")).toBe(false);

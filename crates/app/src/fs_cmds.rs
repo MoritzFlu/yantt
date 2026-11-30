@@ -20,7 +20,12 @@ pub const TRASH_DIR: &str = ".trash";
 pub(crate) fn is_fs_cmd(cmd: &Cmd) -> bool {
     matches!(
         cmd,
-        Cmd::Mkdir { .. } | Cmd::MoveDir { .. } | Cmd::Trash { .. } | Cmd::Restore { .. }
+        Cmd::Mkdir { .. }
+            | Cmd::MoveDir { .. }
+            | Cmd::Trash { .. }
+            | Cmd::Restore { .. }
+            | Cmd::TrashList
+            | Cmd::TrashPurge { .. }
     )
 }
 
@@ -98,23 +103,36 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             if !fs.exists(&abs) {
                 return Err(err(UiErrorKind::NotFound, path.as_str()));
             }
-            let stamp = std::time::SystemTime::now()
+            let mut stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis());
+            // One stamp per item: two deletes within a millisecond must not share a folder.
+            while fs.exists(&root.join(TRASH_DIR).join(stamp.to_string())) {
+                stamp += 1;
+            }
             let id = format!("{stamp}/{}", path.as_str());
             let dest = root.join(TRASH_DIR).join(&id);
             if let Some(d) = dest.parent() {
                 fs.create_dir_all(d).map_err(|e| io(&id, &e))?;
             }
+            let is_dir = abs.is_dir();
             fs.rename(&abs, &dest, true)
                 .map_err(|e| io(path.as_str(), &e))?;
+            // What was deleted, for the Trash view (a path alone cannot tell a folder from a note).
+            let _ = fs.write_atomic(
+                &root.join(TRASH_DIR).join(format!("{stamp}.meta")),
+                format!(
+                    "{}\n{}\n",
+                    if is_dir { "dir" } else { "file" },
+                    path.as_str()
+                )
+                .as_bytes(),
+            );
             after(app, &[WatchEvent::Removed(abs)]);
             Ok(Reply::Trashed { path, trash: id })
         }
         Cmd::Restore { trash, to } => {
-            if trash.split('/').any(|c| c.is_empty() || c == "..") || trash.starts_with('/') {
-                return Err(err(UiErrorKind::InvalidPath, "bad trash id"));
-            }
+            valid_trash_id(&trash)?;
             let src = root.join(TRASH_DIR).join(&trash);
             if !fs.exists(&src) {
                 return Err(err(UiErrorKind::NotFound, "the trashed item is gone"));
@@ -131,11 +149,103 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             }
             fs.rename(&src, &abs, true)
                 .map_err(|e| io(to.as_str(), &e))?;
+            prune_trash(&root, &trash);
             after(app, &[WatchEvent::Changed(abs)]);
             Ok(Reply::Restored { path: to })
         }
+        Cmd::TrashList => Ok(Reply::TrashItems {
+            items: list_trash(&fs, &root),
+        }),
+        Cmd::TrashPurge { trash } => {
+            let id = valid_trash_id(&trash)?;
+            let stamp = id.split('/').next().unwrap_or_default();
+            let dir = root.join(TRASH_DIR).join(stamp);
+            if !dir.is_dir() {
+                return Err(err(UiErrorKind::NotFound, "the trashed item is gone"));
+            }
+            std::fs::remove_dir_all(&dir).map_err(|e| io(&trash, &e))?;
+            let _ = std::fs::remove_file(root.join(TRASH_DIR).join(format!("{stamp}.meta")));
+            Ok(Reply::Ok)
+        }
         _ => Err(err(UiErrorKind::Internal, "not a file command")),
     }
+}
+
+fn valid_trash_id(trash: &str) -> Result<&str, UiError> {
+    if trash
+        .split('/')
+        .any(|c| c.is_empty() || c == "." || c == "..")
+        || trash.starts_with('/')
+    {
+        return Err(err(UiErrorKind::InvalidPath, "bad trash id"));
+    }
+    Ok(trash)
+}
+
+/// After a restore: removes the folders (and the meta file) the item left empty in the trash.
+fn prune_trash(root: &Path, id: &str) {
+    let trash = root.join(TRASH_DIR);
+    let mut dir = trash.join(id);
+    while dir.pop() && dir != trash {
+        if std::fs::remove_dir(&dir).is_err() {
+            return;
+        }
+    }
+    if let Some(stamp) = id.split('/').next() {
+        let _ = std::fs::remove_file(trash.join(format!("{stamp}.meta")));
+    }
+}
+
+/// The items in `.trash/`, newest first. Items trashed before the meta files existed are
+/// recognised by walking down the single-child chain below their stamp.
+fn list_trash(fs: &RealFs, root: &Path) -> Vec<yantt_core_types::TrashItem> {
+    let trash = root.join(TRASH_DIR);
+    let mut items = Vec::new();
+    let Ok(stamps) = fs.list(&trash) else {
+        return items;
+    };
+    for st in stamps.iter().filter(|e| e.is_dir) {
+        let Ok(at) = st.name.parse::<u64>() else {
+            continue;
+        };
+        let (mut rel, mut abs) = (String::new(), trash.join(&st.name));
+        let mut is_dir = true;
+        let meta = std::fs::read_to_string(trash.join(format!("{}.meta", st.name)))
+            .ok()
+            .and_then(|m| {
+                let mut l = m.lines();
+                Some((l.next()? == "dir", l.next()?.to_owned()))
+            });
+        if let Some((d, p)) = meta {
+            is_dir = d;
+            rel = p;
+        } else {
+            while let Ok(list) = fs.list(&abs) {
+                let [one] = list.as_slice() else { break };
+                rel = if rel.is_empty() {
+                    one.name.clone()
+                } else {
+                    format!("{rel}/{}", one.name)
+                };
+                abs = abs.join(&one.name);
+                if !one.is_dir {
+                    is_dir = false;
+                    break;
+                }
+            }
+        }
+        if rel.is_empty() {
+            continue;
+        }
+        items.push(yantt_core_types::TrashItem {
+            id: format!("{}/{rel}", st.name),
+            path: rel,
+            at,
+            is_dir,
+        });
+    }
+    items.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.path.cmp(&b.path)));
+    items
 }
 
 fn move_dir(

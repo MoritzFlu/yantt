@@ -28,6 +28,7 @@ yantt backlinks projects/tsn.md               # notes linking here: path, line, 
 yantt capture "Call with Max" --type meeting --topic tsn < body.txt   # new inbox note
 yantt template meeting --title "Sync"         # render a template to stdout
 yantt context                                 # active note, selection, cursor line (JSON, app must run)
+yantt log [--since 10m]                       # recent change events of the vault (app must run)
 ```
 
 Paths are relative to the notes folder.
@@ -73,7 +74,7 @@ Plain TSV, one record per line, tabs and newlines inside fields replaced by spac
 `search`: `path line title type topics snippet`, at most 20 hits (`--limit N`), then `+N more`.
 `get`: first line `hash<TAB><hash><TAB>lines<TAB>a-b`, then the text.
 Writes print `ok<TAB><new hash>`; `move` prints `ok<TAB><new path>` plus `updated` and `skipped` lines for the notes whose links were fixed or could not be.
-`context` prints JSON `{path, selection, cursor_line}`.
+`context` prints JSON `{path, selection, cursor_line}`, plus `events` (the latest `overwritten` entries of `yantt log`) when there are any.
 A partial regex search (2 s cap) prints a `partial:` note on stderr.
 
 ## Exit codes
@@ -103,6 +104,23 @@ Nothing is lost on either side.
 
 `move` fixes links in other notes per file; check the `skipped` lines and fix those by hand.
 
+## After writing: check `yantt log`
+
+The app never sends you events, and a write that returned `ok` can still lose a race with the user:
+when the user types in the same note, the app tries to merge both texts, and if it cannot, the user may choose "Keep mine".
+Then your text is not on disk any more; it is saved as a conflict copy.
+After a series of writes (and before you report a note as done), run `yantt log --since 10m` and read the lines:
+
+```
+<unix ms><TAB><origin><TAB><path><TAB><kind><TAB><detail>
+```
+
+`kind` is `wrote`, `moved`, `removed` (your own operations) or `overwritten`.
+`overwritten` means the user's save replaced your text, for example `user kept their version; your text saved as conflict copy /…/conflicts/a-20261130-101500-1a2b3c4d.md`.
+Read the copy, then `get` the note again and re-apply what is still missing.
+`--since` takes a span (`30s`, `10m`, `2h`, `1d`) or unix milliseconds; `yantt log` exits 1 when there are no events.
+The log lives in the app (last 200 events of this run); `yantt context` also returns the latest `overwritten` events under `events`.
+
 ## Context
 
 `yantt context` returns what the user sees: the active note, the selected text and the cursor line.
@@ -123,5 +141,6 @@ Use `yantt` instead of raw file access for searching and editing notes (see docs
   Exit code 3 means the note changed: run `get` again, redo the edit, never reuse the old hash.
 - Sort the inbox: `set-meta` for type and topics, then `yantt move` (links are fixed).
 - "This note" or "the selection": `yantt context`.
+- After writes run `yantt log --since 10m`: an `overwritten` line means the user kept their version and your text is in a conflict copy; read it and redo what is missing.
 - Tasks: `yantt todo add "text"` (inbox), `yantt todo list --today`; changes need `--expect <filehash>` from the list.
 ```

@@ -1,6 +1,5 @@
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import type { Range } from "@codemirror/state";
-import type { SyntaxNode } from "@lezer/common";
 import type { Syntax } from "../../../registry";
 import { onTodoSettings, statusColourName } from "../../../todo/settings";
 import { colourVar } from "../../../todo/model";
@@ -8,8 +7,8 @@ import type { PreviewFeature } from "../feature";
 import { hide } from "../helpers";
 import { refreshPreview } from "../refresh";
 
-/** `[key:: value]` split into its parts (the parser guarantees the shape). */
-const FIELD = /^\[([A-Za-z][\w-]*):: ?([^\]]*)\]$/;
+/** `[key:: value]` or the bare `key:: value`, split into its parts (the parser guarantees the shape). */
+const FIELD = /^(?:\[([A-Za-z][\w-]*):: ?([^\]]*)\]|([A-Za-z][\w-]*):: (.*))$/;
 
 class FieldWidget extends WidgetType {
   constructor(
@@ -35,26 +34,20 @@ class FieldWidget extends WidgetType {
   }
 }
 
-const inTask = (n: SyntaxNode): boolean => {
-  for (let p = n.parent; p; p = p.parent) if (p.name === "Task") return true;
-  return false;
-};
-
 /**
- * `[key:: value]` on a task line (`- [ ] text [status:: in-progress] [due:: 2026-12-03]`) as a
- * small dim chip: a status chip shows only its value, in the colour of its status. The raw
- * text comes back while the selection touches the line (D9), then as a chip mark. Decoration
- * only: the text never changes. Outside task lines a field stays plain text (and no link).
+ * `[key:: value]` (`- [ ] text [status:: in-progress] [due:: 2026-12-03]`, or in any paragraph)
+ * and the bare `status:: active` at the start of a line as a small dim chip: a status chip shows
+ * only its value, in the colour of its status. The raw text comes back while the selection
+ * touches the line (D9), then as a chip mark. Decoration only: the text never changes.
  */
 export const fieldSyntax: Syntax = {
   id: "inline-field",
   nodes: ["InlineField"],
   decorate(n, ctx) {
-    if (!inTask(n.node)) return [];
     const m = FIELD.exec(ctx.state.sliceDoc(n.from, n.to));
     if (!m) return [];
-    const key = m[1]!;
-    const value = m[2]!.trim();
+    const key = (m[1] ?? m[3])!;
+    const value = (m[2] ?? m[4] ?? "").trim();
     const colour = key === "status" ? statusColourName(value) : null;
     const out: Range<Decoration>[] = [];
     if (ctx.revealed(n.from, n.to)) {

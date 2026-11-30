@@ -16,7 +16,7 @@ use yantt_vault::fs::{DISPLACED_PREFIX, Fs, RealFs};
 use yantt_vault::settle::{RealSleeper, Settled, Sleeper, settle};
 
 /// One displaced file to examine.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Job {
     /// The displaced file.
     pub path: PathBuf,
@@ -24,6 +24,18 @@ pub struct Job {
     pub label: String,
     /// The file is deleted without a copy if its stable content has this hash.
     pub unchanged: Option<ContentHash>,
+    /// The save that displaced the bytes was forced ("Keep mine").
+    pub forced: bool,
+    /// Client that wrote the bytes being displaced, when the app knows it.
+    pub affected: Option<String>,
+}
+
+/// What a settled job did.
+pub(crate) struct Outcome {
+    /// The toast to show, if any.
+    pub toast: Option<CoreEvent>,
+    /// The conflict copy that was written, if any.
+    pub copy: Option<PathBuf>,
 }
 
 /// Directory for conflict copies, next to the state file.
@@ -41,20 +53,26 @@ pub(crate) fn run(
     job: &Job,
     now: Civil,
 ) -> Option<CoreEvent> {
+    run_full(sleeper, conflicts, job, now).toast
+}
+
+/// Like [`run`], also reporting the conflict copy.
+pub(crate) fn run_full(sleeper: &dyn Sleeper, conflicts: &Path, job: &Job, now: Civil) -> Outcome {
+    let none = |toast| Outcome { toast, copy: None };
     let fs = RealFs;
     let nonempty = job.unchanged != Some(ContentHash::of(b""));
     match settle(&fs, &job.path, sleeper, nonempty) {
-        Settled::Gone => None,
-        Settled::Unsettled => Some(toast(format!(
+        Settled::Gone => none(None),
+        Settled::Unsettled => none(Some(toast(format!(
             "An external edit to {} is still changing; it stays in {}",
             job.label,
             job.path.display()
-        ))),
+        )))),
         Settled::Stable { bytes, hash } => {
             if job.unchanged == Some(hash) {
                 // Nothing external was lost: the bytes equal what we replaced.
                 let _ = fs.remove(&job.path);
-                return None;
+                return none(None);
             }
             let stem = original_name(&job.path)
                 .and_then(|n| {
@@ -75,18 +93,24 @@ pub(crate) fn run(
             match copied {
                 Ok(()) => {
                     let _ = fs.remove(&job.path);
-                    Some(toast(format!(
-                        "An external edit to {} was kept in {}",
-                        job.label,
-                        dest.display()
-                    )))
+                    Outcome {
+                        // Keep mine: the window already tells the user, in one toast with Undo.
+                        toast: (!job.forced).then(|| {
+                            toast(format!(
+                                "An external edit to {} was kept in {}",
+                                job.label,
+                                dest.display()
+                            ))
+                        }),
+                        copy: Some(dest),
+                    }
                 }
                 // Never delete the only copy.
-                Err(e) => Some(toast(format!(
+                Err(e) => none(Some(toast(format!(
                     "Could not copy the external edit to {}: {e}; it stays in {}",
                     job.label,
                     job.path.display()
-                ))),
+                )))),
             }
         }
     }
@@ -97,9 +121,24 @@ fn toast(message: String) -> CoreEvent {
 }
 
 /// Runs `job` on a new thread with the real sleeper and emits the toast.
+#[cfg(test)]
 pub fn spawn(job: Job, conflicts: PathBuf, emit: EmitFn) -> JoinHandle<()> {
+    spawn_logged(job, conflicts, emit, std::sync::Weak::new())
+}
+
+/// Like [`spawn`]; a conflict copy is also entered in the change log of `app`.
+pub(crate) fn spawn_logged(
+    job: Job,
+    conflicts: PathBuf,
+    emit: EmitFn,
+    app: std::sync::Weak<crate::state::AppState>,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        if let Some(ev) = run(&RealSleeper, &conflicts, &job, now_local()) {
+        let out = run_full(&RealSleeper, &conflicts, &job, now_local());
+        if let (Some(copy), Some(app)) = (&out.copy, app.upgrade()) {
+            crate::changelog::record_overwritten(&app, &job, copy);
+        }
+        if let Some(ev) = out.toast {
             emit(ev);
         }
     })
@@ -141,6 +180,7 @@ fn leftover_job(root: &Path, displaced: &Path) -> Job {
         path: displaced.to_path_buf(),
         label,
         unchanged,
+        ..Job::default()
     }
 }
 
@@ -245,6 +285,7 @@ mod tests {
             path: p.clone(),
             label: "a.md".into(),
             unchanged: Some(ContentHash::of(b"base\n")),
+            ..Job::default()
         };
         spawn(job, conflicts.clone(), emit).join().unwrap();
         assert!(!p.exists());
@@ -263,6 +304,7 @@ mod tests {
             path: p.clone(),
             label: "a.md".into(),
             unchanged: Some(ContentHash::of(b"base\n")),
+            ..Job::default()
         };
         spawn(job, conflicts.clone(), emit).join().unwrap();
         assert!(!p.exists());
@@ -285,6 +327,7 @@ mod tests {
             path: d.path().join(DISP),
             label: "a.md".into(),
             unchanged: None,
+            ..Job::default()
         };
         spawn(job, d.path().join("c"), emit).join().unwrap();
         assert!(log.lock().unwrap().is_empty());
@@ -308,6 +351,7 @@ mod tests {
             path: p.clone(),
             label: "a.md".into(),
             unchanged: None,
+            ..Job::default()
         };
         let ev = run(
             &Writer(&p, AtomicU64::new(0)),
@@ -329,6 +373,7 @@ mod tests {
             path: p,
             label: "my note.md".into(),
             unchanged: None,
+            ..Job::default()
         };
         run(
             &yantt_vault::settle::RealSleeper,

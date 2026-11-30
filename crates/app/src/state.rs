@@ -172,6 +172,8 @@ pub struct AppState {
             ),
         >,
     >,
+    /// Recent change events for agents (`yantt log`).
+    pub(crate) changes: crate::changelog::ChangeLog,
     /// Identifies this run of the app in journal entries.
     pub(crate) session: u64,
     /// Git integration: repository map, status cache, operation gate, scheduler.
@@ -229,6 +231,7 @@ impl AppState {
             tombstones: Mutex::new(std::collections::HashMap::new()),
             origins: Mutex::default(),
             last_origins: Mutex::default(),
+            changes: crate::changelog::ChangeLog::default(),
             session: crate::journal::now_nanos(),
             git: crate::git::GitHost::default(),
             terminals: crate::terminal::Terminals::default(),

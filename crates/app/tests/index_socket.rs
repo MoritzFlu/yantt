@@ -1254,6 +1254,62 @@ fn explorer_folder_ops_trash_restore_and_move_fix_links_and_index() {
     )
     .unwrap();
     assert!(titles(&f).contains(&"other/c.md".to_owned()));
+    // The restore leaves no empty folders behind; the Trash view lists what is still in there.
+    assert!(
+        !f.root
+            .join(".trash")
+            .join(trash.split('/').next().unwrap())
+            .exists()
+    );
+    let items = |f: &Fx| match dispatch(&f.app, Cmd::TrashList).unwrap() {
+        Reply::TrashItems { items } => items,
+        r => panic!("{r:?}"),
+    };
+    assert!(items(&f).is_empty());
+    let Reply::Trashed { trash: t1, .. } = dispatch(
+        &f.app,
+        Cmd::Trash {
+            path: vp("other/c.md"),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let Reply::Trashed { trash: t2, .. } = dispatch(
+        &f.app,
+        Cmd::Trash {
+            path: vp("archive/proj/sub"),
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let list = items(&f);
+    assert_eq!(list.len(), 2, "{list:?}");
+    let sub = list.iter().find(|i| i.path == "archive/proj/sub").unwrap();
+    assert!(sub.is_dir);
+    assert_eq!(sub.id, t2);
+    assert!(!list.iter().find(|i| i.path == "other/c.md").unwrap().is_dir);
+    dispatch(&f.app, Cmd::TrashPurge { trash: t2.clone() }).unwrap();
+    assert!(!f.root.join(".trash").join(&t2).exists());
+    assert_eq!(items(&f).len(), 1);
+    assert!(
+        dispatch(
+            &f.app,
+            Cmd::TrashPurge {
+                trash: "../x".into()
+            }
+        )
+        .is_err()
+    );
+    dispatch(
+        &f.app,
+        Cmd::Restore {
+            trash: t1,
+            to: vp("other/c.md"),
+        },
+    )
+    .unwrap();
     assert!(
         dispatch(
             &f.app,
@@ -1263,5 +1319,85 @@ fn explorer_folder_ops_trash_restore_and_move_fix_links_and_index() {
             }
         )
         .is_err()
+    );
+}
+
+#[test]
+fn keep_mine_is_reported_to_the_agent_by_log_and_context() {
+    let f = fx(&[("a.md", "# A\n\none\n")], true);
+    wait("socket", || f.sock().exists());
+    f.ready();
+    let (id, hash) = open_doc(&f, "a.md");
+    let o = yantt(
+        &f,
+        &[
+            "--as",
+            "claude-code",
+            "replace",
+            "a.md",
+            "--expect",
+            &hash.to_hex(),
+        ],
+        Some("# A\n\nagent text\n"),
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    wait("DocChanged", || {
+        f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::DocChanged { .. }))
+    });
+    // The agent's own write is listed.
+    let o = yantt(&f, &["log"], None);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(out.contains("claude-code\ta.md\twrote"), "{out}");
+    // The user keeps their version: a forced save over the agent's text.
+    let r = dispatch(
+        &f.app,
+        Cmd::Save {
+            id,
+            version: 1,
+            base: hash,
+            force: true,
+            text: "# A\n\nuser text\n".into(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
+    wait("overwritten entry", || {
+        String::from_utf8_lossy(&yantt(&f, &["log", "--since", "1h"], None).stdout)
+            .contains("overwritten")
+    });
+    let o = yantt(&f, &["log", "--since", "1h"], None);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        out.contains("user kept their version; your text saved as conflict copy"),
+        "{out}"
+    );
+    let o = yantt(&f, &["--json", "log"], None);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "overwritten" && e["affected"] == "claude-code"),
+        "{v}"
+    );
+    let o = yantt(&f, &["context"], None);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["events"][0]["kind"], "overwritten", "{v}");
+    assert!(
+        v["events"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("conflict copy")
+    );
+    // A bad span is a usage error.
+    assert_eq!(
+        yantt(&f, &["log", "--since", "soon"], None).status.code(),
+        Some(2)
     );
 }

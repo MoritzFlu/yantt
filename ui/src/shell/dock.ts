@@ -25,6 +25,8 @@ type Side = keyof StoredLayout["hidden"];
 export const SIDE_WIDTH = { left: 280, right: 300 } as const;
 /** Side sheets never get narrower than this, nor wider than this share of the window. */
 export const SIDE_MIN = 200;
+/** The Context bar holds five tabs: below this width they would not fit. */
+export const CONTEXT_MIN = 260;
 export const SIDE_MAX_SHARE = 0.4;
 /** An editor group never gets narrower than this (it is shrunk first in a small window). */
 export const EDITOR_MIN = 360;
@@ -118,11 +120,32 @@ export function bottomHeight(api: DockviewApi, share: number, floor = 160): numb
   return Math.max(floor, Math.round(api.height * share));
 }
 
+/** Tab tooltips of the Context bar: the labels are short so that all five tabs fit at 1280 px. */
+const TAB_TIPS: Record<string, string> = {
+  context: "Outline of the active note",
+  backlinks: "Links: notes that link to the active note",
+  tasks: "Tasks of the whole vault",
+  changes: "Changes since you last looked",
+  git: "Git status and sync",
+};
+
+/** Gives the side tabs their short titles (also for layouts saved with "Backlinks") and tooltips. */
+export function tidySideTabs(api: DockviewApi): void {
+  for (const [id, tip] of Object.entries(TAB_TIPS)) {
+    const p = api.getPanel(id);
+    if (!p) continue;
+    const want = PANEL_SPECS[id]!.title;
+    if (p.title !== want) p.api.setTitle(want);
+    const tab = (p.view as unknown as { tab?: { element?: HTMLElement } }).tab?.element;
+    if (tab) tab.title = tip;
+  }
+}
+
 /** The dockable side panels: what `ensurePanel` re-creates after the user closed one. */
 export const PANEL_SPECS: Record<string, PanelSpec> = {
   explorer: { component: "explorer", title: "Explorer", side: "left", initialWidth: SIDE_WIDTH.left },
   context: { component: "outline", title: "Outline", side: "right", initialWidth: SIDE_WIDTH.right },
-  backlinks: { component: "backlinks", title: "Backlinks", side: "right" },
+  backlinks: { component: "backlinks", title: "Links", side: "right" },
   tasks: { component: "tasks", title: "Tasks", side: "right" },
   changes: { component: "changes", title: "Changes", side: "right" },
   git: { component: "git", title: "Git", side: "right" },
@@ -194,7 +217,7 @@ export function enforceSizes(api: DockviewApi, reset = false): void {
     const first = g.panels[0]?.id;
     const side = first === "terminal" ? null : first === "explorer" ? "left" : "right";
     if (!side) continue;
-    g.api.setConstraints({ minimumWidth: SIDE_MIN, maximumWidth: Math.max(SIDE_MIN, Math.floor(total * SIDE_MAX_SHARE)) });
+    g.api.setConstraints({ minimumWidth: side === "right" ? CONTEXT_MIN : SIDE_MIN, maximumWidth: Math.max(SIDE_MIN, Math.floor(total * SIDE_MAX_SHARE)) });
     if (g.api.isVisible && total > 0) g.api.setSize({ width: sideWidth(side, total, reset ? undefined : g.api.width) });
   }
 }
@@ -217,6 +240,7 @@ export function defaultLayout(api: DockviewApi): void {
   api.getPanel("context")?.group.api.setVisible(false);
   api.getPanel("terminal")?.group.api.setVisible(false);
   enforceSizes(api, true);
+  tidySideTabs(api);
 }
 
 export interface Dock {
@@ -304,6 +328,7 @@ export function createDock(
           group(s)?.api.setVisible(!stored.hidden[s]);
         }
         enforceSizes(api);
+        tidySideTabs(api);
         return true;
       } catch {
         /* fall through to the default layout */
@@ -354,12 +379,30 @@ export function createDock(
       } catch {
         /* ignore */
       }
-      api.clear();
-      defaultLayout(api);
+      resetLayout(api);
       for (const s of sides) onToggle(s, !isHidden(s));
       save();
     },
   };
+}
+
+/**
+ * Puts the side sheets (Explorer, the Context bar) back at their default places and sizes. Open
+ * notes, the Welcome tab, Settings and the terminal panel stay as they are: closing a panel
+ * ends the programs running in it, and a note is not to be closed by a layout command. Without
+ * any panel left there is nothing to keep, and the default layout is built.
+ */
+export function resetLayout(api: DockviewApi): void {
+  const sideIds = Object.keys(PANEL_SPECS).filter((id) => id !== "terminal");
+  for (const id of sideIds) api.getPanel(id)?.api.close();
+  if (api.panels.length === 0) return defaultLayout(api);
+  // Editor groups first: the Explorer anchors to the left edge, the Context bar to the right.
+  for (const id of sideIds) ensurePanel(api, id);
+  api.getPanel("context")?.api.setActive();
+  api.getPanel("context")?.group.api.setVisible(false);
+  api.getPanel("explorer")?.group.api.setVisible(true);
+  enforceSizes(api, true);
+  tidySideTabs(api);
 }
 
 export function registerShellCommands(dock: Dock): void {

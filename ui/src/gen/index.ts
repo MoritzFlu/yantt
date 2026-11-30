@@ -40,6 +40,7 @@ export type { SettingsWritten } from "./SettingsWritten";
 export type { SettingValue } from "./SettingValue";
 export type { ThemePayload } from "./ThemePayload";
 export type { ThemeSummary } from "./ThemeSummary";
+export type { TrashItem } from "./TrashItem";
 export type { TodoCategory } from "./TodoCategory";
 export type { TodoGroup } from "./TodoGroup";
 export type { TodoItem } from "./TodoItem";

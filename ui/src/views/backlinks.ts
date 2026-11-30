@@ -153,7 +153,7 @@ export function showBacklinks(): void {
     panel = api.addPanel({
       id: "backlinks",
       component: "backlinks",
-      title: "Backlinks",
+      title: "Links",
       ...(ref ? { position: { referencePanel: "context", direction: "within" as const } } : { initialWidth: 300, position: { direction: "right" as const } }),
     });
   }

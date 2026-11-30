@@ -87,6 +87,29 @@ export function parseNoteLine(line: string): NoteLine {
   return out;
 }
 
+/** Rows for a `#word` typed in the title: the exact topic, then topics that start with it, then "create" (explicit, last). */
+export function topicChoices(word: string, known: readonly string[]): Array<{ value: string; create: boolean }> {
+  const w = word.toLowerCase();
+  const exact = known.filter((k) => k.toLowerCase() === w);
+  const prefix = known.filter((k) => k.toLowerCase().startsWith(w) && k.toLowerCase() !== w).sort((a, b) => a.length - b.length || a.localeCompare(b));
+  const rows = [...exact, ...prefix].map((value) => ({ value, create: false }));
+  if (exact.length === 0 && w !== "") rows.push({ value: word, create: true });
+  return rows;
+}
+
+/** The topic a `#word` of the title means: exact > prefix > the word itself (a new topic), unless the user chose "create". */
+export function resolveTopic(word: string, known: readonly string[], forced: ReadonlySet<string>): string {
+  if (forced.has(word.toLowerCase())) return word;
+  const c = topicChoices(word, known)[0];
+  return c && !c.create ? c.value : word;
+}
+
+/** The `#word` being typed at the end of the title (without the `#`), or null. */
+export function titleHashWord(title: string): string | null {
+  const m = /(?:^|\s)#([\p{L}][\p{L}\p{N}_-]*)$/u.exec(title);
+  return m ? m[1]! : null;
+}
+
 /** A leading `[]` / `[ ]` / `- [ ]` marks the line as a task. */
 const TASK_MARK = /^\s*(?:-\s*)?\[\s?\]\s*/;
 
@@ -190,6 +213,8 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
   const topics: string[] = [];
   let known: string[] = [];
   let shown: Array<{ value: string; create: boolean }> = [];
+  /** Words of the title for which the user chose "create" instead of the existing topic they match. */
+  const forced = new Set<string>();
   let active = 0;
   let closed = false;
   let busy = false;
@@ -252,7 +277,7 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
       return;
     }
     const l = parseNoteLine(title.value);
-    where.textContent = ["→ Inbox (notes)", ...l.topics.map((t) => `#${t}`), ...(l.type ? [`type:${l.type}`] : [])].join(" ");
+    where.textContent = ["→ Inbox (notes)", ...l.topics.map((t) => `#${resolveTopic(t, known, forced)}`), ...(l.type ? [`type:${l.type}`] : [])].join(" ");
   }
 
   function syncTemplate(): void {
@@ -286,29 +311,48 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
     }
     const q = topicIn.value.trim().replace(/^#/, "");
     const have = new Set(topics.map((t) => t.toLowerCase()));
-    // Existing topics first (prefix, then contains); creating the typed text is the last row.
-    shown = existingFirst(
-      known.filter((k) => !have.has(k.toLowerCase())),
-      q,
-      "topic",
-      { create: !have.has(q.toLowerCase()) },
-    )
-      .filter(() => q !== "")
-      .slice(0, MAX_SUGGESTIONS)
-      .map((i) => ({ value: i.id, create: !!i.detail }));
+    const word = q === "" ? titleHashWord(title.value) : null;
+    if (word !== null) {
+      // `#ts` in the title: exact > prefix > an explicit "create 'ts'" row (Tab or click picks the highlighted one).
+      shown = topicChoices(word, known).slice(0, MAX_SUGGESTIONS);
+    } else {
+      // Existing topics first (prefix, then contains); creating the typed text is the last row.
+      shown = existingFirst(
+        known.filter((k) => !have.has(k.toLowerCase())),
+        q,
+        "topic",
+        { create: !have.has(q.toLowerCase()) },
+      )
+        .filter(() => q !== "")
+        .slice(0, MAX_SUGGESTIONS)
+        .map((i) => ({ value: i.id, create: !!i.detail }));
+    }
     if (active >= shown.length) active = Math.max(0, shown.length - 1);
     shown.forEach((sg, i) => {
-      const r = el("div", "y-cc-sugg-row", sg.create ? `${sg.value} · new topic` : sg.value);
+      const r = el("div", "y-cc-sugg-row", sg.create ? (word !== null ? `create '${sg.value}' · new topic` : `${sg.value} · new topic`) : sg.value);
       r.setAttribute("role", "option");
       if (i === active) r.setAttribute("aria-selected", "true");
       r.addEventListener("mousedown", (e) => {
         e.preventDefault();
-        addTopic(sg.value);
-        topicIn.focus();
+        if (word !== null) pickTitleTopic(sg);
+        else {
+          addTopic(sg.value);
+          topicIn.focus();
+        }
       });
       sugg.append(r);
     });
     sugg.hidden = shown.length === 0;
+  }
+
+  /** Completes the `#word` at the end of the title with the chosen row; "create" keeps the typed word and marks it as new. */
+  function pickTitleTopic(sg: { value: string; create: boolean }): void {
+    title.value = title.value.replace(/#[\p{L}][\p{L}\p{N}_-]*$/u, `#${sg.value} `);
+    if (sg.create) forced.add(sg.value.toLowerCase());
+    active = 0;
+    updateWhere();
+    renderSugg();
+    title.focus();
   }
 
   async function updateTask(): Promise<void> {
@@ -362,7 +406,10 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
     }
     if (topicIn.value.trim()) addTopic(topicIn.value);
     const allTopics = [...topics];
-    for (const t of line.topics) if (!allTopics.some((x) => x.toLowerCase() === t.toLowerCase())) allTopics.push(t);
+    for (const raw of line.topics) {
+      const t = resolveTopic(raw, known, forced);
+      if (!allTopics.some((x) => x.toLowerCase() === t.toLowerCase())) allTopics.push(t);
+    }
     const type = line.type ?? (typeSel.value || null);
     try {
       let path: string;
@@ -391,10 +438,22 @@ export function openCaptureCard(deps: CaptureDeps = defaultCaptureDeps, root: HT
       setMode("task");
     }
     if (mode === "task") void updateTask();
-    else updateWhere();
+    else {
+      active = 0;
+      updateWhere();
+      renderSugg();
+    }
   });
   title.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && e.shiftKey && mode === "note") {
+    const word = mode === "note" && topicIn.value.trim() === "" ? titleHashWord(title.value) : null;
+    if (word !== null && shown.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      active = (active + (e.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length;
+      renderSugg();
+    } else if (word !== null && shown.length > 0 && e.key === "Tab" && !e.shiftKey) {
+      e.preventDefault();
+      pickTitleTopic(shown[active]!);
+    } else if (e.key === "Enter" && e.shiftKey && mode === "note") {
       e.preventDefault();
       e.stopPropagation();
       body.focus();

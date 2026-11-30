@@ -151,6 +151,8 @@ export class AutoSaver {
     this.cancelTimer();
     while (this.inflight) await this.inflight;
     this.lastConflict = null;
+    // A forced save of unchanged text (Save again after a delete) still needs a version newer than the last one saved.
+    if (this.version <= this.savedVersion) this.version += 1;
     await this.doSave(true);
   }
 

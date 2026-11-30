@@ -131,10 +131,15 @@ describe("inline fields in live preview", () => {
     }
   });
 
-  it("only task lines get chips; `[a:: b]` in a paragraph stays plain text", () => {
-    const v = mk("some text [key:: value]\n\n- [ ] t [key:: value]\n\nlast");
-    expect(ranges(v).filter((x) => x.widget && x.widget.key)).toHaveLength(1);
-    expect(nodes(v, "InlineField")).toEqual(["[key:: value]"]);
+  it("`[a:: b]` in a paragraph is a chip too, as well as a bare `key:: value` line", () => {
+    const v = mk("some text [key:: value]\n\nstatus:: active\n\n- [ ] t [key:: value]\n\nlast");
+    expect(ranges(v).filter((x) => x.widget && x.widget.key)).toHaveLength(3);
+    expect(nodes(v, "InlineField")).toEqual(["[key:: value]", "status:: active", "[key:: value]"]);
+  });
+
+  it("`std::vector` and a mid-line `a:: b` are not fields", () => {
+    const v = mk("std::vector is a type\n\nsee a:: b here\n\nlast");
+    expect(nodes(v, "InlineField")).toEqual([]);
   });
 
   it("[std::vector](url) and reference links stay links, on task lines and elsewhere", () => {
@@ -143,9 +148,9 @@ describe("inline fields in live preview", () => {
     expect(nodes(v, "Link").sort()).toEqual(["[a::b][ref]", "[k::v][r]", "[std::map](u)", "[std::vector](https://x.org)"]);
   });
 
-  it("a field outside a task list item is not claimed", () => {
-    const v = mk("[key:: value] at the start\n\ntext [key:: value]\n\n- plain item [key:: value]\n\nlast");
-    expect(nodes(v, "InlineField")).toEqual([]);
+  it("a field in a plain list item is claimed too", () => {
+    const v = mk("- plain item [key:: value]\n\nlast");
+    expect(nodes(v, "InlineField")).toEqual(["[key:: value]"]);
   });
 
   it("a done task keeps its fields as chips too", () => {

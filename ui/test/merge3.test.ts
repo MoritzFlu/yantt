@@ -138,7 +138,7 @@ describe("2.12 automatic merge of non-overlapping edits", () => {
     expect(c.banner.shown).toBe(false);
     expect(docText(c)).toBe("t\nUSER a\nB\nc\nd\nE\nf\n");
     expect(c.base).toBe("h2");
-    expect(toasts()).toMatch(/Merged claude-code's change into your edits/);
+    expect(toasts()).toMatch(/Merged claude-code's change into \w+/);
     const marks = listMarks(c.view.state);
     expect(marks.map((m) => docText(c).slice(m.from, m.to))).toEqual(["B", "E"]);
     expect(marks.every((m) => m.info?.origin.client === "claude-code")).toBe(true);

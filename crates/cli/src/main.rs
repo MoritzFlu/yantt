@@ -159,6 +159,13 @@ enum Cmd {
     },
     /// Active note and selection of the app (needs the running app).
     Context,
+    /// Recent change events of the vault: your writes, and what the user did to your text
+    /// (needs the running app).
+    Log {
+        /// Only events since then: a span back from now (`30s`, `10m`, `2h`, `1d`) or unix milliseconds.
+        #[arg(long, value_name = "WHEN")]
+        since: Option<String>,
+    },
     /// Git status and operations on the vault's repositories.
     Git {
         #[command(subcommand)]
@@ -652,7 +659,7 @@ fn build_request(cli: &Cli) -> Result<Option<Request>, Fail> {
             name: name.clone(),
             title: title.clone(),
         },
-        Cmd::Context => return Ok(None),
+        Cmd::Context | Cmd::Log { .. } => return Ok(None),
         Cmd::Todo { cmd } => todo_request(cmd)?,
         Cmd::Overleaf { cmd } => match cmd {
             OverleafCmd::Add { url, name } => Request::OverleafAdd {
@@ -687,6 +694,37 @@ fn fixed_today() -> Option<yantt_ops::Civil> {
     ))
 }
 
+/// `--since` as unix milliseconds (0: everything).
+fn since_ms(s: Option<&str>) -> Result<u64, Fail> {
+    let Some(s) = s else { return Ok(0) };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    parse_span(s, now).ok_or_else(|| {
+        Fail(
+            format!("bad --since {s:?}: use a span like 10m, 2h, 1d or unix milliseconds"),
+            2,
+        )
+    })
+}
+
+fn parse_span(s: &str, now: u64) -> Option<u64> {
+    let s = s.trim();
+    if let Ok(n) = s.parse::<u64>() {
+        return Some(n);
+    }
+    let (num, unit) = s.split_at(s.len().checked_sub(1)?);
+    let n: u64 = num.parse().ok()?;
+    let ms: u64 = match unit {
+        "s" => 1_000,
+        "m" => 60_000,
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => return None,
+    };
+    Some(now.saturating_sub(n.saturating_mul(ms)))
+}
+
 fn run(cli: &Cli) -> Result<ExitCode, Fail> {
     let root = vault_dir(cli)?
         .canonicalize()
@@ -699,8 +737,13 @@ fn run(cli: &Cli) -> Result<ExitCode, Fail> {
 
     let (resp, raw): (Option<Response>, Value) = match (&mut transport, req) {
         (Transport::Direct(_), None) => {
+            let what = if matches!(cli.cmd, Cmd::Log { .. }) {
+                "log"
+            } else {
+                "context"
+            };
             return Err(Fail(
-                "context needs the running app".into(),
+                format!("{what} needs the running app"),
                 EXIT_UNAVAILABLE,
             ));
         }
@@ -724,9 +767,44 @@ fn run(cli: &Cli) -> Result<ExitCode, Fail> {
         (Transport::Socket(c), req) => {
             let wire = match &req {
                 Some(r) => serde_json::to_value(r).expect("request serialises"),
-                None => json!({ "op": "context" }),
+                None => match &cli.cmd {
+                    Cmd::Log { since } => {
+                        json!({ "op": "log", "since": since_ms(since.as_deref())? })
+                    }
+                    _ => json!({ "op": "context" }),
+                },
             };
             let raw = c.call(&wire)??;
+            if matches!(cli.cmd, Cmd::Log { .. }) && !cli.json {
+                let mut out = std::io::stdout().lock();
+                let events = raw
+                    .get("events")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for e in &events {
+                    let f = |k: &str| {
+                        e.get(k)
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .replace(['\t', '\n'], " ")
+                    };
+                    let _ = writeln!(
+                        out,
+                        "{}\t{}\t{}\t{}\t{}",
+                        e.get("at").and_then(Value::as_u64).unwrap_or(0),
+                        f("origin"),
+                        f("path"),
+                        f("kind"),
+                        f("detail")
+                    );
+                }
+                return Ok(ExitCode::from(if events.is_empty() {
+                    EXIT_NO_MATCH
+                } else {
+                    0
+                }));
+            }
             let resp = req.and_then(|_| serde_json::from_value::<Response>(raw.clone()).ok());
             (resp, raw)
         }
@@ -772,5 +850,19 @@ fn main() -> ExitCode {
             eprintln!("{msg}");
             ExitCode::from(code)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_span;
+
+    #[test]
+    fn since_parses_spans_and_numbers() {
+        assert_eq!(parse_span("10m", 1_000_000), Some(400_000));
+        assert_eq!(parse_span("90s", 100_000), Some(10_000));
+        assert_eq!(parse_span("1234", 5), Some(1234));
+        assert_eq!(parse_span("5x", 5), None);
+        assert_eq!(parse_span("", 5), None);
     }
 }

@@ -122,6 +122,14 @@ pub(crate) fn lookup(app: &AppState, p: &VaultPath, disk: ContentHash) -> Change
     }
 }
 
+/// The client that wrote the last change the app saw on `path` (a vault-relative label), if it was a socket client.
+pub(crate) fn last_client(app: &AppState, path: &str) -> Option<String> {
+    let p = VaultPath::from_rel(path).ok()?;
+    lock(&app.last_origins)
+        .get(&p)
+        .and_then(|(o, _)| o.client.clone())
+}
+
 /// Longest snippet of a changed line.
 const SNIPPET_MAX: usize = 120;
 /// Most notes listed by [`changed_since_seen`].

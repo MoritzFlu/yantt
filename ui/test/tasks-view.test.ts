@@ -335,6 +335,13 @@ describe("keyboard", () => {
   });
 });
 
+describe("scope", () => {
+  it("the Tasks tab is vault-wide: no note header above the list", async () => {
+    await setup();
+    expect(host.querySelector('[data-role="context-header"]')).toBeNull();
+  });
+});
+
 describe("context menu", () => {
   it("opens with the Menu key and offers the same actions", async () => {
     await setup();

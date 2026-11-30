@@ -34,6 +34,8 @@ export interface QuickInputMode {
   accept?: (r: Ranked<Item>) => boolean;
   /** More rows for the query, shown below the fuzzy rows once they arrive (e.g. full-text hits). */
   append?: (query: string, shown: readonly Item[]) => Promise<Item[]> | Item[];
+  /** Text of the row shown when a non-empty query matches nothing (say what to try). */
+  empty?: (query: string) => string;
 }
 
 export interface QuickInputOptions extends QuickInputMode {
@@ -160,6 +162,7 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
         .catch((): Item[] => [])
         .then((res) => {
           if (closed || seq !== searchSeq || m !== mode) return;
+          if (res.length === 0 && showEmpty(m, q)) return;
           show(res.map((item) => ({ item, score: 0, matches: [] })));
         });
       return;
@@ -170,17 +173,31 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
     if (mode.accept) base = base.filter(mode.accept);
     show(base, mq === "");
     const seq = ++appendSeq;
-    if (!mode.append) return;
+    if (!mode.append) {
+      if (base.length === 0) showEmpty(mode, q);
+      return;
+    }
     const m = mode;
     void Promise.resolve()
       .then(() => m.append!(q, base.map((r) => r.item)))
       .catch((): Item[] => [])
       .then((extra) => {
-        if (closed || seq !== appendSeq || m !== mode || extra.length === 0) return;
+        if (closed || seq !== appendSeq || m !== mode) return;
+        if (extra.length === 0) {
+          if (base.length === 0) showEmpty(m, q);
+          return;
+        }
         const keep = active;
         show([...base, ...extra.map((item) => ({ item, score: 0, matches: [] as number[] }))], mq === "");
         if (keep > 0 && keep < shown.length) setActive(keep);
       });
+  }
+
+  /** Shows the "No matches — try …" row of `m` for a non-empty query; false if the mode has none. */
+  function showEmpty(m: QuickInputMode, q: string): boolean {
+    if (!m.empty || q.trim() === "") return false;
+    show([{ item: { id: "", label: m.empty(q), disabled: true }, score: 0, matches: [] }]);
+    return true;
   }
 
   function show(rows: Ranked<Item>[], headers = false): void {

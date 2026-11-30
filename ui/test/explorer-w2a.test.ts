@@ -244,6 +244,40 @@ describe("explorer file operations", () => {
   });
 });
 
+describe("deleting an open note", () => {
+  it("closes its tab before trashing; Undo restores the file and reopens the tab", async () => {
+    const order: string[] = [];
+    const o = ops({
+      closeOpen: vi.fn(async () => {
+        order.push("close");
+        return ["a/x.md"];
+      }),
+      trash: vi.fn(async () => {
+        order.push("trash");
+        return "99/a/x.md";
+      }),
+      restore: vi.fn(async () => {
+        order.push("restore");
+      }),
+      reopen: vi.fn(() => {
+        order.push("reopen");
+      }),
+    });
+    await deleteItem({ path: "a/x.md", isDir: false }, o, { rename: vi.fn(), changed: vi.fn() });
+    expect(order).toEqual(["close", "trash"]);
+    document.querySelector<HTMLElement>(".y-toast-act button")!.click();
+    await flush();
+    expect(order).toEqual(["close", "trash", "restore", "reopen"]);
+    expect(o.reopen).toHaveBeenCalledWith(["a/x.md"]);
+  });
+
+  it("a failed delete puts the tab back", async () => {
+    const o = ops({ closeOpen: vi.fn(async () => ["a/x.md"]), reopen: vi.fn(), trash: vi.fn(async () => Promise.reject({ kind: "io", message: "denied" })) });
+    await deleteItem({ path: "a/x.md", isDir: false }, o, { rename: vi.fn() });
+    expect(o.reopen).toHaveBeenCalledWith(["a/x.md"]);
+  });
+});
+
 describe("lenses: focus, selection and infrastructure", () => {
   const N = (path: string, over: Partial<NoteSummary> = {}): NoteSummary => ({ path, title: path.replace(/^.*\//, "").replace(/\.md$/, ""), type: null, topics: [], mtime: 0, hash: `h-${path}`, ...over }) as NoteSummary;
   beforeEach(() => resetNotesCache());

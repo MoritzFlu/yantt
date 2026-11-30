@@ -115,6 +115,45 @@ describe("capture grammar and modes", () => {
     expect(d.capture).toHaveBeenCalledWith({ title: "Gate drift", type: "idea", topics: ["tsn", "qbv"], body: "line one\nline two" });
   });
 
+  it("`#ts` in the title picks the existing topic tsn by prefix; exact wins over prefix", async () => {
+    const d = deps({ facets: vi.fn(async () => ({ types: [], topics: [{ name: "tsn", count: 3 }, { name: "ts", count: 1 }, { name: "tsn2", count: 1 }, { name: "satellites", count: 1 }], inbox: 0, indexing: false })) });
+    openCaptureCard(d);
+    await tick();
+    type(q<HTMLInputElement>(".y-cc-title"), "A #tsn2x #tsn #sat");
+    key(q(".y-cc-title"), "Enter");
+    await tick();
+    // #tsn2x: no topic of that name, no prefix match -> new; #tsn: exact; #sat: prefix of satellites
+    expect(d.capture).toHaveBeenCalledWith({ title: "A", type: "note", topics: ["tsn2x", "tsn", "satellites"], body: null });
+  });
+
+  it("`#ts` offers the existing topic first and an explicit create row; choosing create keeps `ts`", async () => {
+    const d = deps();
+    openCaptureCard(d);
+    await tick();
+    const t = q<HTMLInputElement>(".y-cc-title");
+    type(t, "Gate #ts");
+    expect([...document.querySelectorAll(".y-cc-sugg-row")].map((r) => r.textContent)).toEqual(["tsn", "create 'ts' · new topic"]);
+    expect(q(".y-cc-where").textContent).toContain("#tsn");
+    key(t, "ArrowDown");
+    key(t, "Tab"); // the create row
+    expect(t.value).toBe("Gate #ts ");
+    expect(q(".y-cc-where").textContent).toContain("#ts");
+    expect(q(".y-cc-where").textContent).not.toContain("#tsn");
+    key(t, "Enter");
+    await tick();
+    expect(d.capture).toHaveBeenCalledWith({ title: "Gate", type: "note", topics: ["ts"], body: null });
+  });
+
+  it("Tab on `#ts` completes to the existing topic", async () => {
+    const d = deps();
+    openCaptureCard(d);
+    await tick();
+    const t = q<HTMLInputElement>(".y-cc-title");
+    type(t, "Gate #ts");
+    key(t, "Tab");
+    expect(t.value).toBe("Gate #tsn ");
+  });
+
   it("Shift+Enter in the title goes to the body (no submit); Enter in the body is a newline", async () => {
     const d = deps();
     openCaptureCard(d);

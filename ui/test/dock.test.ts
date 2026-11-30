@@ -134,3 +134,43 @@ describe("default sizes (Reset Layout bug)", () => {
     expect(sideWidth("left", 300)).toBe(SIDE_MIN);
   });
 });
+
+describe("View: Reset Layout", () => {
+  it("keeps open notes and never disposes the terminal; only the side sheets are rebuilt", () => {
+    const disposed: string[] = [];
+    for (const n of ["editor", "terminal"]) views.register(n, () => ({ id: n, mount() {}, dispose() { disposed.push(n); }, state: () => null }));
+    dock.api.addPanel({ id: "editor:a.md", component: "editor", title: "a", params: { path: "a.md" }, position: { referencePanel: "welcome", direction: "within" } });
+    dock.api.addPanel({ id: "editor:b.md", component: "editor", title: "b", params: { path: "b.md" }, position: { referencePanel: "welcome", direction: "right" } });
+    dock.api.getPanel("explorer")!.api.close();
+    dock.reset();
+    expect(disposed).toEqual([]);
+    expect(dock.api.getPanel("editor:a.md")).toBeDefined();
+    expect(dock.api.getPanel("editor:b.md")).toBeDefined();
+    expect(dock.api.getPanel("terminal")).toBeDefined();
+    for (const id of ["explorer", "context", "backlinks", "tasks", "changes", "git"]) expect(dock.api.getPanel(id), id).toBeDefined();
+    expect(visible("explorer")).toBe(true);
+    expect(dock.isHidden("right")).toBe(true);
+  });
+
+  it("builds the default layout when nothing is left", () => {
+    for (const p of [...dock.api.panels]) p.api.close();
+    dock.reset();
+    expect(dock.api.getPanel("welcome")).toBeDefined();
+    expect(dock.api.getPanel("explorer")).toBeDefined();
+  });
+
+  it("the Context bar tabs have short titles and tooltips", () => {
+    expect(dock.api.getPanel("backlinks")!.title).toBe("Links");
+    expect(dock.api.panels.filter((p) => ["context", "backlinks", "tasks", "changes", "git"].includes(p.id)).length).toBe(5);
+  });
+});
+
+describe("opening a note with no editor area left", () => {
+  it("goes beside the Explorer, not into its tab group", async () => {
+    const { openInCenter } = await import("../src/shell/api");
+    if (!views.has("editor")) views.register("editor", () => ({ id: "editor", mount() {}, dispose() {}, state: () => null }));
+    dock.api.getPanel("welcome")!.api.close();
+    openInCenter("editor:a.md", "editor", "a", { path: "a.md" });
+    expect(dock.api.getPanel("editor:a.md")!.group).not.toBe(dock.api.getPanel("explorer")!.group);
+  });
+});

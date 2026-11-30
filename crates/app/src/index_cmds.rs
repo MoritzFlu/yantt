@@ -82,6 +82,7 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 path,
                 selection,
                 cursor_line,
+                events: Vec::new(),
             },
         );
         return Ok(Reply::Ok);

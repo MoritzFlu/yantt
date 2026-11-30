@@ -168,6 +168,11 @@ impl Repo {
     /// No remote or no branch ([`VcsError::Config`]), or git failure (including
     /// a rejected non-fast-forward) or timeout.
     pub fn push(&self) -> Result<(), VcsError> {
+        if self.head_sha()?.is_none() {
+            return Err(VcsError::Config(
+                "there is nothing to push yet: no commit exists. Commit your notes first (Git view, Commit)".into(),
+            ));
+        }
         let st = self.status()?;
         if st.upstream.is_some() {
             self.git.run(&["push"], Kind::Network, None)?;
@@ -681,6 +686,16 @@ mod tests {
         let s = b.status().unwrap();
         assert_eq!((s.ahead, s.behind), (0, 0));
         assert_eq!(s.upstream.as_deref(), Some("origin/main"));
+    }
+
+    #[test]
+    fn push_before_the_first_commit_says_what_to_do() {
+        let sb = Sandbox::new();
+        let remote = sb.bare("remote.git");
+        let a = sb.clone_of(&remote, "a");
+        let e = a.push().unwrap_err().to_string();
+        assert!(e.contains("Commit your notes first"), "{e}");
+        assert!(!e.contains("refspec"), "{e}");
     }
 
     #[test]

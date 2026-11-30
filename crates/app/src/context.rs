@@ -23,6 +23,10 @@ pub struct ContextInfo {
     pub selection: Option<String>,
     /// 1-based cursor line.
     pub cursor_line: Option<u32>,
+    /// Latest events an agent should know about (a user save that displaced its text);
+    /// filled in by the socket server, not by the window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<crate::changelog::LogEntry>,
 }
 
 /// Pending requests.
@@ -73,6 +77,7 @@ mod tests {
                             path: VaultPath::from_rel("a.md").ok(),
                             selection: Some("sel".into()),
                             cursor_line: Some(3),
+                            events: vec![],
                         },
                     ));
                 }));

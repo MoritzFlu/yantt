@@ -145,6 +145,10 @@
   color: var(--y-ui-fg-muted) !important;
 }
 
+/* code fences: the backticks are hidden away from the cursor, the language stays as a dim label */
+.cm-line.y-fence-line { font-size: 0.78em; line-height: 1.4; opacity: 0.85; }
+.y-fence-lang { color: var(--y-ui-fg-muted); font: 11px/1.4 Inter, system-ui, sans-serif; letter-spacing: 0.04em; text-transform: lowercase; }
+
 /* inline fields: [key:: value] on task lines as small dim chips; status chips take their status colour */
 .y-field {
   color: var(--y-ui-fg-muted);

@@ -1,6 +1,8 @@
 import { dispatch } from "../ipc";
 import { invalidateNotes } from "../notes/cache";
 import { appState } from "../app-state";
+import { allControllers } from "../editor/controllers";
+import { closePanel } from "../shell/api";
 import { openContextMenu, type MenuItem } from "../shell/contextmenu";
 import { openNewNotePopover } from "../shell/newnote";
 import { openQuickInput } from "../shell/quickinput";
@@ -25,6 +27,10 @@ export interface FileOps {
   trash(path: string): Promise<string>;
   /** Puts a trashed item back at `to`. */
   restore(trash: string, to: string): Promise<void>;
+  /** Saves and closes the tabs of open notes at or below `path`; resolves to their paths (for `reopen`). */
+  closeOpen?(path: string): Promise<string[]>;
+  /** Opens notes again (after Undo of a delete). */
+  reopen?(paths: string[]): void;
 }
 
 const MAX_FOLDERS = 2000;
@@ -75,6 +81,19 @@ export const defaultFileOps: FileOps = {
   async restore(trash, to) {
     await dispatch({ type: "restore", data: { trash, to } });
     invalidateNotes();
+  },
+  async closeOpen(path) {
+    const mine = allControllers().filter((c) => c.path === path || c.path.startsWith(`${path}/`));
+    const paths = mine.map((c) => c.path);
+    for (const c of mine) {
+      await c.saver.flush().catch(() => {});
+      c.retire(); // the file is about to go: no "deleted outside the app" banner, no autosave
+      closePanel(c.panelId);
+    }
+    return paths;
+  },
+  reopen(paths) {
+    void import("./editor").then((m) => paths.forEach((p) => m.openNote(p)));
   },
 };
 
@@ -181,9 +200,12 @@ export async function deleteItem(t: FileTarget, ops: FileOps, hooks: FileMenuHoo
   const name = t.path.slice(t.path.lastIndexOf("/") + 1);
   const dir = parentOf(t.path);
   let id: string;
+  // An open note leaves the editor first (a dirty one is saved, so the trash holds its latest text).
+  const closed = (await ops.closeOpen?.(t.path)) ?? [];
   try {
     id = await ops.trash(t.path);
   } catch (e) {
+    ops.reopen?.(closed);
     toastError(`Could not delete ${name}: ${errText(e)}`);
     return;
   }
@@ -194,7 +216,10 @@ export async function deleteItem(t: FileTarget, ops: FileOps, hooks: FileMenuHoo
       label: "Undo",
       run: () =>
         void ops.restore(id, t.path).then(
-          () => hooks.changed?.([dir], t.path),
+          () => {
+            hooks.changed?.([dir], t.path);
+            ops.reopen?.(closed);
+          },
           (e) => toastError(`Could not restore ${name}: ${errText(e)}`),
         ),
     },

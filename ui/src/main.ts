@@ -44,6 +44,7 @@ import { registerCiteCommands } from "./commands/cite";
 import { registerGitStatusItem } from "./git/status";
 import { gitStore } from "./git/store";
 import { changesStore } from "./notes/changes";
+import { registerTrashCommands } from "./commands/trash";
 import { registerCaptureCommands } from "./commands/capture";
 import { installContextReplies } from "./commands/context";
 import { registerFocusCommands } from "./editor/focus";
@@ -78,6 +79,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerTerminalView();
   registerClaudeCommands();
   registerCiteCommands();
+  registerTrashCommands();
   let bar: Topbar | undefined;
   const dock = createDock(shell.dock, () => bar?.refresh());
   registerShellCommands(dock);

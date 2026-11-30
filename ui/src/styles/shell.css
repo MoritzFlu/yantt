@@ -283,7 +283,15 @@
   text-transform: uppercase;
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.03em;
+}
+/* No close button on side tabs (it only took room: the strip would hide tabs behind a chevron). */
+.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab .dv-default-tab-action {
+  display: none;
+}
+.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab {
+  padding: 0 5px;
+  font-size: 10.5px;
 }
 .dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab.dv-active-tab {
   background: transparent;
@@ -433,3 +441,9 @@
 .y-backlink-line { font-size: 11px; }
 .y-backlink-snippet { display: block; width: 100%; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .y-backlinks-empty { padding: 12px; font-size: 12px; }
+
+.y-trash { min-width: 440px; max-height: 50vh; overflow: auto; }
+.y-trash-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--y-ui-border); }
+.y-trash-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.y-trash-when { color: var(--y-ui-fg-muted); font-size: 0.85em; }
+.y-trash-empty { margin: 8px 0; }

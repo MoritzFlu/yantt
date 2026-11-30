@@ -31,6 +31,7 @@ import type { TodoGroup } from "./TodoGroup";
 import type { TodoItem } from "./TodoItem";
 import type { TodoSettings } from "./TodoSettings";
 import type { TodoWrite } from "./TodoWrite";
+import type { TrashItem } from "./TrashItem";
 import type { VaultPath } from "./VaultPath";
 
 /**
@@ -107,7 +108,7 @@ updated: number,
 /**
  * Files or links that could not be moved or fixed, with the reason.
  */
-skipped: Array<string>, } } | { "type": "trashed", "data": { path: VaultPath, trash: string, } } | { "type": "restored", "data": { path: VaultPath, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "citeResults", "data": { items: Array<CiteItem>, source: CiteSource, 
+skipped: Array<string>, } } | { "type": "trashed", "data": { path: VaultPath, trash: string, } } | { "type": "restored", "data": { path: VaultPath, } } | { "type": "trashItems", "data": { items: Array<TrashItem>, } } | { "type": "created", "data": { path: VaultPath, hash: ContentHash, } } | { "type": "candidates", "data": { items: Array<Candidate>, indexing: boolean, } } | { "type": "citeResults", "data": { items: Array<CiteItem>, source: CiteSource, 
 /**
  * The last attempt to reach Zotero failed.
  */

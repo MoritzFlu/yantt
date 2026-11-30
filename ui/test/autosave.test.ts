@@ -39,6 +39,32 @@ describe("AutoSaver", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("a forced save without new edits sends a version newer than the last saved one", async () => {
+    const f = fake();
+    const s = new AutoSaver(1, f.transport, () => "t");
+    s.edited();
+    await vi.advanceTimersByTimeAsync(1000);
+    f.calls[0]!.resolve(ok(1));
+    await tick();
+    const p = s.saveForced();
+    await tick();
+    expect(f.calls[1]!.version).toBeGreaterThan(1);
+    expect(f.calls[1]!.force).toBe(true);
+    f.calls[1]!.resolve(ok(2));
+    await p;
+    expect(s.status).toBe("clean");
+  });
+
+  it("a forced save of a never-edited note does not send version 0", async () => {
+    const f = fake();
+    const s = new AutoSaver(1, f.transport, () => "t");
+    const p = s.saveForced();
+    await tick();
+    expect(f.calls[0]!.version).toBeGreaterThan(0);
+    f.calls[0]!.resolve(ok(1));
+    await p;
+  });
+
   it("idle triggers one save", async () => {
     const f = fake();
     const s = new AutoSaver(1, f.transport, () => "t");

@@ -1,5 +1,7 @@
 /** Time an info toast stays. */
 export const INFO_MS = 3000;
+/** Time an error toast without an action stays (the × button and Esc dismiss it earlier). */
+export const ERROR_MS = 10000;
 
 function container(): HTMLElement {
   let c = document.getElementById("y-toasts");
@@ -34,7 +36,7 @@ function dismissLatestError(e: KeyboardEvent): void {
 }
 
 /**
- * An error toast: it stays until dismissed (the × button or Esc). Say what happened
+ * An error toast: it goes after 10 s, or earlier with the × button or Esc. Say what happened
  * in `what` and, where the user can do something about it, what to do next in `next`.
  */
 export function toastError(what: string, next?: string): void {
@@ -53,6 +55,7 @@ export function toastError(what: string, next?: string): void {
   close.addEventListener("click", () => el.remove());
   el.append(text, close);
   container().appendChild(el);
+  setTimeout(() => el.remove(), ERROR_MS);
   if (!escInstalled) {
     escInstalled = true;
     document.addEventListener("keydown", dismissLatestError);
@@ -64,9 +67,15 @@ export interface ToastAction {
   run: () => void;
 }
 
+/** The Undo toast on screen: a newer one replaces it (one at a time, the latest wins). */
+let current: HTMLElement | null = null;
+
 /**
  * A toast with one action button ("Undo", "Remove duplicate"). It disappears after `ms`
  * (or stays until dismissed when `ms` is omitted); the action also dismisses it.
+ * Toasts that expire (`ms`, not errors) coalesce: showing one removes the one still showing,
+ * so a series of actions leaves one toast, not a stack. What the older toasts offered stays
+ * reachable elsewhere (the trash, the Changes list).
  */
 export function toastAction(msg: string, action: ToastAction, opts: { ms?: number; error?: boolean } = {}): HTMLElement {
   const el = document.createElement("div");
@@ -91,6 +100,10 @@ export function toastAction(msg: string, action: ToastAction, opts: { ms?: numbe
   close.setAttribute("aria-label", "Dismiss");
   close.addEventListener("click", () => el.remove());
   el.append(text, btn, close);
+  if (opts.ms !== undefined && !opts.error) {
+    current?.remove();
+    current = el;
+  }
   container().appendChild(el);
   if (opts.ms !== undefined) setTimeout(() => el.remove(), opts.ms);
   return el;

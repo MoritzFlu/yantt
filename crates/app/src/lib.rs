@@ -1,6 +1,7 @@
 //! YANTT application core: shared state, command dispatch and the file watcher.
 
 pub mod assets;
+mod changelog;
 mod cite_cmds;
 mod claude;
 mod clipboard;

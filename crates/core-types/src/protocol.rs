@@ -250,6 +250,10 @@ pub enum Cmd {
     /// Put a trashed item back where it was (the undo of `trash`). Fails if the old
     /// place is taken. Replies `restored`.
     Restore { trash: String, to: VaultPath },
+    /// List what the trash holds, newest first. Replies `trashItems`.
+    TrashList,
+    /// Delete one trashed item for good (`trash` is its id). Replies `ok`.
+    TrashPurge { trash: String },
     /// Create a note that must not exist from `templates/<template>.md` (default
     /// `note`) with `{{title}}` (default the file stem). Replies `created`; fails with
     /// `busy` while indexing.
@@ -455,6 +459,22 @@ pub enum CiteSource {
     Export,
     /// The cache of an earlier Zotero result.
     Cache,
+}
+
+/// One item in the vault's trash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TrashItem {
+    /// Id for `restore` and `trashPurge`.
+    pub id: String,
+    /// Where the item was before it was deleted.
+    pub path: String,
+    /// When it was deleted (unix milliseconds).
+    #[ts(type = "number")]
+    pub at: u64,
+    /// A folder rather than a note or file.
+    pub is_dir: bool,
 }
 
 /// A bibliography entry.
@@ -942,6 +962,10 @@ pub enum Reply {
     /// Result of `restore`.
     Restored {
         path: VaultPath,
+    },
+    /// Result of `trashList`.
+    TrashItems {
+        items: Vec<TrashItem>,
     },
     /// Result of `createNote`.
     Created {

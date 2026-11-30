@@ -82,6 +82,8 @@ pub trait Backend: Send + Sync + 'static {
     fn run(&self, req: Request, caller: &Caller) -> Result<Response, OpsError>;
     /// Active note and selection of the window.
     fn context(&self) -> Result<ContextInfo, OpsError>;
+    /// Recent change events at or after `since` (unix ms).
+    fn log(&self, since: u64) -> Result<Vec<crate::changelog::LogEntry>, OpsError>;
 }
 
 /// The application: operations on the vault's index, context from the UI.
@@ -150,6 +152,43 @@ pub(crate) fn after_events(
             generation: index.generation(),
         });
     }
+    if let (Some(app), Some(c)) = (app, caller)
+        && !c.local
+    {
+        for e in &events {
+            let rel = |p: &std::path::Path| {
+                yantt_core_types::VaultPath::from_abs(root, p)
+                    .map_or_else(|_| p.display().to_string(), |v| v.as_str().to_owned())
+            };
+            match e {
+                WatchEvent::Changed(p) => crate::changelog::record_write(
+                    app,
+                    c.client.as_deref(),
+                    &c.op,
+                    "wrote",
+                    &rel(p),
+                    String::new(),
+                ),
+                WatchEvent::Renamed { from, to } => crate::changelog::record_write(
+                    app,
+                    c.client.as_deref(),
+                    &c.op,
+                    "moved",
+                    &rel(to),
+                    format!("from {}", rel(from)),
+                ),
+                WatchEvent::Removed(p) => crate::changelog::record_write(
+                    app,
+                    c.client.as_deref(),
+                    &c.op,
+                    "removed",
+                    &rel(p),
+                    String::new(),
+                ),
+                _ => {}
+            }
+        }
+    }
     if let Some(app) = app {
         // Provenance: the watcher's handler consumes the origin of a path when it
         // reports the change; what it did not consume is dropped after the call.
@@ -187,7 +226,18 @@ impl Backend for AppBackend {
         let app = self.app.upgrade().ok_or_else(|| OpsError::Io {
             msg: "context: the app is shutting down".into(),
         })?;
-        app.context.request(&app.emitter(), CONTEXT_TIMEOUT)
+        let mut info = app.context.request(&app.emitter(), CONTEXT_TIMEOUT)?;
+        info.events = app
+            .changes
+            .latest_overwritten(crate::changelog::CONTEXT_EVENTS);
+        Ok(info)
+    }
+
+    fn log(&self, since: u64) -> Result<Vec<crate::changelog::LogEntry>, OpsError> {
+        let app = self.app.upgrade().ok_or_else(|| OpsError::Io {
+            msg: "log: the app is shutting down".into(),
+        })?;
+        Ok(app.changes.since(since))
     }
 }
 
@@ -583,6 +633,13 @@ fn respond(line: &str, v: u32, backend: &dyn Backend, client: Option<&str>) -> V
             Err(e) => json!({ "v": v, "id": id, "err": e }),
         };
     }
+    if req.get("op").and_then(Value::as_str) == Some("log") {
+        let since = req.get("since").and_then(Value::as_u64).unwrap_or(0);
+        return match backend.log(since) {
+            Ok(entries) => json!({ "v": v, "id": id, "ok": { "events": entries } }),
+            Err(e) => json!({ "v": v, "id": id, "err": e }),
+        };
+    }
     let caller = Caller {
         op: req
             .get("op")
@@ -633,7 +690,12 @@ mod tests {
                 path: VaultPath::from_rel("a.md").ok(),
                 selection: None,
                 cursor_line: Some(2),
+                events: vec![],
             })
+        }
+
+        fn log(&self, _: u64) -> Result<Vec<crate::changelog::LogEntry>, OpsError> {
+            Ok(vec![])
         }
     }
 

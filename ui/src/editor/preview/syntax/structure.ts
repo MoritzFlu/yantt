@@ -120,7 +120,53 @@ export const hrSyntax: Syntax = {
   },
 };
 
-/** Lists, task checkboxes, blockquotes and horizontal rules. */
+class FenceLangWidget extends WidgetType {
+  constructor(readonly lang: string) {
+    super();
+  }
+  eq(o: FenceLangWidget): boolean {
+    return o.lang === this.lang;
+  }
+  toDOM(): HTMLElement {
+    const s = document.createElement("span");
+    s.className = "y-fence-lang";
+    s.textContent = this.lang;
+    return s;
+  }
+}
+
+const fenceLine = Decoration.line({ class: "y-fence-line" });
+
+/**
+ * A fenced code block shows no backticks while the selection is away: the opening fence line
+ * becomes a subtle language label (or an empty small line), the closing fence an empty small
+ * line. The raw fences come back with the cursor inside the block (D9). Decoration only.
+ */
+export const fencedCodeSyntax: Syntax = {
+  id: "code-fence",
+  nodes: ["FencedCode"],
+  decorate(n, ctx) {
+    if (ctx.revealed(n.from, n.to)) return [];
+    const out: Range<Decoration>[] = [];
+    const marks = n.node.getChildren("CodeMark");
+    const info = n.node.getChild("CodeInfo");
+    const open = marks[0];
+    if (open && open.to > open.from) {
+      out.push(fenceLine.range(ctx.state.doc.lineAt(open.from).from));
+      const lang = info ? ctx.state.sliceDoc(info.from, info.to).trim() : "";
+      if (info && lang) out.push(Decoration.replace({ widget: new FenceLangWidget(lang) }).range(open.from, info.to));
+      else out.push(hide.range(open.from, open.to));
+    }
+    const close = marks.length > 1 ? marks[marks.length - 1] : undefined;
+    if (close && close.to > close.from && close.from > (open?.to ?? 0)) {
+      out.push(fenceLine.range(ctx.state.doc.lineAt(close.from).from));
+      out.push(hide.range(close.from, close.to));
+    }
+    return out;
+  },
+};
+
+/** Lists, task checkboxes, blockquotes, horizontal rules and code fences. */
 export const structureFeature: PreviewFeature = {
-  syntaxes: [listMarkSyntax, taskSyntax, blockquoteSyntax, quoteMarkSyntax, hrSyntax],
+  syntaxes: [listMarkSyntax, taskSyntax, blockquoteSyntax, quoteMarkSyntax, hrSyntax, fencedCodeSyntax],
 };

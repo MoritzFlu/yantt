@@ -374,6 +374,8 @@ fn execute(
                     path,
                     label: label.clone(),
                     unchanged: unchanged.filter(|_| !force),
+                    forced: force,
+                    affected: crate::origin::last_client(app, &label),
                 };
             match vault.save(id, req) {
                 Ok(SaveOutcome::Saved {
@@ -548,6 +550,8 @@ fn execute(
         | Cmd::MoveDir { .. }
         | Cmd::Trash { .. }
         | Cmd::Restore { .. }
+        | Cmd::TrashList
+        | Cmd::TrashPurge { .. }
         | Cmd::CreateNote { .. }
         | Cmd::ChangedNotes
         | Cmd::MarkSeen { .. }

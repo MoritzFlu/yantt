@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { ConflictExtension } from "../src/editor/preview/parser/conflict";
 import { FrontmatterExtension } from "../src/editor/preview/parser/frontmatter";
@@ -9,7 +9,7 @@ import { FrontmatterExtension } from "../src/editor/preview/parser/frontmatter";
 function names(doc: string): string[] {
   const s = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage, extensions: [FrontmatterExtension, ConflictExtension] })] });
   const out: string[] = [];
-  syntaxTree(s).iterate({ enter: (n) => void out.push(n.name) });
+  ensureSyntaxTree(s, s.doc.length, 10_000)!.iterate({ enter: (n) => void out.push(n.name) });
   return out;
 }
 

@@ -195,9 +195,9 @@ describe("toasts", () => {
     expect(document.querySelectorAll(".y-toast")).toHaveLength(0);
   });
 
-  it("error toasts persist with what happened and what to do, and dismiss with × or Esc", () => {
+  it("error toasts stay 10 s with what happened and what to do, and dismiss with × or Esc", () => {
     toastError("Save failed: disk full", "Free some space.");
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(9_000);
     const el = document.querySelector(".y-toast-error")!;
     expect(el.querySelector(".y-toast-text")!.textContent).toBe("Save failed: disk full. Free some space.");
     el.querySelector<HTMLButtonElement>(".y-toast-close")!.click();

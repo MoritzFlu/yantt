@@ -18,7 +18,7 @@ import { showDiagnostics } from "./lint";
 import type { DiagItem } from "../gen/DiagItem";
 import { gitStore, upstreamName, type GitStore } from "../git/store";
 import { dispatch } from "../ipc";
-import { toast, toastError } from "../shell/toast";
+import { toast, toastAction, toastError } from "../shell/toast";
 import { errorText } from "../util/error";
 
 export interface ControllerOptions {
@@ -66,6 +66,8 @@ export const defaultGitHooks: GitHooks = {
 
 const JOURNAL_MS = 2000;
 
+const stemOf = (path: string): string => (path.split("/").pop() ?? path).replace(/\.md$/, "");
+
 type BannerState = "none" | "recovery" | "conflict" | "missing" | "binary" | "markers";
 
 /** Per-panel editor logic: view, autosave and the handling of changes made on disk. */
@@ -87,6 +89,10 @@ export class EditorController {
   private markersKey = "";
   private journalTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
+  private retired = false;
+  /** Scroll offset of the editor while it last showed. */
+  private scrollTop = 0;
+  private scrollObserver: ResizeObserver | null = null;
   /** Disk text the editor last synced with (opened, saved, or adopted from disk): the base of reload marks. */
   private syncedText: string;
   /** Who wrote the text adopted last (D38), for the banner after an undo past it. */
@@ -119,6 +125,7 @@ export class EditorController {
       this.scheduleJournal();
     }, o.path);
     this.view.dispatch({ effects: StateEffect.appendConfig.of(externalBoundaryWatcher(() => this.onUndoPast(), () => this.onUndoRestored())) });
+    this.watchScroll();
     this.banner.setEscapeHandler(() => this.view.focus());
     this.view.dom.addEventListener("focusin", () => o.onFocus?.(this));
     this.view.dom.addEventListener("focusout", () => void this.saver.flush());
@@ -131,6 +138,24 @@ export class EditorController {
       markSeenChanges(this.view, o.seenText, o.seenOrigin);
     }
     this.syncMarkers();
+  }
+
+  /**
+   * A hidden tab is detached from the page and loses its scroll offset: remember it while the
+   * editor is showing and put it back when the editor is attached and sized again.
+   */
+  private watchScroll(): void {
+    const sc = this.view.scrollDOM;
+    sc.addEventListener("scroll", () => {
+      if (this.view.dom.isConnected) this.scrollTop = sc.scrollTop;
+    });
+    if (typeof ResizeObserver === "undefined") return;
+    this.scrollObserver = new ResizeObserver(() => {
+      if (!this.view.dom.isConnected || Math.abs(sc.scrollTop - this.scrollTop) < 1) return;
+      sc.scrollTop = this.scrollTop;
+      this.view.requestMeasure();
+    });
+    this.scrollObserver.observe(this.view.dom);
   }
 
   private git(): GitHooks {
@@ -302,6 +327,7 @@ export class EditorController {
   // --- core events -------------------------------------------------------
 
   onDocChanged(hash: ContentHash, text: string | null, origin?: ChangeOrigin): void {
+    if (this.retired) return;
     // Echo of our own save (also while a recovery or missing banner is shown: it must stay).
     if (hash === this.base && text !== null && ["none", "recovery", "missing"].includes(this.bannerState)) return;
     if (text === null) {
@@ -333,7 +359,14 @@ export class EditorController {
     await this.saver.replayed(version, outcome, hash);
   }
 
+  /** The note is leaving the editor on purpose (deleted in the app): ignore what the disk does from now on. */
+  retire(): void {
+    this.retired = true;
+    this.saver.pause();
+  }
+
   onDocMissing(): void {
+    if (this.retired) return;
     this.showMissing();
   }
 
@@ -402,7 +435,7 @@ export class EditorController {
 
   private showMissing(): void {
     this.setBanner("missing", {
-      text: "Deleted on disk",
+      text: "This note was deleted outside the app",
       actions: [
         { label: "Save again", key: "s", run: () => this.saveAgain() },
         { label: "Close", key: "c", run: () => this.o.onCloseRequest?.(this) },
@@ -477,7 +510,7 @@ export class EditorController {
     }
     if (changes.length > 0) {
       const who = adopted.client ?? "the other program";
-      toast(`Merged ${who}'s change into your edits`, 5000);
+      toast(`Merged ${who}'s change into ${stemOf(this.path)}`, 5000);
     }
     return true;
   }
@@ -534,7 +567,12 @@ export class EditorController {
     if (!this.afterForcedSave() || !lost) return;
     recordOverwritten({ path: this.path, origin: lost.origin, text: lost.text });
     const who = lost.origin?.client ?? "The other program";
-    toast(`Kept your text. ${who}'s version was saved as a copy and is listed under Changes (Restore).`, 8000);
+    // One toast (the core stays silent about the conflict copy of a forced save).
+    toastAction(
+      `Kept your version of ${stemOf(this.path)}. ${who}'s text is saved as a copy (see Changes).`,
+      { label: "Undo", run: () => this.restoreText(lost.text) },
+      { ms: 10000 },
+    );
   }
 
   /** Puts an overwritten external text back as one undoable, saved edit ("Restore" in Changes). */
@@ -651,6 +689,7 @@ export class EditorController {
   dispose(): void {
     this.disposed = true;
     this.offGit?.();
+    this.scrollObserver?.disconnect();
     clearTimeout(this.journalTimer);
     this.saver.dispose();
     this.banner.dispose();
