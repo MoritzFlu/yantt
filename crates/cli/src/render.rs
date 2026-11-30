@@ -17,7 +17,7 @@ fn field(s: &str) -> String {
 }
 
 /// TSV rendering of a response, and whether it counts as "no match" (exit 1).
-pub fn render(r: &Response) -> (String, bool) {
+pub fn render(r: &Response, numbers: bool) -> (String, bool) {
     let mut o = String::new();
     let mut empty = false;
     match r {
@@ -41,7 +41,14 @@ pub fn render(r: &Response) -> (String, bool) {
         }
         Response::Outline { headings, .. } => {
             for h in headings {
-                let _ = writeln!(o, "{}\t{}\t{}", h.from_line, h.level, field(&h.text));
+                let _ = writeln!(
+                    o,
+                    "{}-{}\t{}\t{}",
+                    h.from_line,
+                    h.to_line,
+                    h.level,
+                    field(&h.text)
+                );
             }
         }
         Response::Get {
@@ -51,7 +58,13 @@ pub fn render(r: &Response) -> (String, bool) {
             to_line,
         } => {
             let _ = writeln!(o, "hash\t{hash}\tlines\t{from_line}-{to_line}");
-            o.push_str(text);
+            if numbers {
+                for (i, l) in text.split_inclusive('\n').enumerate() {
+                    let _ = write!(o, "{}\t{l}", *from_line as usize + i);
+                }
+            } else {
+                o.push_str(text);
+            }
         }
         Response::Written { hash, .. } => {
             let _ = writeln!(o, "ok\t{hash}");

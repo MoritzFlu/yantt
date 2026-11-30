@@ -23,8 +23,12 @@ export function registerLintCommands(): void {
     activeEditor()?.requestLint();
     return openLintPanel(v);
   });
-  reg("lint.next", "Lint: Next Problem", (v) => nextDiagnostic(v));
-  reg("lint.prev", "Lint: Previous Problem", (v) => previousDiagnostic(v));
+  reg("lint.next", "Lint: Next Problem", (v) => {
+    if (!nextDiagnostic(v)) toast("No problems in this note");
+  });
+  reg("lint.prev", "Lint: Previous Problem", (v) => {
+    if (!previousDiagnostic(v)) toast("No problems in this note");
+  });
   reg("lint.fix", "Lint: Quick Fix", (v) => {
     if (!quickFix(v)) toast("No problem at the cursor");
   });

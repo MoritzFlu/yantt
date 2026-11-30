@@ -18,8 +18,8 @@ Writes by other programs are shown as made by "an external process": the app nev
 
 ```sh
 yantt search type:meeting topic:tsn gPTP      # query: words, "phrase", type: topic: folder: created:>=2026-01-01 before: after: has:tasks links:path re:/regex/ -negation
-yantt outline projects/tsn.md                 # headings: line, level, text
-yantt get projects/tsn.md#Decisions           # also path or path:10-20; first line is the hash header
+yantt outline projects/tsn.md                 # headings: from-to lines (the section), level, text
+yantt get projects/tsn.md#Decisions           # also path or path:10-20; first line is the hash header; -n numbers the lines
 yantt replace projects/tsn.md --expect <hash> --lines 10-12 < new.txt   # without --lines: whole note
 yantt append-section projects/tsn.md --expect <hash> --heading "## Next steps" < text.txt
 yantt set-meta projects/tsn.md --expect <hash> topics tsn ebpf   # several values make a list; --null deletes the key
@@ -72,7 +72,8 @@ Dates: `today tomorrow fri +3d +2w 12-03 2026-12-03` (`none` clears); `done` on 
 
 Plain TSV, one record per line, tabs and newlines inside fields replaced by spaces.
 `search`: `path line title type topics snippet`, at most 20 hits (`--limit N`), then `+N more`.
-`get`: first line `hash<TAB><hash><TAB>lines<TAB>a-b`, then the text.
+`get`: first line `hash<TAB><hash><TAB>lines<TAB>a-b`, then the text (with `-n` each line is `N<TAB>text`).
+`outline`: `from-to<TAB>level<TAB>text`, the line range of each section (usable as `get note.md:from-to`).
 Writes print `ok<TAB><new hash>`; `move` prints `ok<TAB><new path>` plus `updated` and `skipped` lines for the notes whose links were fixed or could not be.
 `context` prints JSON `{path, selection, cursor_line}`, plus `events` (the latest `overwritten` entries of `yantt log`) when there are any.
 A partial regex search (2 s cap) prints a `partial:` note on stderr.

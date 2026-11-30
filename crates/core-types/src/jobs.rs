@@ -104,6 +104,10 @@ pub struct ExportTargets {
     pub overleaf: Vec<String>,
     /// Configured subfolder inside an Overleaf repository.
     pub subfolder: String,
+    /// The configured pandoc program when it cannot be found (an export would fail).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pandoc_missing: Option<String>,
 }
 
 /// Result of a `.bib` export.

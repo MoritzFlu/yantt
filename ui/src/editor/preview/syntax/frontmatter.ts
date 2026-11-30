@@ -64,6 +64,9 @@ function scalar(s: string): string | null {
 
 const text = (v: FrontmatterValue): string[] => (Array.isArray(v) ? v : v === "" ? [] : [v]);
 
+/** The chip for the properties that have no chip of their own ("+1 field"). */
+export const moreLabel = (n: number): string => `+${n} field${n === 1 ? "" : "s"}`;
+
 export class FrontmatterWidget extends WidgetType {
   constructor(readonly src: string) {
     super();
@@ -88,16 +91,17 @@ export class FrontmatterWidget extends WidgetType {
       el.textContent = this.src;
       return el;
     }
-    const chip = (key: string, value: string): void => {
+    const chip = (key: string, value: string, hover?: string): void => {
       const c = document.createElement("span");
       c.className = `y-fm-chip y-fm-${key}`;
       c.dataset.key = key;
       c.textContent = value;
+      if (hover) c.title = hover;
       el.append(c);
     };
     for (const k of SHOWN) for (const v of text(data.get(k) ?? "")) chip(k, v);
-    const others = [...data.keys()].filter((k) => !(SHOWN as readonly string[]).includes(k)).length;
-    if (others > 0) chip("more", `+${others}`);
+    const others = [...data.keys()].filter((k) => !(SHOWN as readonly string[]).includes(k));
+    if (others.length > 0) chip("more", moreLabel(others.length), others.map((k) => `${k}: ${text(data.get(k)!).join(", ")}`).join("\n"));
     if (!el.hasChildNodes()) chip("more", "frontmatter");
     return el;
   }

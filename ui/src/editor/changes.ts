@@ -104,6 +104,11 @@ function closeCard(view: EditorView): void {
   view.focus();
 }
 
+/** The lines of a deleted text, one entry each; an empty text is one blank line. */
+export function deletedLines(prevText: string): string[] {
+  return prevText.split(/\r?\n/);
+}
+
 /** The card for a mark: origin line, previous text, actions. */
 export function buildCard(view: EditorView, m: MarkEntry, opts: { focus?: boolean; close?: () => void } = {}): HTMLElement {
   const info = m.info;
@@ -125,9 +130,16 @@ export function buildCard(view: EditorView, m: MarkEntry, opts: { focus?: boolea
       prev.classList.add("y-change-note");
       prev.textContent = "(added; nothing was replaced)";
     } else {
-      const del = document.createElement("del");
-      del.textContent = info.prevText === "" ? "(empty line)" : info.prevText;
-      prev.append(del);
+      // One row per deleted line; blank lines are shown as such, not as nothing (ux4#16).
+      for (const line of deletedLines(info.prevText)) {
+        const del = document.createElement("del");
+        del.className = "y-change-line";
+        if (line === "") {
+          del.classList.add("y-change-blank");
+          del.textContent = "(blank line)";
+        } else del.textContent = line;
+        prev.append(del);
+      }
     }
     card.append(prev);
   }

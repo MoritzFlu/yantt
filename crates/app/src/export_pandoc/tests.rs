@@ -229,6 +229,21 @@ fn lists_overleaf_targets() {
     };
     assert_eq!(targets.overleaf, ["overleaf/paper"]);
     assert_eq!(targets.subfolder, "gen");
+    assert_eq!(targets.pandoc_missing, None);
+}
+
+#[test]
+fn reports_a_missing_pandoc_with_the_targets() {
+    let f = fx(FAKE, "http://127.0.0.1:9", "");
+    std::fs::remove_file(f.d.path().join("fakepandoc")).unwrap();
+    let Reply::ExportTargets { targets } = dispatch(&f.app, Cmd::ExportTargets).unwrap() else {
+        panic!()
+    };
+    assert!(
+        targets
+            .pandoc_missing
+            .is_some_and(|p| p.contains("fakepandoc"))
+    );
 }
 
 #[test]

@@ -30,6 +30,15 @@
   text-decoration: line-through;
   color: var(--y-ui-fg-muted);
 }
+.y-change-line {
+  display: block;
+  white-space: pre-wrap;
+}
+.y-change-blank {
+  font-style: italic;
+  font-family: Inter, system-ui, sans-serif;
+  text-decoration: none;
+}
 .y-change-note {
   color: var(--y-ui-fg-muted);
   font-style: italic;

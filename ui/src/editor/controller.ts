@@ -641,6 +641,11 @@ export class EditorController {
     }
     let marks: MarkRange[] = mark ? [mark] : [];
     if (opts.against !== undefined) marks = this.marksAgainst(opts.against, newLines, origin);
+    else if (mark && r.endA > r.start && r.endB > r.start) {
+      // A changed region with unchanged lines inside is several hunks, each with its own card (ux4#16).
+      const hunks = this.marksAgainst(state.sliceDoc(), newLines, origin);
+      if (hunks.length > 1) marks = hunks;
+    }
     if (local) marks = [];
     if (marks.length > 0 && (this.baseline === null || externalMarkCount(this.view) === 0)) this.baseline = opts.against ?? this.view.state.sliceDoc();
     this.view.dispatch({

@@ -37,12 +37,18 @@ export function registerLayoutCommands(dock: Dock, be: LayoutBackend = coreBacke
   commands.register("layout.write", {
     id: "layout.write",
     title: "Layout: Write",
-    run: () => applyPreset(dock, { left: false, right: false, bottom: false }),
+    run: () => {
+      applyPreset(dock, { left: false, right: false, bottom: false });
+      toast("Layout: Write (side panels hidden)");
+    },
   });
   commands.register("layout.research", {
     id: "layout.research",
     title: "Layout: Research",
-    run: () => applyPreset(dock, { left: true, right: true, bottom: true }),
+    run: () => {
+      applyPreset(dock, { left: true, right: true, bottom: true });
+      toast("Layout: Research (all panels shown)");
+    },
   });
   commands.register("layout.saveAs", {
     id: "layout.saveAs",

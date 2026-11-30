@@ -87,7 +87,12 @@ enum Cmd {
         path: VaultPath,
     },
     /// Read a note: `path`, `path#heading` or `path:a-b`.
-    Get { target: String },
+    Get {
+        target: String,
+        /// Prefix each line with its line number and a tab (for `replace --lines`).
+        #[arg(short = 'n', long = "line-numbers")]
+        numbers: bool,
+    },
     /// Replace a line range or the whole note with stdin.
     Replace {
         #[arg(value_parser = parse_path)]
@@ -586,7 +591,7 @@ fn build_request(cli: &Cli) -> Result<Option<Request>, Fail> {
             limit: Some(cli.limit),
         },
         Cmd::Outline { path } => Request::Outline { path: path.clone() },
-        Cmd::Get { target } => Request::Get {
+        Cmd::Get { target, .. } => Request::Get {
             target: target.clone(),
         },
         Cmd::Replace {
@@ -828,7 +833,7 @@ fn run(cli: &Cli) -> Result<ExitCode, Fail> {
             code = EXIT_NO_MATCH;
         }
     } else if let Some(r) = &resp {
-        let (text, empty) = render::render(r);
+        let (text, empty) = render::render(r, matches!(cli.cmd, Cmd::Get { numbers: true, .. }));
         let _ = out.write_all(text.as_bytes());
         if empty {
             code = EXIT_NO_MATCH;

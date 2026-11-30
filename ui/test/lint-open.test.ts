@@ -50,4 +50,16 @@ describe("2.17 lint when a note opens", () => {
     runCommand("lint.panel");
     expect(sent.some((s) => s.type === "lintDoc")).toBe(true);
   });
+
+  it("Next/Previous Problem with no problems says so (ux1)", async () => {
+    setInvoke(async () => ({ type: "ok" }));
+    if (!commands.has("lint.next")) registerLintCommands();
+    const c = fx.make({ docId: 9, text: "clean\n" });
+    registerController(c);
+    setActiveController(c);
+    document.body.innerHTML = "";
+    await runCommand("lint.next");
+    await runCommand("lint.prev");
+    expect([...document.querySelectorAll(".y-toast")].map((t) => t.textContent)).toEqual(["No problems in this note", "No problems in this note"]);
+  });
 });

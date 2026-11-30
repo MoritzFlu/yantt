@@ -51,6 +51,9 @@ want, nothing else.
 - Tasks, kept apart from notes: a Tasks tab (Today / Open / All, groups, statuses with names and
   colours you define in `.notes.toml`), `Ctrl+Alt+K` quick add (`@group #status !today ^fri`),
   "3 today" in the status pill, `[status:: …]` chips in the todo files, `yantt todo` for agents.
+- Text colour: "Format: Text Colour…" wraps the selection in `<span style="color:red">…</span>`
+  (red, orange, yellow, green, blue, purple, gray; plain HTML, readable in any Markdown tool);
+  "Format: Highlight" wraps in `==…==`.
 - Command palette (`Ctrl+Shift+P`), quick-open (`Ctrl+P`), named layouts.
 - Configurable in `~/.config/yantt/`: settings, keymap, `user.css`, own themes,
   own commands (run without a shell).

@@ -23,6 +23,8 @@ export function targetItems(t: ExportTargets): Item[] {
     detail: "Overleaf repository (files are only written; push is a separate action)",
     data: join(r, t.subfolder),
   }));
+  // The configured export folder inside the notes (D107).
+  items.push({ id: "sub", label: t.subfolder, detail: "Configured export folder in the notes", data: t.subfolder });
   items.push({ id: "other", label: "Another folder in the notes…", data: null });
   return items;
 }
@@ -59,6 +61,10 @@ export async function exportPandoc(): Promise<void> {
     if (r.type === "exportTargets") targets = r.data.targets;
   } catch {
     /* offer the plain folder only */
+  }
+  // Check pandoc before asking anything (ux4#19).
+  if (targets.pandocMissing !== undefined) {
+    return toastError(`pandoc was not found (${targets.pandocMissing})`, "Install it or set [export] pandoc in config.toml, then export again.");
   }
   openQuickInput({
     placeholder: "Export format",
@@ -99,7 +105,7 @@ export function exportBib(folder: boolean): void {
   if (folder && scope === "") return void toast("The note is in the top folder; use Export: Bib for Note");
   const initial = join(dirOf(ctl.path), "references.bib");
   openTextInput({
-    placeholder: `Write the .bib of ${folder ? "folder " : ""}${scope} to (a .bib path)`,
+    placeholder: `Bib file for ${folder ? "folder " : "note "}${scope}: save as (path in the notes, ending in .bib)`,
     initial,
     onSubmit: (t) => void bib(scope, t),
   });

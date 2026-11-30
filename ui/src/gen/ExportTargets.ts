@@ -11,4 +11,8 @@ overleaf: Array<string>,
 /**
  * Configured subfolder inside an Overleaf repository.
  */
-subfolder: string, };
+subfolder: string, 
+/**
+ * The configured pandoc program when it cannot be found (an export would fail).
+ */
+pandocMissing?: string, };

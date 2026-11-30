@@ -68,10 +68,21 @@ pub(crate) fn targets(app: &AppState) -> Result<Reply, UiError> {
                 .collect()
         })
         .unwrap_or_default();
+    let (subfolder, pandoc) = {
+        let c = lock(&app.config);
+        (
+            c.config.export.subfolder.clone(),
+            c.config.export.pandoc.clone(),
+        )
+    };
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    let pandoc_missing =
+        (!yantt_runner::program_exists(&pandoc, &path_var, &root)).then_some(pandoc);
     Ok(Reply::ExportTargets {
         targets: ExportTargets {
             overleaf,
-            subfolder: lock(&app.config).config.export.subfolder.clone(),
+            subfolder,
+            pandoc_missing,
         },
     })
 }

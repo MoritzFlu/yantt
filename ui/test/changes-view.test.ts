@@ -149,7 +149,8 @@ describe("changes store and view", () => {
     const host = document.body.appendChild(document.createElement("div"));
     v.mount(host);
     const btns = [...host.querySelector(".y-changes")!.querySelectorAll<HTMLButtonElement>("button")];
-    expect(btns.map((b) => b.className)).toEqual(["y-chg-keep", "y-chg-row"]);
+    // B and D are separate hunks (ux4#16): one row each.
+    expect(btns.map((b) => b.className)).toEqual(["y-chg-keep", "y-chg-row", "y-chg-row"]);
     btns[0]!.focus();
     host.querySelector(".y-changes")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     expect(document.activeElement).toBe(btns[1]);

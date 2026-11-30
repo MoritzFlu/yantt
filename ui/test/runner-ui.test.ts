@@ -73,7 +73,7 @@ describe("plots", () => {
 describe("exports", () => {
   it("offers the export subfolder of each Overleaf repository", () => {
     const items = targetItems({ overleaf: ["overleaf/paper"], subfolder: "yantt" });
-    expect(items.map((i) => i.data)).toEqual(["overleaf/paper/yantt", null]);
+    expect(items.map((i) => i.data)).toEqual(["overleaf/paper/yantt", "yantt", null]);
     expect(dirOf("a/b/c.md")).toBe("a/b");
     expect(dirOf("c.md")).toBe("");
   });

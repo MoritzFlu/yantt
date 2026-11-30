@@ -6,8 +6,8 @@ fs.sandbox = true
 env.add.YANTT_VAULT = "."
 env.remove = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME"]
 stdout = """
-6\t1\tAlpha
-10\t2\tDetails
-14\t2\tLinks
+6-16\t1\tAlpha
+10-13\t2\tDetails
+14-16\t2\tLinks
 """
 stderr = ""
