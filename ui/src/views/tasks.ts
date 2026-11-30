@@ -6,8 +6,8 @@ import { ensurePanel } from "../shell/dock";
 import { anchorOf, isMenuKey, openContextMenu, type MenuItem } from "../shell/contextmenu";
 import { toast } from "../shell/toast";
 import type { TodoItem, TodoWrite } from "../gen";
-import { FILTERS, buildSections, colourVar, dateLabel, filterItems, itemKey, type Filter, type Section } from "../todo/model";
-import { pickDate, pickGroup, pickStatus, promptNewGroup } from "../todo/prompts";
+import { FILTERS, buildSections, colourVar, dateLabel, filterItems, isDefaultStatus, itemKey, parseQuickAdd, type Filter, type QuickAdd, type Section } from "../todo/model";
+import { pickDate, pickGroup, promptNewGroup } from "../todo/prompts";
 import { openTextInput } from "../shell/quickinput";
 import { defaultCaptureDeps, openCaptureCard } from "../commands/capture";
 import { todoStore, type TodoStore } from "../todo/store";
@@ -52,7 +52,8 @@ export class TasksView implements View {
   private seenView = "";
   private editing = false;
   private stale = false;
-
+  /** Tasks whose sub-tasks are shown (by key). */
+  private readonly expanded = new Set<string>();
 
   constructor(private readonly deps: TasksDeps = defaultDeps) {}
 
@@ -251,8 +252,27 @@ export class TasksView implements View {
       head.append(link);
     } else head.append(el("span", "y-task-secname", s.title));
     head.append(el("span", "y-task-seccount y-muted", String(s.items.filter((i) => i.category !== "done").length)));
-    box.append(head, ...s.items.map((i, n) => this.row(i, `${s.id}-${n}`)));
+    box.append(head, ...s.items.flatMap((i, n) => [this.row(i, `${s.id}-${n}`), ...this.subList(i)]));
     return box;
+  }
+
+  /** The sub-tasks of an expanded task, one line each (read-only; edit them in the file). */
+  private subList(i: TodoItem): HTMLElement[] {
+    if (!this.expanded.has(itemKey(i)) || !i.subtaskItems) return [];
+    const ul = el("div", "y-task-subs");
+    for (const [done, text] of i.subtaskItems) {
+      const li = el("div", `y-task-subitem${done ? " y-task-isdone" : ""}`, `${done ? "☑" : "☐"} ${text}`);
+      li.title = text;
+      ul.append(li);
+    }
+    return [ul];
+  }
+
+  private setExpanded(i: TodoItem, on: boolean): void {
+    if (!i.subtaskItems) return;
+    if (on) this.expanded.add(itemKey(i));
+    else this.expanded.delete(itemKey(i));
+    this.render();
   }
 
   private rowEl(key: string | null): HTMLElement | null {
@@ -288,8 +308,21 @@ export class TasksView implements View {
     const text = el("span", "y-task-text", i.text);
     text.title = i.text;
     row.append(box, text);
-    if (i.subtasks) row.append(el("span", "y-task-sub y-muted", `${i.subtasks[0]}/${i.subtasks[1]}`));
-    if (!i.noteTask) {
+    if (i.subtasks) {
+      const open = this.expanded.has(key);
+      const sub = el("button", "y-task-sub y-muted", `${open ? "▾" : "▸"} ${i.subtasks[0]}/${i.subtasks[1]}`);
+      sub.type = "button";
+      sub.tabIndex = -1;
+      sub.title = `${i.subtasks[0]} of ${i.subtasks[1]} sub-tasks done (click or → ← to show or hide)`;
+      sub.setAttribute("aria-expanded", String(open));
+      sub.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.sel = key;
+        this.setExpanded(i, !open);
+      });
+      row.append(sub);
+    }
+    if (!i.noteTask && !isDefaultStatus(store.settings, i)) {
       const chip = el("button", "y-chip y-task-status", i.status);
       chip.type = "button";
       chip.style.setProperty("--chip", colourVar(store.statusColour(i.status)));
@@ -360,7 +393,17 @@ export class TasksView implements View {
 
   private status(i: TodoItem): void {
     if (this.readOnly(i)) return;
-    pickStatus(this.store!, i, (s) => void this.after(this.store!.setStatus(i, s)));
+    // A menu under the task, not a box in the middle of the window; the key labels pick (ux3#21).
+    const store = this.store!;
+    const row = this.rowEl(itemKey(i));
+    const items: MenuItem[] = store.settings.statuses.map((s) => ({
+      id: s.name,
+      label: s.name,
+      ...(s.key ? { accel: s.key } : {}),
+      current: s.name === i.status,
+      run: () => void this.after(store.setStatus(i, s.name)),
+    }));
+    openContextMenu(items, row ? anchorOf(row) : { x: 0, y: 0 }, { returnFocus: this.list, label: "Set status" });
   }
 
   private schedule(i: TodoItem, what: "Schedule" | "Due"): void {
@@ -391,7 +434,16 @@ export class TasksView implements View {
       this.editing = false;
       const text = input.value.trim();
       this.stale = false;
-      if (commit && text && text !== i.text) void this.after(this.store!.edit(i, text));
+      const q = commit && text ? parseQuickAdd(text, this.store!.groups, this.store!.settings.statuses) : null;
+      if (q && q.problems.length > 0) {
+        // A word that names nothing known: say so and keep the text, nothing is written.
+        done = false;
+        this.editing = true;
+        toast(q.problems[0]!.message);
+        input.focus();
+        return;
+      }
+      if (q && (q.text !== i.text || q.group || q.status || q.scheduled || q.due)) void this.applyEdit(i, q);
       else this.render();
       this.list?.focus();
     };
@@ -409,6 +461,28 @@ export class TasksView implements View {
     span.replaceWith(input);
     input.focus();
     input.select();
+  }
+
+  /** E accepts the capture grammar (`@group status:x !date ^date`): the text, then each field the line names. */
+  private async applyEdit(i: TodoItem, q: QuickAdd): Promise<void> {
+    const store = this.store!;
+    let cur = i;
+    let last: TodoWrite | null = null;
+    const step = async (p: Promise<TodoWrite | null>): Promise<boolean> => {
+      const w = await p;
+      if (!w) return false;
+      last = w;
+      cur = store.find(store.keyAfter(w)) ?? cur;
+      return true;
+    };
+    // Tokens only (no words left): keep the old text. The first failed write stops the rest.
+    const dates = { ...(q.scheduled !== null ? { scheduled: q.scheduled } : {}), ...(q.due !== null ? { due: q.due } : {}) };
+    if (q.text !== "" && q.text !== i.text && !(await step(store.edit(cur, q.text)))) return this.render();
+    if (q.status !== null && q.status !== cur.status && !(await step(store.setStatus(cur, q.status)))) return this.render();
+    if ((q.scheduled !== null || q.due !== null) && !(await step(store.schedule(cur, dates)))) return this.render();
+    if (q.group !== null && q.group.id !== cur.group) await step(store.move(cur, q.group.id));
+    if (last) this.sel = store.keyAfter(last);
+    this.render();
   }
 
   private remove(i: TodoItem): void {
@@ -525,6 +599,18 @@ export class TasksView implements View {
       case "F2":
         stop();
         this.startEdit(i);
+        break;
+      case "ArrowRight":
+        if (i.subtaskItems) {
+          stop();
+          this.setExpanded(i, true);
+        }
+        break;
+      case "ArrowLeft":
+        if (i.subtaskItems) {
+          stop();
+          this.setExpanded(i, false);
+        }
         break;
       case "Delete":
         stop();

@@ -120,16 +120,16 @@ fn item(n: &NoteEntry, i: usize, group: &str, s: &TodoSettings, today: CivilDate
         && (scheduled.is_some_and(|d| d <= today)
             || due.is_some_and(|d| d <= today)
             || (category == TodoCategory::Active && !scheduled.is_some_and(|d| d > today)));
-    let subtasks = {
-        let sub: Vec<&Task> = n.tasks[i + 1..]
-            .iter()
-            .take_while(|x| !x.top_level())
-            .collect();
-        (!sub.is_empty()).then(|| {
-            let done = u32::try_from(sub.iter().filter(|x| x.done).count()).unwrap_or(u32::MAX);
-            (done, u32::try_from(sub.len()).unwrap_or(u32::MAX))
-        })
-    };
+    let sub: Vec<&Task> = n.tasks[i + 1..]
+        .iter()
+        .take_while(|x| !x.top_level())
+        .collect();
+    let subtasks = (!sub.is_empty()).then(|| {
+        let done = u32::try_from(sub.iter().filter(|x| x.done).count()).unwrap_or(u32::MAX);
+        (done, u32::try_from(sub.len()).unwrap_or(u32::MAX))
+    });
+    let subtask_items =
+        (!sub.is_empty()).then(|| sub.iter().map(|x| (x.done, x.text.clone())).collect());
     TodoItem {
         path: n.path.clone(),
         line: t.line,
@@ -143,6 +143,7 @@ fn item(n: &NoteEntry, i: usize, group: &str, s: &TodoSettings, today: CivilDate
         done_date: done_date.map(|d| d.to_string()),
         fields,
         subtasks,
+        subtask_items,
         today: today_flag,
         overdue,
         file_hash: n.hash,
@@ -261,6 +262,7 @@ mod tests {
         assert_eq!(all[3].status, "in-progress");
         assert_eq!(all[4].category, TodoCategory::Done);
         assert_eq!(all[4].subtasks, Some((1, 2)));
+        assert_eq!(all[4].subtask_items.as_ref().map(Vec::len), Some(2));
         assert_eq!(all[4].done_date.as_deref(), Some("2026-11-27"));
         let today: Vec<_> = q(TodoQuery {
             today: true,

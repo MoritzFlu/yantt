@@ -138,7 +138,7 @@ describe("TodoStore", () => {
     expect(await store.move(t, "paper")).toBeNull();
     const toast = document.querySelector(".y-toast-act")!;
     expect(toast.classList.contains("y-toast-error")).toBe(true);
-    expect(toast.textContent).toMatch(/duplicate in paper/);
+    expect(toast.textContent).toMatch(/duplicate in Paper/);
     toast.querySelector<HTMLButtonElement>(".y-toast-action")!.click();
     await tick();
     await tick();

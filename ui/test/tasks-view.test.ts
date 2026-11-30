@@ -205,18 +205,67 @@ describe("keyboard", () => {
     expect(fake.writes[0]).toMatchObject({ data: { status: "done" } });
   });
 
-  it("S picks a status in the quick-input", async () => {
+  it("S opens a status menu under the task; the key labels pick", async () => {
     await setup();
     press("s");
     await flush();
-    const labels = [...document.querySelectorAll(".y-qi-label")].map((x) => x.textContent);
+    const menu = document.querySelector<HTMLElement>(".y-menu")!;
+    const labels = [...menu.querySelectorAll(".y-menu-item")].map((x) => x.firstChild!.textContent);
     expect(labels).toEqual(["open", "in-progress", "waiting", "done"]);
-    const input = document.querySelector<HTMLInputElement>(".y-qi-input")!;
-    input.value = "wait";
-    input.dispatchEvent(new Event("input"));
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect([...menu.querySelectorAll(".y-menu-accel")].map((x) => x.textContent)).toEqual(["o", "i", "w", "d"]);
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true }));
     await flush();
     expect(fake.writes[0]).toMatchObject({ data: { status: "waiting" } });
+    expect(document.querySelector(".y-menu")).toBeNull();
+  });
+
+  it("only non-default statuses get a chip", async () => {
+    await setup();
+    const chips = rows().map((r) => r.querySelector(".y-task-status")?.textContent ?? null);
+    expect(chips).toEqual([null, "in-progress", null]);
+  });
+
+  it("done tasks sit at the end of their group", async () => {
+    await setup(
+      [item({ text: "A done", line: 3, status: "done", category: "done" }), item({ text: "B open", line: 4 }), item({ text: "C open", line: 5 })],
+      "all",
+    );
+    expect(texts()).toEqual(["B open", "C open", "A done"]);
+  });
+
+  it("the sub-task badge expands the sub-tasks (also with the arrow keys)", async () => {
+    await setup([item({ text: "Parent", line: 3, subtasks: [1, 2], subtaskItems: [[true, "one"], [false, "two"]] })]);
+    expect(host.querySelector(".y-task-subs")).toBeNull();
+    host.querySelector<HTMLButtonElement>(".y-task-sub")!.click();
+    expect([...host.querySelectorAll(".y-task-subitem")].map((x) => x.textContent)).toEqual(["☑ one", "☐ two"]);
+    press("ArrowLeft");
+    expect(host.querySelector(".y-task-subs")).toBeNull();
+    press("ArrowRight");
+    expect(host.querySelectorAll(".y-task-subitem")).toHaveLength(2);
+  });
+
+  it("E accepts the capture grammar: text, status, date and group", async () => {
+    await setup([item({ text: "Buy milk", line: 3 })]);
+    press("e");
+    const input = host.querySelector<HTMLInputElement>(".y-task-edit")!;
+    input.value = "Buy oat milk status:waiting !tomorrow @paper";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+    expect(fake.writes.map((w) => w.type)).toEqual(["todoEdit", "todoSetStatus", "todoSchedule", "todoMove"]);
+    expect(fake.writes[0]).toMatchObject({ data: { text: "Buy oat milk" } });
+    expect(fake.writes[1]).toMatchObject({ data: { status: "waiting" } });
+    expect(fake.writes[3]).toMatchObject({ data: { group: "paper" } });
+  });
+
+  it("E with an unknown @group writes nothing and keeps the text", async () => {
+    await setup([item({ text: "Buy milk", line: 3 })]);
+    press("e");
+    const input = host.querySelector<HTMLInputElement>(".y-task-edit")!;
+    input.value = "Buy milk @nobody";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+    expect(fake.writes).toEqual([]);
+    expect(host.querySelector(".y-task-edit")).not.toBeNull();
   });
 
   it("] cycles to the next status", async () => {

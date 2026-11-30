@@ -127,6 +127,10 @@ pub struct TodoItem {
     pub fields: Vec<(String, String)>,
     /// Nested sub-tasks: `(done, total)`.
     pub subtasks: Option<(u32, u32)>,
+    /// The nested sub-tasks as `(done, text)`, for the expandable row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subtask_items: Option<Vec<(bool, String)>>,
     /// Part of the Today view.
     pub today: bool,
     /// Due or scheduled before today and not done.

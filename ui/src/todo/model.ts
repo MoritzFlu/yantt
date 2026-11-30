@@ -54,7 +54,8 @@ const noteName = (p: string): string => p.replace(/\.md$/i, "");
 
 /** Sections of the visible tasks: one per group (default group first), then one per note. Empty ones are left out. */
 export function buildSections(items: readonly TodoItem[], groups: readonly TodoGroup[], settings: TodoSettings, f: Filter, groupId: string | null): Section[] {
-  const visible = filterItems(items, f);
+  // Done tasks sit at the end of their section, in file order otherwise (ux3#21).
+  const visible = [...filterItems(items, f).filter(isOpen), ...filterItems(items, f).filter((i) => !isOpen(i))];
   const out: Section[] = [];
   const ordered = [...groups].sort((a, b) => Number(b.id === settings.defaultGroup) - Number(a.id === settings.defaultGroup));
   for (const g of ordered) {
@@ -224,6 +225,9 @@ export function parseQuickAdd(input: string, groups: readonly TodoGroup[], statu
   r.text = keep.join(" ");
   return r;
 }
+
+/** The status a plain task has: the first open one (or the first done one). Active and other statuses get a chip. */
+export const isDefaultStatus = (s: TodoSettings, i: TodoItem): boolean => i.category !== "active" && s.statuses.find((x) => x.category === i.category)?.name === i.status;
 
 /** First status of a category (the one Space toggles to). */
 export const firstOf = (s: TodoSettings, cat: TodoStatus["category"]): TodoStatus | undefined => s.statuses.find((x) => x.category === cat);

@@ -256,7 +256,8 @@ export class TodoStore {
   /** Toast "duplicate in <group>" with the action that removes the old copy. */
   duplicateToast(message: string): void {
     const d = parseDuplicate(message);
-    toastAction(message.replace(/, remove the old copy$/, ""), { label: "Remove duplicate", run: () => void this.removeDuplicate(d) }, { error: true });
+    const named = d ? message.replace(`duplicate in ${d.group}:`, `duplicate in ${this.groupName(d.group)}:`) : message;
+    toastAction(named.replace(/, remove the old copy$/, ""), { label: "Remove duplicate", run: () => void this.removeDuplicate(d) }, { error: true });
   }
 
   /** Deletes the copy of the duplicated task that is not in the target group (the one a move left behind). */
@@ -349,8 +350,10 @@ export class TodoStore {
     return this.run(i, (t) => ({ type: "todoEdit", data: { target: refOf(t), expect: t.fileHash, text } }));
   }
 
-  move(i: TodoItem, group: string): Promise<TodoWrite | null> {
-    return this.run(i, (t) => ({ type: "todoMove", data: { target: refOf(t), expect: t.fileHash, group, top: false } }));
+  async move(i: TodoItem, group: string): Promise<TodoWrite | null> {
+    const w = await this.run(i, (t) => ({ type: "todoMove", data: { target: refOf(t), expect: t.fileHash, group, top: false } }));
+    if (w) toast(`Moved to ${this.groupName(group)}`);
+    return w;
   }
 
   /** Deletes and offers Undo, which puts the exact lines back where they were. */

@@ -213,6 +213,29 @@ button.y-chip {
   flex: none;
   font-size: 11px;
 }
+button.y-task-sub {
+  font-family: inherit;
+  background: transparent;
+  border: none;
+  padding: 0 2px;
+  cursor: pointer;
+}
+button.y-task-sub:hover {
+  color: var(--y-ui-fg);
+}
+.y-task-subs {
+  padding: 0 8px 4px 34px;
+  font-size: 12px;
+  color: var(--y-ui-fg-muted);
+}
+.y-task-subitem {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.y-task-subitem.y-task-isdone {
+  text-decoration: line-through;
+}
 .y-task-src {
   font-family: inherit;
   background: transparent;

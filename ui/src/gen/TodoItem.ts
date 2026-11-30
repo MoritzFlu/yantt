@@ -56,6 +56,10 @@ fields: Array<[string, string]>,
  */
 subtasks: [number, number] | null, 
 /**
+ * The nested sub-tasks as `(done, text)`, for the expandable row.
+ */
+subtaskItems?: Array<[boolean, string]>, 
+/**
  * Part of the Today view.
  */
 today: boolean, 

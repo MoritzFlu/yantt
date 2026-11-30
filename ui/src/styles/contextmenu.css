@@ -23,6 +23,15 @@
   background: var(--y-accent);
   color: var(--y-ui-bg);
 }
+.y-menu-accel {
+  float: right;
+  margin-left: 24px;
+  font: 11px Inter, system-ui, sans-serif;
+  opacity: 0.7;
+}
+.y-menu-item[aria-current="true"]::before {
+  content: "✓ ";
+}
 .y-menu-item[aria-disabled="true"] {
   opacity: 0.45;
   cursor: default;

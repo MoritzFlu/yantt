@@ -6,6 +6,10 @@ export interface MenuItem {
   disabled?: boolean;
   /** Runs after the menu closed (focus is back on the opener). */
   run?: () => void;
+  /** A key label shown at the right; pressing that key picks the item. */
+  accel?: string;
+  /** Marks the current choice (a check at the left). */
+  current?: boolean;
   /** Draws a separator line before this item. */
   separatorBefore?: boolean;
 }
@@ -61,6 +65,13 @@ export function openContextMenu(items: MenuItem[], at: { x: number; y: number },
     el.setAttribute("role", "menuitem");
     el.dataset.id = it.id;
     el.textContent = it.label;
+    if (it.accel) {
+      const k = document.createElement("kbd");
+      k.className = "y-menu-accel";
+      k.textContent = it.accel;
+      el.append(k);
+    }
+    if (it.current) el.setAttribute("aria-current", "true");
     el.tabIndex = -1;
     if (it.disabled) el.setAttribute("aria-disabled", "true");
     el.addEventListener("mouseenter", () => {
@@ -138,6 +149,15 @@ export function openContextMenu(items: MenuItem[], at: { x: number; y: number },
         stop();
         close();
         break;
+      default: {
+        // A key label picks its item (the statuses menu: `o`, `i`, `d`).
+        if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) break;
+        const hit = items.find((x) => !x.disabled && x.accel !== undefined && x.accel.toLowerCase() === e.key.toLowerCase());
+        if (hit) {
+          stop();
+          pick(hit);
+        }
+      }
     }
   });
   root.append(menu);
