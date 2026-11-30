@@ -287,9 +287,13 @@ pub enum Cmd {
         id: u64,
     },
     /// Fuzzy search of the bibliography (Zotero via Better BibTeX; the local cache
-    /// or the configured export file when Zotero is not running). Answers at once
-    /// from what is known and refreshes in the background. Replies `citeResults`.
+    /// or the configured export file when Zotero is not running). Asks Zotero for
+    /// just this query and answers from what is known; the full library is fetched
+    /// once per session and on `citeRefreshLibrary`. Replies `citeResults`.
     CiteSearch { query: String, limit: u32 },
+    /// Fetch the whole library from Zotero in the background (the palette command
+    /// "Citations: Refresh Library"). Replies `ok`; a toast reports a slow Zotero.
+    CiteRefreshLibrary,
     /// One bibliography entry by citation key. Replies `citeInfo`.
     CiteInfo { citekey: String },
     /// Open the PDF of the entry in Zotero (`zotero://open-pdf/...` through

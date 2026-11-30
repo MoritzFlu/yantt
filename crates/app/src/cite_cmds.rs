@@ -8,14 +8,10 @@
 use crate::state::{AppState, lock};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use yantt_core_types::protocol::{CiteItem, CiteSource};
-use yantt_core_types::{Cmd, Reply, UiError, UiErrorKind, VaultPath};
+use yantt_core_types::{Cmd, CoreEvent, Reply, UiError, UiErrorKind, VaultPath};
 use yantt_ops::{Request, Response};
 use yantt_zotero::{Entry, Library, LibraryConfig, Source, ZError};
-
-/// Minimum time between two attempts to fetch the full result set from Zotero.
-const REFRESH_GAP: Duration = Duration::from_secs(15);
 
 /// The bibliography state of the app.
 pub(crate) struct CiteHost {
@@ -94,6 +90,25 @@ fn zerr(e: &ZError) -> UiError {
     err(UiErrorKind::Io, e.to_string())
 }
 
+/// Starts the full-library refresh (`explicit`: the user asked; else only the first
+/// one of the session). A timeout is reported once with a toast.
+fn start_refresh(app: &AppState, lib: &Arc<Library>, explicit: bool) -> bool {
+    let emit = app.emitter();
+    let l2 = Arc::clone(lib);
+    let done = move |ok: bool| {
+        if !ok && l2.bulk_paused() {
+            emit(CoreEvent::Toast {
+                message: "Zotero is slow \u{2014} library refresh paused".to_owned(),
+            });
+        }
+    };
+    if explicit {
+        lib.refresh_now(done)
+    } else {
+        lib.refresh_once(done)
+    }
+}
+
 /// Handles the `cite*` commands.
 pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
     match cmd {
@@ -105,17 +120,23 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                     offline: true,
                 });
             };
-            if lib.has_data() {
-                lib.refresh_in_background(REFRESH_GAP, |_| {});
-            } else {
-                lib.refresh_throttled(REFRESH_GAP);
-            }
-            let a = lib.query(&query, limit.clamp(1, 200) as usize);
+            // The full library is fetched once per session (never per search).
+            start_refresh(app, &lib, false);
+            let a = lib.search(&query, limit.clamp(1, 200) as usize);
             Ok(Reply::CiteResults {
                 items: a.entries.into_iter().map(item).collect(),
                 source: source(a.source),
                 offline: a.offline,
             })
+        }
+        Cmd::CiteRefreshLibrary => {
+            let lib = library(app)?;
+            if start_refresh(app, &lib, true) {
+                (app.emitter())(CoreEvent::Toast {
+                    message: "Refreshing the Zotero library".to_owned(),
+                });
+            }
+            Ok(Reply::Ok)
         }
         Cmd::CiteInfo { citekey } => {
             let Ok(lib) = library(app) else {
@@ -142,6 +163,7 @@ pub(crate) fn is_cite_cmd(cmd: &Cmd) -> bool {
         cmd,
         Cmd::CiteSearch { .. }
             | Cmd::CiteInfo { .. }
+            | Cmd::CiteRefreshLibrary
             | Cmd::CiteOpenPdf { .. }
             | Cmd::CiteLiteratureNote { .. }
     )
@@ -329,6 +351,7 @@ mod tests {
     use super::*;
     use crate::reveal::Runner;
     use serde_json::json;
+    use std::time::Duration;
     use yantt_core_types::UiErrorKind;
     use yantt_zotero::mock::Mock;
 
@@ -456,6 +479,39 @@ mod tests {
             source,
             offline,
         )
+    }
+
+    #[test]
+    fn typing_twenty_queries_makes_at_most_the_session_refresh() {
+        let bulk = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let b2 = bulk.clone();
+        let m = Mock::start(move |_, _, body| {
+            if body.contains("\"params\":[\"\"]") {
+                b2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            (
+                200,
+                json!({"jsonrpc": "2.0", "result": []}).to_string(),
+                Duration::ZERO,
+            )
+        });
+        let f = fx(&m.url, "", Ok(()));
+        for i in 0..20 {
+            search(&f.app, &format!("query{i}"));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        for i in 20..40 {
+            search(&f.app, &format!("query{i}"));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(bulk.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The explicit command fetches once more.
+        crate::dispatch::dispatch(&f.app, Cmd::CiteRefreshLibrary).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while bulk.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+            assert!(std::time::Instant::now() < end, "no explicit refresh");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

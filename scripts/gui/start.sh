@@ -43,6 +43,20 @@ if [[ -z "${YANTT_CLAUDE_BIN:-}" && -n "$_resolved" && "$_resolved" != "$GUI_DIR
   echo "refusing to start: \`claude\` resolves to $_resolved, outside $GUI_DIR (rule H2); set YANTT_CLAUDE_BIN" >&2
   exit 1
 fi
+# Z1: the harness never reaches the user's real Zotero: [zotero] url is an unused loopback port (or
+# GUI_ZOTERO_URL, e.g. a mock). Other settings a tester put in config.toml are kept.
+ZURL="${GUI_ZOTERO_URL:-http://127.0.0.1:9}"
+CFG="$GUI_DIR/config/yantt/config.toml"
+mkdir -p "$GUI_DIR/config/yantt"; touch "$CFG"
+if grep -q '^\[zotero\]' "$CFG"; then
+  if grep -q '^url *=' "$CFG"; then
+    [[ -z "${GUI_ZOTERO_URL:-}" ]] || sed -i "s|^url *=.*|url = \"$ZURL\"|" "$CFG"
+  else
+    sed -i "s|^\[zotero\]|[zotero]\nurl = \"$ZURL\"|" "$CFG"
+  fi
+else
+  printf '\n[zotero]\nurl = "%s"\n' "$ZURL" >>"$CFG"
+fi
 printf '{"version":1,"vault":"%s","theme":null}\n' "$NOTES" >"$GUI_DIR/state/yantt/state.json"
 
 if (( BUILD )); then

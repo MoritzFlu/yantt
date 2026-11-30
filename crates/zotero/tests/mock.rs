@@ -207,13 +207,9 @@ fn cache_hit_needs_no_request_and_refresh_is_throttled() {
     assert_eq!(lib.query("smith", 5).entries.len(), 1);
     assert_eq!(m.hits.load(Ordering::SeqCst), before);
     let (tx, rx) = std::sync::mpsc::channel();
-    assert!(lib.refresh_in_background(Duration::from_secs(60), move |ok| tx.send(ok).unwrap()));
+    assert!(lib.refresh_once(move |ok| tx.send(ok).unwrap()));
     assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap());
-    assert!(
-        !lib.refresh_in_background(Duration::from_secs(60), |_| {}),
-        "throttled"
-    );
-    assert!(!lib.refresh_throttled(Duration::from_secs(60)));
+    assert!(!lib.refresh_once(|_| {}), "once per session");
     assert_eq!(m.hits.load(Ordering::SeqCst), before + 1);
     assert_eq!(lib.query("", 5).source, Source::Zotero);
 }
@@ -294,4 +290,76 @@ fn corrupt_cache_is_ignored() {
     let lib = Library::new(c);
     assert!(!lib.has_data());
     assert_eq!(lib.refresh().unwrap(), 2);
+}
+
+/// A mock that counts full-library requests (`item.search` with `""`) and per-query ones.
+fn counting(
+    bulk_delay: Duration,
+) -> (
+    Mock,
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let bulk = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let queries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (b2, q2) = (bulk.clone(), queries.clone());
+    let m = Mock::start(move |_, _, body| {
+        let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let q = v["params"][0].as_str().unwrap_or("?").to_owned();
+        if q.is_empty() {
+            b2.fetch_add(1, Ordering::SeqCst);
+            let (st, out, _) = rpc_ok(items());
+            return (st, out, bulk_delay);
+        }
+        q2.lock().unwrap().push(q);
+        rpc_ok(items())
+    });
+    (m, bulk, queries)
+}
+
+#[test]
+fn typing_queries_never_asks_for_the_whole_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let (m, bulk, queries) = counting(Duration::ZERO);
+    let lib = Library::new(cfg(&m, dir.path()));
+    for i in 0..20 {
+        let q = format!("q{i}");
+        let a = lib.search(&q, 5);
+        assert!(!a.offline);
+    }
+    assert_eq!(
+        bulk.load(Ordering::SeqCst),
+        0,
+        "no full refresh while typing"
+    );
+    assert_eq!(queries.lock().unwrap().len(), 20);
+    // The hits of the live queries are known now.
+    assert!(lib.lookup("smith2020tsn").is_some());
+    // An empty query is answered locally.
+    let _ = lib.search("", 5);
+    assert_eq!(m.hits.load(Ordering::SeqCst), 20);
+}
+
+#[test]
+fn bulk_timeout_pauses_automatic_refreshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (m, bulk, _) = counting(Duration::from_millis(1500));
+    let lib = Arc::new(Library::new(cfg(&m, dir.path())));
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(lib.refresh_once(move |ok| tx.send(ok).unwrap()));
+    assert!(
+        !rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "timed out"
+    );
+    assert!(lib.bulk_paused());
+    assert_eq!(bulk.load(Ordering::SeqCst), 1);
+    // No retry: not by the session refresh, not by searching.
+    assert!(!lib.refresh_once(|_| {}));
+    let _ = lib.search("abc", 5);
+    assert_eq!(bulk.load(Ordering::SeqCst), 1);
+    // The user's explicit request goes through and ends the pause.
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(lib.refresh_now(move |ok| tx.send(ok).unwrap()));
+    let _ = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(bulk.load(Ordering::SeqCst), 2);
 }

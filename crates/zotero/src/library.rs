@@ -51,8 +51,19 @@ struct State {
     /// Result of the last attempt to fetch from Zotero.
     online: Option<bool>,
     refreshing: bool,
-    last_attempt: Option<Instant>,
+    /// The once-per-session full refresh was started.
+    session_refresh_started: bool,
+    /// No automatic full refresh before this time (after a bulk timeout).
+    paused_until: Option<Instant>,
+    /// No per-query request before this time (after one failed).
+    live_backoff_until: Option<Instant>,
 }
+
+/// Pause of automatic full refreshes after a bulk timeout.
+pub const BULK_PAUSE: Duration = Duration::from_secs(600);
+
+/// Pause of per-query requests after one failed.
+const LIVE_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Entries from every source, with background refresh. Share it in an `Arc`.
 pub struct Library {
@@ -163,15 +174,18 @@ impl Library {
 
     /// Fetches the full result set from Zotero (blocking, bounded by the bulk
     /// timeout), stores it in the cache and replaces memory. A failure marks the
-    /// library offline and keeps what was there.
+    /// library offline and keeps what was there; a timeout also pauses automatic
+    /// bulk refreshes for [`BULK_PAUSE`] (Zotero keeps building the huge answer
+    /// after we gave up, so asking again soon makes it worse).
+    ///
+    /// Only call this for the once-per-session refresh or an explicit user request.
     ///
     /// # Errors
     /// See [`ZError`].
     pub fn refresh(&self) -> Result<usize, ZError> {
         self.ensure_loaded();
         let (client, cache_path) = {
-            let mut s = lock(&self.state);
-            s.last_attempt = Some(Instant::now());
+            let s = lock(&self.state);
             let c = s
                 .cfg
                 .clone()
@@ -194,10 +208,14 @@ impl Library {
                 s.entries = entries;
                 s.source = Some(Source::Zotero);
                 s.online = Some(true);
+                s.paused_until = None;
                 Ok(n)
             }
             Err(e) => {
                 s.online = Some(false);
+                if e == ZError::Timeout {
+                    s.paused_until = Some(Instant::now() + BULK_PAUSE);
+                }
                 if s.source == Some(Source::Zotero) {
                     s.source = Some(Source::Cache);
                 }
@@ -206,44 +224,106 @@ impl Library {
         }
     }
 
-    /// Blocking [`Library::refresh`], unless one ran or started less than `min_gap` ago.
-    /// Returns whether it ran.
-    pub fn refresh_throttled(&self, min_gap: Duration) -> bool {
-        if !self.claim_refresh(min_gap) {
-            return false;
+    /// Whether automatic bulk refreshes are paused after a bulk timeout.
+    #[must_use]
+    pub fn bulk_paused(&self) -> bool {
+        lock(&self.state)
+            .paused_until
+            .is_some_and(|t| Instant::now() < t)
+    }
+
+    /// The once-per-session full refresh, in the background: runs the first time it
+    /// is called after the library was configured (or its settings changed), never
+    /// again, and not at all while paused. `done` gets the outcome.
+    /// Returns whether a refresh was started.
+    pub fn refresh_once(self: &Arc<Self>, done: impl FnOnce(bool) + Send + 'static) -> bool {
+        self.ensure_loaded();
+        {
+            let mut s = lock(&self.state);
+            if s.refreshing
+                || s.session_refresh_started
+                || s.paused_until.is_some_and(|t| Instant::now() < t)
+            {
+                return false;
+            }
+            s.session_refresh_started = true;
+            s.refreshing = true;
         }
-        let _ = self.refresh();
-        lock(&self.state).refreshing = false;
+        self.spawn_refresh(done);
         true
     }
 
-    /// Starts a background refresh unless one runs or ran less than `min_gap` ago;
-    /// `done` is called after it finished (successful or not).
-    pub fn refresh_in_background(
-        self: &Arc<Self>,
-        min_gap: Duration,
-        done: impl FnOnce(bool) + Send + 'static,
-    ) -> bool {
+    /// The user's explicit "Refresh Library": a full refresh in the background,
+    /// even after a timeout pause (which it ends). Returns false if one is running.
+    pub fn refresh_now(self: &Arc<Self>, done: impl FnOnce(bool) + Send + 'static) -> bool {
         self.ensure_loaded();
-        if !self.claim_refresh(min_gap) {
-            return false;
+        {
+            let mut s = lock(&self.state);
+            if s.refreshing {
+                return false;
+            }
+            s.session_refresh_started = true;
+            s.paused_until = None;
+            s.refreshing = true;
         }
+        self.spawn_refresh(done);
+        true
+    }
+
+    fn spawn_refresh(self: &Arc<Self>, done: impl FnOnce(bool) + Send + 'static) {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let ok = me.refresh().is_ok();
             lock(&me.state).refreshing = false;
             done(ok);
         });
-        true
     }
 
-    fn claim_refresh(&self, min_gap: Duration) -> bool {
-        let mut s = lock(&self.state);
-        if s.refreshing || s.last_attempt.is_some_and(|t| t.elapsed() < min_gap) {
-            return false;
+    /// One per-query `item.search(query)` (short timeout), unless the last one
+    /// failed less than [`LIVE_BACKOFF`] ago. Never asks for the whole library.
+    fn live_search(&self, query: &str) -> Option<Vec<Entry>> {
+        if query.trim().is_empty() {
+            return None;
         }
-        s.refreshing = true;
-        true
+        {
+            let s = lock(&self.state);
+            if s.live_backoff_until.is_some_and(|t| Instant::now() < t) {
+                return None;
+            }
+        }
+        let result = self.client().search(query);
+        let mut s = lock(&self.state);
+        match result {
+            Ok(found) => {
+                s.live_backoff_until = None;
+                Some(found)
+            }
+            Err(_) => {
+                s.live_backoff_until = Some(Instant::now() + LIVE_BACKOFF);
+                s.online = Some(false);
+                None
+            }
+        }
+    }
+
+    /// Search for `query`: asks Zotero for just that query (`item.search(query)`),
+    /// merges the hits into memory and answers from what is known. An empty query
+    /// or an unreachable Zotero answers from the cache alone.
+    #[must_use]
+    pub fn search(&self, query: &str, limit: usize) -> Answer {
+        self.ensure_loaded();
+        if let Some(found) = self.live_search(query) {
+            let mut s = lock(&self.state);
+            for e in found {
+                match s.entries.iter_mut().find(|x| x.citekey == e.citekey) {
+                    Some(x) => *x = e,
+                    None => s.entries.push(e),
+                }
+            }
+            s.online = Some(true);
+            s.source.get_or_insert(Source::Zotero);
+        }
+        self.query(query, limit)
     }
 
     /// PDF attachments of `citekey`, asked from Zotero.
@@ -263,9 +343,7 @@ impl Library {
     #[must_use]
     pub fn info(&self, citekey: &str) -> Option<Entry> {
         self.lookup(citekey).or_else(|| {
-            self.client()
-                .search(citekey)
-                .ok()?
+            self.live_search(citekey)?
                 .into_iter()
                 .find(|e| e.citekey == citekey)
         })

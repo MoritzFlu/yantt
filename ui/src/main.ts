@@ -36,6 +36,7 @@ import { registerGitView } from "./views/git";
 import { registerGitCommands } from "./git/commands";
 import { registerTerminalView } from "./views/terminal";
 import { registerClaudeCommands } from "./commands/claude";
+import { registerCiteCommands } from "./commands/cite";
 import { registerGitStatusItem } from "./git/status";
 import { gitStore } from "./git/store";
 import { changesStore } from "./notes/changes";
@@ -70,6 +71,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerCommandOutputView();
   registerTerminalView();
   registerClaudeCommands();
+  registerCiteCommands();
   let bar: Topbar | undefined;
   const dock = createDock(shell.dock, () => bar?.refresh());
   registerShellCommands(dock);
