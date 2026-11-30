@@ -623,6 +623,10 @@ pub struct NoteSummary {
     pub mtime: i64,
     /// Hash of the file the entry was built from (use as `expect` of `setMeta`).
     pub hash: ContentHash,
+    /// The `created:` date of the frontmatter (`YYYY-MM-DD`), if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub created: Option<String>,
 }
 
 /// A facet value and the number of notes that have it.

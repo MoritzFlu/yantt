@@ -1,3 +1,4 @@
+import { bindingFor } from "./keys";
 import { activeEditor, onActiveEditorChange, watchDockActivation } from "../editor/controllers";
 import { createDockview } from "dockview-core/dist/dockview-core.js";
 import type { AddPanelOptions, DockviewApi, IContentRenderer, IDockviewPanel, GroupPanelPartInitParameters } from "dockview-core";
@@ -38,6 +39,28 @@ export function sideWidth(side: "left" | "right", total: number, current?: numbe
   return Math.min(max, Math.max(SIDE_MIN, want));
 }
 
+/** The empty editor area names the three keys a new user needs (D109); labels follow the user's keymap. */
+export function firstRunHints(): HTMLElement {
+  const ul = document.createElement("ul");
+  ul.className = "y-welcome-hints y-muted";
+  const rows: [string, string][] = [
+    ["workbench.quickOpen", "go to a note"],
+    ["workbench.palette", "all commands"],
+    ["tasks.add", "capture a task or note"],
+    ["preferences.settings", "settings"],
+  ];
+  for (const [id, what] of rows) {
+    const key = bindingFor(id);
+    if (!key) continue;
+    const li = document.createElement("li");
+    const k = document.createElement("kbd");
+    k.textContent = key;
+    li.append(k, ` ${what}`);
+    ul.append(li);
+  }
+  return ul;
+}
+
 function welcomeView(): View {
   let root: HTMLElement | null = null;
   return {
@@ -48,7 +71,7 @@ function welcomeView(): View {
       const t = document.createElement("div");
       t.className = "y-muted";
       t.textContent = "Open a note from the Explorer, or create one";
-      root.append(t, createNewNoteField().el);
+      root.append(t, createNewNoteField().el, firstRunHints());
       el.appendChild(root);
     },
     dispose() {

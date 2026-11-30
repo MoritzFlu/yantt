@@ -1,5 +1,6 @@
 import type { DockviewApi } from "dockview-core";
 import { getDockApi } from "../shell/api";
+import { touchRecent } from "../notes/recent";
 import type { CoreEvent } from "../gen";
 import { dispatch, onCoreEvent } from "../ipc";
 import type { AutoSaver } from "./autosave";
@@ -89,7 +90,10 @@ export function onActiveEditorChange(f: (c: EditorController | null) => void): (
 export function setActiveController(c: EditorController | null): void {
   const changed = activeController !== c;
   activeController = c;
-  if (c) lastFocused = c;
+  if (c) {
+    lastFocused = c;
+    touchRecent(c.path);
+  }
   if (changed) notifyActive();
 }
 

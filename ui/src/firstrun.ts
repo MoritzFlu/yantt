@@ -62,9 +62,20 @@ function confirmSwitch(paths: string[]): Promise<boolean> {
   });
 }
 
+let picking = false;
+
 export async function chooseVault(deps: VaultDeps): Promise<boolean> {
+  // The native chooser is modal and parented to this window by the dialog plugin; a second click or key
+  // while it is open must not open another one (D110).
+  if (picking) return false;
   try {
-    const path = await deps.pickFolder();
+    picking = true;
+    let path: string | null;
+    try {
+      path = await deps.pickFolder();
+    } finally {
+      picking = false;
+    }
     if (path === null) return false;
     await flushAll();
     const unsaved = unsavedNotes();

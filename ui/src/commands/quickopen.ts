@@ -6,6 +6,7 @@ import { isInfraPath } from "../views/lenses";
 import { openNoteAt, type At } from "../editor/navigate";
 import { commands, runCommand, type Command } from "../registry";
 import { bindingFor } from "../shell/keys";
+import { recentPaths } from "../notes/recent";
 import { toastError } from "../shell/toast";
 import { openQuickInput, type Item, type QuickInputMode } from "../shell/quickinput";
 import { errorText } from "../util/error";
@@ -110,9 +111,16 @@ export function splitHeading(q: string): { note: string; heading: string | null 
 
 const INDEXING: Item = { id: "", label: "indexing…", disabled: true };
 
-export function noteItems(notes: NoteSummary[]): Item[] {
+/** Quick-open order (D108): notes opened in this session first (latest first), then by title. */
+export function noteItems(notes: NoteSummary[], recent: readonly string[] = recentPaths()): Item[] {
+  const rank = new Map(recent.map((p, i) => [p, i]));
   return [...notes]
-    .sort((a, b) => b.mtime - a.mtime || (a.path < b.path ? -1 : 1))
+    .sort((a, b) => {
+      const ra = rank.get(a.path) ?? Infinity;
+      const rb = rank.get(b.path) ?? Infinity;
+      if (ra !== rb) return ra < rb ? -1 : 1;
+      return a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) || (a.path < b.path ? -1 : 1);
+    })
     .map((n) => ({
       id: n.path,
       label: n.title,

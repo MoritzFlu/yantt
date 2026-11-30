@@ -87,6 +87,18 @@ function msg(text: string, level: number): HTMLElement {
   return d;
 }
 
+/** The day a note was created: frontmatter `created`, else the day of its last change. */
+export function createdDay(n: NoteSummary): string {
+  return n.created ?? new Date(n.mtime).toISOString().slice(0, 10);
+}
+
+/** Inbox order (D106): newest `created` day first, then by path; editing a note does not move it. */
+export function inboxOrder(a: NoteSummary, b: NoteSummary): number {
+  const da = createdDay(a);
+  const db = createdDay(b);
+  return da === db ? (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) : da < db ? 1 : -1;
+}
+
 /** The Topics / Types / Inbox / Recent views of the Explorer (built from the index). */
 export class LensPanel {
   readonly el: HTMLElement;
@@ -275,8 +287,8 @@ export class LensPanel {
       case "Inbox": {
         const n = await this.deps.notes();
         if (n.indexing) return [msg("indexing…", 0)];
-        const list = n.notes.filter((x) => x.path.startsWith("inbox/") && !isInfraPath(x.path, x.type)).sort((a, b) => b.mtime - a.mtime);
-        return list.length ? list.map((x) => this.noteRow(x.path, x.title, 1, relativeTime(x.mtime / 1000))) : [msg("Inbox is empty", 0)];
+        const list = n.notes.filter((x) => x.path.startsWith("inbox/") && !isInfraPath(x.path, x.type)).sort(inboxOrder);
+        return list.length ? list.map((x) => this.noteRow(x.path, x.title, 1, createdDay(x))) : [msg("Inbox is empty", 0)];
       }
       case "Recent": {
         const n = await this.deps.notes();

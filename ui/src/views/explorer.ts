@@ -3,7 +3,7 @@ import type { DirEntry } from "../gen";
 import { dispatch, onCoreEvent } from "../ipc";
 import { commands, runCommand, views, type View } from "../registry";
 import { mutedMessage } from "../shell/dom";
-import { toastError } from "../shell/toast";
+import { toast, toastError } from "../shell/toast";
 import { listFacets, onNotesChange } from "../notes/cache";
 import { changesStore, decorateChanged, type ChangesStore } from "../notes/changes";
 import { anchorOf, isMenuKey, openContextMenu } from "../shell/contextmenu";
@@ -20,6 +20,8 @@ import { errorText } from "../util/error";
 export interface ExplorerDeps {
   list(dir: string | null): Promise<DirEntry[]>;
   open(path: string): void;
+  /** A single click on a note: opens it in the preview tab (falls back to `open`). */
+  openPreview?(path: string): void;
   /** Index data for the Topics / Types / Inbox / Recent lenses. */
   lens?: LensDeps;
   /** Side effects of the context menu (rename, move, file manager, clipboard). */
@@ -45,6 +47,9 @@ export const defaultDeps: ExplorerDeps = {
   },
   open(path) {
     openRequests.dispatchEvent(new CustomEvent("open", { detail: path }));
+  },
+  openPreview(path) {
+    openRequests.dispatchEvent(new CustomEvent("open", { detail: { path, preview: true } }));
   },
 };
 
@@ -161,7 +166,12 @@ export class ExplorerTree {
     decorate();
     this.tree.addEventListener("click", (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
-      if (row) void this.activate(row);
+      if (row) void this.activate(row, true);
+    });
+    // A double click keeps the note: it leaves the preview tab.
+    this.tree.addEventListener("dblclick", (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
+      if (row && !row.dataset.dir && row.dataset.path) this.deps.open(row.dataset.path);
     });
     this.tree.addEventListener("keydown", (e) => void this.onKey(e));
     this.tree.addEventListener("contextmenu", (e) => {
@@ -646,12 +656,13 @@ export class ExplorerTree {
     this.groupOf(row).replaceChildren();
   }
 
-  private async activate(row: HTMLElement): Promise<void> {
+  private async activate(row: HTMLElement, preview = false): Promise<void> {
     this.select(row);
     if (row.dataset.dir) {
       if (row.getAttribute("aria-expanded") === "true") this.collapse(row);
       else await this.expand(row);
-    } else this.deps.open(row.dataset.path!);
+    } else if (preview && this.deps.openPreview) this.deps.openPreview(row.dataset.path!);
+    else this.deps.open(row.dataset.path!);
   }
 
   private select(row: HTMLElement, focus = true): void {
@@ -816,6 +827,7 @@ export function registerExplorerView(deps: ExplorerDeps = defaultDeps): void {
       title: "Explorer: Refresh",
       run: async () => {
         await current?.refresh();
+        toast("Explorer refreshed");
       },
     });
 }

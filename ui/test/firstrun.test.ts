@@ -38,6 +38,15 @@ beforeEach(() => {
 });
 
 describe("chooseVault", () => {
+  it("does not open a second chooser while one is open", async () => {
+    let release: (p: string | null) => void = () => {};
+    const d = deps({ pickFolder: vi.fn(() => new Promise<string | null>((r) => (release = r))) });
+    const first = chooseVault(d);
+    expect(await chooseVault(d)).toBe(false);
+    expect(d.pickFolder).toHaveBeenCalledTimes(1);
+    release(null);
+    expect(await first).toBe(false);
+  });
   it("returns false on cancel", async () => {
     const d = deps({ pickFolder: vi.fn(async () => null) });
     expect(await chooseVault(d)).toBe(false);

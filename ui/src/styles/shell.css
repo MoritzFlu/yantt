@@ -125,6 +125,26 @@
   border: 1px solid var(--y-ui-border);
   border-radius: 5px;
 }
+/* A narrow window (< 900 px): the top bar keeps icons only (ux1#11). */
+@media (max-width: 899px) {
+  .y-segment span,
+  .y-search-text,
+  .y-search-key,
+  .y-vault-chev {
+    display: none;
+  }
+  .y-segment {
+    padding: 0 7px;
+  }
+  .y-vault-name {
+    max-width: 90px;
+  }
+  .y-search {
+    width: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+}
 .y-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -447,3 +467,8 @@
 .y-trash-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .y-trash-when { color: var(--y-ui-fg-muted); font-size: 0.85em; }
 .y-trash-empty { margin: 8px 0; }
+
+/* The preview tab (a single click in the Explorer) is italic until the note is edited or kept (D109). */
+.dockview-theme-yantt .dv-default-tab.y-tab-preview {
+  font-style: italic;
+}

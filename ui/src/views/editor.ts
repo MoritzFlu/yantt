@@ -13,7 +13,8 @@ import {
   setActiveController,
   unregisterController,
 } from "../editor/controllers";
-import { closePanel, closePanelsWithPrefix, openInCenter, retitlePanel } from "../shell/api";
+import { closePanel, closePanelsWithPrefix, getDockApi, openInCenter, retitlePanel, setPanelTitle, tabElement } from "../shell/api";
+import { frontmatterTitle } from "./context-header";
 import { mutedMessage } from "../shell/dom";
 import { refreshStatusBar } from "../shell/statusbar";
 import { toastError } from "../shell/toast";
@@ -245,7 +246,12 @@ class EditorPanel implements View {
       seenText,
       seenOrigin,
       panelId: this.panelId,
-      onStatus: () => refreshStatusBar(),
+      onStatus: (s) => {
+        refreshStatusBar();
+        // The first edit makes a preview tab a normal one; a saved title change shows on the tab.
+        if (s !== "clean") pinPreview(this.panelId);
+        else this.syncTitle();
+      },
       onError: (e) => toastError(`Save failed: ${errorText(e)}`, "Your edits are still in the editor and the recovery journal; fix the cause (disk space, permissions) and edit again to retry."),
       onFocus: (c) => {
         setActiveController(c);
@@ -255,13 +261,22 @@ class EditorPanel implements View {
       onCloseRequest: (c) => closePanel(c.panelId),
     });
     this.ctl = ctl;
+    this.syncTitle();
     registerController(ctl);
     setActiveController(ctl);
     refreshStatusBar();
     ctl.requestLint();
   }
 
+  /** The tab shows the note's frontmatter title, else the file name (D110). */
+  private syncTitle(): void {
+    const c = this.ctl;
+    if (!c) return;
+    setPanelTitle(c.panelId, tabTitle(c.view.state.sliceDoc(0, Math.min(c.view.state.doc.length, 20000)), c.path));
+  }
+
   dispose(): void {
+    if (previewId === this.panelId) previewId = null;
     this.disposed = true;
     const { ctl, docId } = this;
     this.ctl = null;
@@ -292,18 +307,55 @@ function titleOf(path: string): string {
   return (path.split("/").pop() ?? path).replace(/\.md$/, "");
 }
 
-/** Opens a note, activating an existing panel for it (even one whose dock id predates a rename). */
-export function openNote(path: string): void {
+/** Tab title of a note: its frontmatter `title`, else the file name without `.md`. */
+export function tabTitle(text: string, path: string): string {
+  return frontmatterTitle(text) ?? titleOf(path);
+}
+
+/** The editor tab that a single click in the Explorer opened; the next such click replaces it (D109). */
+let previewId: string | null = null;
+
+/** Makes the preview tab (or `id` if it is the preview) a normal tab. */
+export function pinPreview(id?: string): void {
+  if (previewId === null || (id !== undefined && id !== previewId)) return;
+  tabElement(previewId)?.classList.remove("y-tab-preview");
+  previewId = null;
+}
+
+export function previewPanelId(): string | null {
+  return previewId;
+}
+
+/**
+ * Opens a note, activating an existing panel for it (even one whose dock id predates a rename).
+ * `preview` (a single click in the Explorer) reuses the one preview tab; any other open of that
+ * note, a double click or an edit keeps it.
+ */
+export function openNote(path: string, opts: { preview?: boolean } = {}): void {
   const id = controllerForPath(path)?.panelId ?? "editor:" + path;
+  const exists = getDockApi()?.getPanel(id) !== undefined;
+  if (exists) {
+    if (!opts.preview) pinPreview(id);
+    openInCenter(id, "editor", titleOf(path), { path });
+    return;
+  }
+  const old = opts.preview ? previewId : null;
   openInCenter(id, "editor", titleOf(path), { path });
+  if (!opts.preview) return;
+  previewId = id;
+  const tab = tabElement(id);
+  tab?.classList.add("y-tab-preview");
+  tab?.addEventListener("dblclick", () => pinPreview(id));
+  if (old && old !== id) closePanel(old);
 }
 
 export function registerEditorView(transport: SaveTransport = defaultTransport): void {
   views.register("editor", (params) => new EditorPanel(String((params as { path?: string } | undefined)?.path ?? ""), transport));
 
   openRequests.addEventListener("open", (ev) => {
-    const path = String((ev as CustomEvent).detail);
-    openNote(path);
+    const d = (ev as CustomEvent).detail as string | { path: string; preview?: boolean };
+    if (typeof d === "string") openNote(d);
+    else openNote(d.path, { preview: d.preview === true });
   });
 
   installCoreEvents();

@@ -76,6 +76,15 @@ function wire(): () => void {
 
 const stemOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
 
+/** The frontmatter `title` of a note, or null. */
+export function frontmatterTitle(text: string): string | null {
+  const end = frontmatterEnd(text);
+  if (end < 0) return null;
+  const m = /^title:[ \t]*(.+?)[ \t]*$/m.exec(text.slice(0, end));
+  const t = m ? m[1]!.replace(/^(["'])(.*)\1$/, "$2").trim() : "";
+  return t || null;
+}
+
 /** Title of a note: frontmatter `title`, else the first H1, else the file name without `.md`. */
 export function noteTitle(text: string, path: string): string {
   const end = frontmatterEnd(text);

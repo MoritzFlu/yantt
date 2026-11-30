@@ -57,3 +57,15 @@ export function retitlePanel(id: string, title: string, params: Record<string, u
   p.api.setTitle(title);
   p.api.updateParameters(params);
 }
+
+/** Sets a panel's tab title only (the params stay). */
+export function setPanelTitle(id: string, title: string): void {
+  const p = dockApi?.getPanel(id);
+  if (p && p.title !== title) p.api.setTitle(title);
+}
+
+/** The tab element of a panel (for a class or a listener), if dockview has built it. */
+export function tabElement(id: string): HTMLElement | null {
+  const p = dockApi?.getPanel(id);
+  return (p?.view as unknown as { tab?: { element?: HTMLElement } } | undefined)?.tab?.element ?? null;
+}

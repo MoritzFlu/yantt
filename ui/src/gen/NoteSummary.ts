@@ -13,4 +13,8 @@ mtime: number,
 /**
  * Hash of the file the entry was built from (use as `expect` of `setMeta`).
  */
-hash: ContentHash, };
+hash: ContentHash, 
+/**
+ * The `created:` date of the frontmatter (`YYYY-MM-DD`), if it has one.
+ */
+created?: string, };

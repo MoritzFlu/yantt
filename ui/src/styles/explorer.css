@@ -77,16 +77,19 @@
   font-size: 11px;
   flex: none;
 }
-.y-triage { display: flex; gap: 4px; padding: 4px 8px; }
+.y-triage { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; }
 .y-triage-btn {
-  background: transparent;
-  color: var(--y-ui-fg-muted);
+  background: var(--y-segment-bg);
+  color: var(--y-ui-fg);
   border: 1px solid var(--y-ui-border);
-  border-radius: 4px;
-  font: 11px Inter, system-ui, sans-serif;
-  padding: 1px 6px;
-  opacity: 0.6;
+  border-radius: 6px;
+  font: 12px Inter, system-ui, sans-serif;
+  padding: 2px 8px;
+  cursor: pointer;
 }
+.y-triage-btn:hover:not(:disabled) { background: var(--y-tab-hover-bg); }
+.y-triage-btn:focus-visible { outline: 2px solid var(--y-accent); outline-offset: 1px; }
+.y-triage-btn:disabled { opacity: 0.5; cursor: default; }
 .y-triage[hidden] { display: none; }
 /* A note changed since you looked (by an agent or another program): a dot at the row end. */
 .y-tree-row.y-changed::after {

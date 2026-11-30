@@ -168,10 +168,10 @@ describe("quick open", () => {
     ...over,
   });
 
-  it("lists notes by title with path and type, newest first", async () => {
+  it("lists notes by title with path and type, alphabetical (recent ones first)", async () => {
     openQuickOpen(deps());
     await tick();
-    expect(rows()).toEqual(["Deep Dive", "TSN Sync", "Top"]);
+    expect(rows()).toEqual(["Deep Dive", "Top", "TSN Sync"]);
     expect(document.querySelector(".y-qi-detail")!.textContent).toBe("a/b/deep.md · note");
   });
 

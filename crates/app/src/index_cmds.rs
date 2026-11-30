@@ -352,6 +352,7 @@ fn list_notes(index: &Index) -> Vec<NoteSummary> {
             topics: n.meta.topics.clone(),
             mtime: i64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0),
             hash: n.hash,
+            created: n.meta.created.map(|d| d.to_string()),
         })
         .collect()
 }
