@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 serde.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
+serde_json.workspace = true
 yantt-core-types = { path = "../core-types" }
 yantt-theme = { path = "../theme" }
 dirs = "7.0.0"

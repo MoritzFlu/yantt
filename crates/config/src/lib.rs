@@ -8,6 +8,7 @@
 pub mod lint;
 pub mod m6;
 pub mod notes;
+pub mod settings;
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -19,6 +20,9 @@ use yantt_core_types::{
     UserCommandInfo,
 };
 use yantt_theme::{Appearance, Theme};
+
+/// Ids of themes (for settings validation).
+pub type ThemeIds = Vec<String>;
 
 /// Name of the main settings file.
 pub const CONFIG_FILE: &str = "config.toml";
@@ -258,6 +262,7 @@ impl ConfigSnapshot {
                 font_size: self.config.editor.font_size,
                 line_width_ch: self.config.editor.line_width_ch,
             },
+            theme: self.config.theme.clone(),
             keymap: self.keymap.bind.clone(),
             user_css: self.user_css.clone(),
             themes: self.themes.clone(),
@@ -645,6 +650,17 @@ fn summary(id: &str, t: &Theme, builtin: bool) -> ThemeSummary {
         }
         .to_owned(),
         builtin,
+        swatches: [
+            "editor.bg",
+            "editor.fg",
+            "accent",
+            "syn.heading",
+            "syn.link",
+            "syn.code-bg",
+        ]
+        .iter()
+        .filter_map(|r| t.colour(r).map(|c| c.to_css()))
+        .collect(),
     }
 }
 
