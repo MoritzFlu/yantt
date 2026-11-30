@@ -1,19 +1,21 @@
-import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { commands } from "../registry";
 import { openQuickInput } from "../shell/quickinput";
+import { toast } from "../shell/toast";
+import { wrapTransaction } from "../editor/safe-insert";
 import { activeEditor } from "../editor/controllers";
 import { CLOSE_TAG, openTag, TEXT_COLOURS, type TextColour } from "../editor/preview/syntax/colour";
 
-/** Wraps the selection in `open`/`close`; with an empty selection inserts an empty pair with the cursor inside. */
+/**
+ * Wraps the selection in `open`/`close`; with an empty selection wraps the word at the cursor,
+ * else inserts an empty pair with the cursor inside. Never edits the frontmatter (D91).
+ */
 export function wrapSelection(view: EditorView, open: string, close: string): void {
-  const spec = view.state.changeByRange((r) => {
-    const inner = view.state.sliceDoc(r.from, r.to);
-    return {
-      changes: { from: r.from, to: r.to, insert: open + inner + close },
-      range: EditorSelection.range(r.from + open.length, r.from + open.length + inner.length),
-    };
-  });
+  const spec = wrapTransaction(view.state, open, close);
+  if (!spec) {
+    toast("The selection is in the note's properties; select text in the note body.");
+    return;
+  }
   view.dispatch(view.state.update(spec, { userEvent: "input", scrollIntoView: true }));
   view.focus();
 }

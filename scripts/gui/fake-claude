@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fake `claude` for the headless GUI harness (rule H2, see README.md and start.sh).
+# Echoes what the app types or pastes into the terminal and logs it, escape bytes visible
+# (`cat -v`), to $YANTT_FAKE_CLAUDE_LOG. It never talks to a network or a real session.
+# start.sh copies it to $GUI_DIR/bin/claude and puts that directory first on the app's PATH.
+# Testers must not rename, delete or chmod that copy: use YANTT_CLAUDE_BIN=/nonexistent to
+# test "claude not installed".
+log="${YANTT_FAKE_CLAUDE_LOG:-/tmp/fake-claude.log}"
+printf 'fake-claude started in %s\n' "$PWD"
+printf '%s start argv=%s\n' "$(date +%T)" "$*" >>"$log"
+printf '\033[?2004h' # bracketed paste on, like the real one
+while IFS= read -r line; do
+  printf '%s got: %s\n' "$(date +%T)" "$(printf '%s' "$line" | cat -v)" >>"$log"
+  printf '[fake-claude] %s\n' "$(printf '%s' "$line" | cat -v)"
+done

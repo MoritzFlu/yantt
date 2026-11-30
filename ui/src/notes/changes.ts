@@ -2,6 +2,7 @@ import type { ChangeOrigin } from "../gen/ChangeOrigin";
 import type { ChangedNote } from "../gen/ChangedNote";
 import { onVaultChange } from "../app-state";
 import { allControllers, onControllersChange } from "../editor/controllers";
+import { onOverwrittenChange, overwrittenList, type Overwritten } from "../editor/overwritten";
 import { listMarks, onMarksChange, removeMarks } from "../editor/marks";
 import { dispatch, onCoreEvent } from "../ipc";
 import { relativeTime } from "../util/time";
@@ -99,6 +100,11 @@ export class ChangesStore {
     return this.current;
   }
 
+  /** Agent texts that "Keep mine" overwrote, newest first (each also kept as a conflict copy). */
+  overwritten(): readonly Overwritten[] {
+    return overwrittenList();
+  }
+
   /** Paths with changes and what changed them (Explorer dots). */
   byPath(): Map<string, ChangeGroup> {
     return new Map(this.current.map((g) => [g.path, g]));
@@ -164,6 +170,9 @@ export class ChangesStore {
     if (this.offs.length) return;
     this.offs.push(
       onMarksChange(() => this.recompute()),
+      onOverwrittenChange(() => {
+        for (const f of [...this.listeners]) f();
+      }),
       onControllersChange(() => {
         this.recompute();
         this.refreshSoon();

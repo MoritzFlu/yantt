@@ -1,3 +1,5 @@
+import type { DockviewApi } from "dockview-core";
+import { getDockApi } from "../shell/api";
 import type { CoreEvent } from "../gen";
 import { dispatch, onCoreEvent } from "../ipc";
 import type { AutoSaver } from "./autosave";
@@ -91,8 +93,34 @@ export function setActiveController(c: EditorController | null): void {
   if (changed) notifyActive();
 }
 
+/**
+ * The editor the commands, outline, backlinks and status bar act on: the one dockview last
+ * activated (see `watchDockActivation`), or null if its tab is not showing in any group
+ * (hidden behind another tab, or its group is collapsed): commands must not edit what the
+ * user cannot see.
+ */
 export function activeEditor(): EditorController | null {
-  return activeController;
+  const c = activeController;
+  if (!c) return null;
+  const panel = getDockApi()?.getPanel(c.panelId);
+  if (panel && !(panel.group.activePanel === panel && panel.group.api.isVisible)) return null;
+  return c;
+}
+
+/**
+ * Derives the active editor from dockview (not from DOM focus): when the active panel or the
+ * active group changes and the active panel is an editor, that editor becomes the active one.
+ * Non-editor panels (Explorer, Context, terminal) keep the last editor. Returns an unsubscribe.
+ */
+export function watchDockActivation(api: DockviewApi): () => void {
+  const sync = (): void => {
+    const p = api.activePanel;
+    if (!p) return;
+    const c = allControllers().find((e) => e.panelId === p.id);
+    if (c) setActiveController(c);
+  };
+  const subs = [api.onDidActivePanelChange(sync), api.onDidActiveGroupChange(sync)];
+  return () => subs.forEach((d) => d.dispose());
 }
 
 /** Path of the note whose editor had focus most recently, if any. */

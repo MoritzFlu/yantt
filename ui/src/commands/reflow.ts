@@ -3,6 +3,7 @@ import type { EditorView } from "@codemirror/view";
 import { commands } from "../registry";
 import { activeEditor } from "../editor/controllers";
 import { toastError } from "../shell/toast";
+import { bodyStart } from "../editor/safe-insert";
 import { reflow } from "../editor/reflow";
 
 /**
@@ -35,8 +36,9 @@ export function reflowChanges(state: EditorState): ChangeSpec[] | null {
     b = doc.line(j);
   }
   const out: ChangeSpec[] = [];
+  const start = bodyStart(state); // the frontmatter is never reflowed
   for (const c of reflow(text, "\n")) {
-    if (c.from >= a.from && c.to <= b.to) out.push({ from: c.from, to: c.to, insert: Text.of(c.insert.split("\n")) });
+    if (c.from >= a.from && c.to <= b.to && c.from >= start) out.push({ from: c.from, to: c.to, insert: Text.of(c.insert.split("\n")) });
   }
   return out;
 }

@@ -128,7 +128,14 @@ pub(crate) fn after_write(
     if events.is_empty() {
         return;
     }
-    index.apply(to_index_events(root, &events));
+    let changed = index.apply(to_index_events(root, &events));
+    if changed && let Some(app) = app {
+        // D94: the indexer thread will find the hints already applied and stay silent, so the
+        // UI (note lists, facets, Inbox badge) is told here, before the reply.
+        (app.emitter())(yantt_core_types::CoreEvent::IndexChanged {
+            generation: index.generation(),
+        });
+    }
     if let Some(app) = app {
         // Provenance: the watcher's handler consumes the origin of a path when it
         // reports the change; what it did not consume is dropped after the call.

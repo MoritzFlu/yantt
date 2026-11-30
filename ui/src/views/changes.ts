@@ -3,6 +3,9 @@ import { commands, views, type View } from "../registry";
 import { openNoteAt } from "../editor/navigate";
 import { getDockApi } from "../shell/api";
 import { ensurePanel } from "../shell/dock";
+import { allControllers } from "../editor/controllers";
+import { dismissOverwritten, type Overwritten } from "../editor/overwritten";
+import { toast } from "../shell/toast";
 import { changesStore, sourceWhen, type ChangeGroup, type ChangesStore } from "../notes/changes";
 
 export interface ChangesDeps {
@@ -69,15 +72,56 @@ export class ChangesView implements View {
     if (!root || !this.store) return;
     const hadFocus = root.contains(document.activeElement);
     const groups = this.store.groups();
-    if (groups.length === 0) {
+    const lost = this.store.overwritten();
+    if (groups.length === 0 && lost.length === 0) {
       const m = document.createElement("div");
       m.className = "y-muted y-changes-empty";
       m.textContent = "Nothing changed since you looked. Edits by agents or other programs show up here.";
       root.replaceChildren(m);
       return;
     }
-    root.replaceChildren(...groups.map((g) => this.group(g)));
+    root.replaceChildren(...lost.map((o) => this.overwrittenRow(o)), ...groups.map((g) => this.group(g)));
     if (hadFocus) this.buttons()[0]?.focus();
+  }
+
+  /** "claude-code's change was overwritten": Restore puts its text back; the core also kept a conflict copy. */
+  private overwrittenRow(o: Overwritten): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "y-chg-note y-chg-overwritten";
+    box.setAttribute("role", "listitem");
+    box.dataset.path = o.path;
+    const head = document.createElement("div");
+    head.className = "y-chg-head";
+    const title = document.createElement("span");
+    title.className = "y-chg-name";
+    title.textContent = name(o.path);
+    title.title = o.path;
+    head.append(title);
+    const msg = document.createElement("div");
+    msg.className = "y-chg-line y-muted";
+    msg.textContent = `${sourceWhen(o.origin ?? { kind: "external", op: null, client: null, at: 0 }, o.at)}: this change was overwritten by Keep mine. A copy is in the conflicts folder.`;
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.className = "y-chg-keep";
+    restore.textContent = "Restore";
+    restore.title = "Put this version back into the note (undoable)";
+    restore.addEventListener("click", () => {
+      const ctl = allControllers().find((c) => c.path === o.path);
+      if (!ctl) {
+        toast(`Open ${o.path} first, then restore.`);
+        return;
+      }
+      ctl.restoreText(o.text);
+      dismissOverwritten(o.id);
+    });
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "y-chg-keep";
+    dismiss.textContent = "Dismiss";
+    dismiss.addEventListener("click", () => dismissOverwritten(o.id));
+    head.append(restore, dismiss);
+    box.append(head, msg);
+    return box;
   }
 
   private group(g: ChangeGroup): HTMLElement {

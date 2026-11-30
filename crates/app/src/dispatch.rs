@@ -336,11 +336,15 @@ fn execute(
             };
             // A displaced file may come with any outcome, errors included: bytes of an
             // external edit that must not be left unexamined.
-            let displaced_job = |path, unchanged| crate::displaced::Job {
-                path,
-                label: label.clone(),
-                unchanged,
-            };
+            // D92: a forced save (Keep mine) never trusts the client's base to prove that the
+            // displaced bytes are old news: they may be the external text the user saw in the
+            // conflict banner. They are always kept as a conflict copy.
+            let displaced_job =
+                |path, unchanged: Option<yantt_core_types::ContentHash>| crate::displaced::Job {
+                    path,
+                    label: label.clone(),
+                    unchanged: unchanged.filter(|_| !force),
+                };
             match vault.save(id, req) {
                 Ok(SaveOutcome::Saved {
                     version,
@@ -774,6 +778,73 @@ mod tests {
         // Force overrides a stale base.
         let r = dispatch(&a, save(3, hash, true)).unwrap();
         assert!(matches!(r, Reply::Saved { version: 3, .. }));
+    }
+
+    /// Waits for the background displaced-file job; returns the conflict copies' texts.
+    fn conflict_copies(a: &AppState, vault: &Path) -> Vec<String> {
+        let leftovers = || {
+            std::fs::read_dir(vault).unwrap().flatten().any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".yantt-displaced-")
+            })
+        };
+        for _ in 0..200 {
+            if !leftovers() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(!leftovers(), "displaced file was not settled");
+        std::fs::read_dir(a.conflicts_dir())
+            .map(|r| {
+                r.flatten()
+                    .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 0.3 (D92): "Keep mine" is a forced save; the agent's text must survive as a conflict
+    /// copy whatever base the client sends, including the disk hash it just observed.
+    #[test]
+    fn forced_save_keeps_agent_text_as_conflict_copy() {
+        for adopt_disk_hash in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let v = d.path().join("n");
+            std::fs::create_dir(&v).unwrap();
+            std::fs::write(v.join("x.md"), "old\n").unwrap();
+            let a = app(d.path());
+            open_vault(&a, &v);
+            let path = VaultPath::from_rel("x.md").unwrap();
+            let Reply::Opened { id, hash, .. } = dispatch(&a, Cmd::Open { path }).unwrap() else {
+                panic!()
+            };
+            std::fs::write(v.join("x.md"), "agent\n").unwrap();
+            let base = if adopt_disk_hash {
+                ContentHash::of(b"agent\n")
+            } else {
+                hash
+            };
+            let r = dispatch(
+                &a,
+                Cmd::Save {
+                    id,
+                    version: 1,
+                    base,
+                    force: true,
+                    text: "mine\n".into(),
+                },
+            )
+            .unwrap();
+            assert!(matches!(r, Reply::Saved { .. }));
+            assert_eq!(std::fs::read_to_string(v.join("x.md")).unwrap(), "mine\n");
+            assert_eq!(
+                conflict_copies(&a, &v),
+                vec!["agent\n".to_owned()],
+                "adopt_disk_hash={adopt_disk_hash}"
+            );
+        }
     }
 
     #[test]

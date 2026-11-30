@@ -212,3 +212,26 @@ describe("toasts", () => {
 });
 
 void tick;
+
+describe("overwritten agent text (0.3, D92)", () => {
+  it("is listed with Restore, which puts the agent's text back as a normal edit", async () => {
+    const store = new ChangesStore({ changed: async () => ({ notes: [], indexing: false }), markSeen: async () => {} });
+    store.start();
+    const saved: SaveTransport = { save: async (_i, v): Promise<SaveResult> => ({ kind: "saved", version: v, hash: "hs" }) };
+    const c = make("n.md", 1, "a\nb\n", saved);
+    c.view.dispatch({ changes: { from: 0, insert: "x" } });
+    changed(1, "h2", "a\nB\n", sock());
+    [...c.banner.bar.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Keep mine"))!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const view = new ChangesView({ store: () => store, open: () => {} });
+    const el = document.body.appendChild(document.createElement("div"));
+    view.mount(el);
+    expect(el.textContent).toMatch(/overwritten/);
+    expect(el.textContent).toMatch(/claude-code/);
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Restore")!.click();
+    expect(c.view.state.sliceDoc()).toBe("a\nB\n");
+    expect(el.textContent).not.toMatch(/overwritten/);
+    view.dispose();
+    store.stop();
+  });
+});

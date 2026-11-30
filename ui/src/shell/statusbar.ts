@@ -73,6 +73,7 @@ export function mountStatusPill(api: DockviewApi): HTMLElement {
     }
   };
   api.onDidActivePanelChange(place);
+  api.onDidActivePanelChange(refreshStatusBar); // the pill follows the active editor
   api.onDidLayoutChange(place);
   place();
   return pill;

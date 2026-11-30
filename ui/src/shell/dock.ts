@@ -1,3 +1,4 @@
+import { watchDockActivation } from "../editor/controllers";
 import { createDockview } from "dockview-core/dist/dockview-core.js";
 import type { AddPanelOptions, DockviewApi, IContentRenderer, IDockviewPanel, GroupPanelPartInitParameters } from "dockview-core";
 import { commands, views, type View } from "../registry";
@@ -212,6 +213,7 @@ export function createDock(
   });
 
   setDockApi(api);
+  watchDockActivation(api);
   const group = (side: Side) => SIDE_PANELS[side].map((id) => api.getPanel(id)).find((p) => p)?.group;
   const isHidden = (side: Side): boolean => {
     const g = group(side);

@@ -133,13 +133,14 @@ describe("dirty document, docChanged", () => {
     expect(f.calls.length).toBe(0);
     undo(c.view);
     expect(docText(c)).toBe("Xa\nb\nc\n");
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(f.calls.length).toBe(1);
-    expect(f.calls[0]!.base).toBe("h2");
-    expect(f.calls[0]!.force).toBe(false);
+    // D93: undoing past the reload does not save silently over the newer disk text.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.calls.length).toBe(0);
+    expect(c.bannerKind).toBe("conflict");
+    expect(c.diskText).toBe("a\nB\nc\n");
   });
 
-  it("Keep mine saves with force on the disk hash and closes the banner", async () => {
+  it("Keep mine saves with force on the pre-conflict base (D92) and closes the banner", async () => {
     const f = fakeTransport();
     const c = make(f.transport);
     edit(c, 0, "X");
@@ -147,7 +148,7 @@ describe("dirty document, docChanged", () => {
     c.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "k", altKey: true, bubbles: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(f.calls.length).toBe(1);
-    expect(f.calls[0]).toMatchObject({ force: true, base: "h2", text: "Xa\nb\nc\n" });
+    expect(f.calls[0]).toMatchObject({ force: true, base: "h1", text: "Xa\nb\nc\n" });
     expect(c.base).toBe("saved1");
     expect(c.banner.shown).toBe(false);
     expect(docText(c)).toBe("Xa\nb\nc\n");

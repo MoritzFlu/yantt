@@ -30,6 +30,8 @@ export interface AutoSaverOptions {
   idleMs?: number;
   onStatus?: (s: SaveStatus) => void;
   onConflict?: () => void;
+  /** A save of `text` succeeded: the disk now holds it (`hash`). */
+  onSaved?: (text: string, hash: string) => void;
   onError?: (e: unknown) => void;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -207,7 +209,8 @@ export class AutoSaver {
     const sent = this.version;
     this.setStatus("saving");
     try {
-      const r = await this.transport.save(this.id, sent, this.base, force, this.getText());
+      const text = this.getText();
+      const r = await this.transport.save(this.id, sent, this.base, force, text);
       if (r.kind === "conflict" || r.kind === "missing") {
         this.lastConflict = r.kind === "missing" ? r : { kind: "conflict", disk: r.disk, diskText: r.diskText, ...(r.origin ? { origin: r.origin } : {}) };
         this.setStatus("conflict");
@@ -220,6 +223,7 @@ export class AutoSaver {
       }
       this.base = r.hash;
       this.savedVersion = Math.max(this.savedVersion, sent);
+      this.opts.onSaved?.(text, r.hash);
       if (this.version === sent) {
         this.setStatus("clean");
       } else {

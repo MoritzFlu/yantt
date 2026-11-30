@@ -2,7 +2,7 @@ import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { commands, views, type View } from "../registry";
-import { activeEditor, onActiveEditorChange } from "../editor/controllers";
+import { activeEditor, allControllers, onActiveEditorChange, setActiveController } from "../editor/controllers";
 import { getDockApi } from "../shell/api";
 
 export interface Heading {
@@ -179,6 +179,12 @@ export class OutlineView implements View {
     const v = this.view;
     const h = this.headings[i];
     if (!v || !h) return;
+    // The owning tab may be hidden (stale outline, other group): show it before moving the cursor.
+    const owner = allControllers().find((c) => c.view === v);
+    if (owner) {
+      getDockApi()?.getPanel(owner.panelId)?.api.setActive();
+      setActiveController(owner);
+    }
     v.dispatch({ selection: { anchor: h.from }, effects: EditorView.scrollIntoView(h.from, { y: "center" }), userEvent: "select" });
     v.focus();
   }

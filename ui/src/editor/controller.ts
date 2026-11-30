@@ -1,5 +1,5 @@
 import { EditorView } from "@codemirror/view";
-import { Transaction } from "@codemirror/state";
+import { StateEffect, Text, Transaction } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
 import type { ContentHash, DocId, DocMeta } from "../gen";
 import type { Recovery } from "../gen/Recovery";
@@ -9,6 +9,8 @@ import { Banner, type BannerSpec } from "./banner";
 import { changedRegion, unifiedDiff } from "./diff";
 import { createEditor, setNotePath } from "./editor-view";
 import { markSeenChanges, recoveryBanner, replaceAll } from "./recovery";
+import { externalBoundary, externalBoundaryWatcher } from "./external-boundary";
+import { recordOverwritten } from "./overwritten";
 import { addMarksEffects, clearExternalMarks, externalChange, externalMarkCount, markInfo, type MarkRange } from "./marks";
 import { CONFLICT_HINT, conflictText, registerChangeHost } from "./changes";
 import { blockAt, conflictMode, findConflicts, gotoNextConflict, onConflictDocChange, setConflictMode, takeSide, type Side } from "./conflict";
@@ -84,11 +86,18 @@ export class EditorController {
   private markersKey = "";
   private journalTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
+  /** Disk text the editor last synced with (opened, saved, or adopted from disk): the base of reload marks. */
+  private syncedText: string;
+  /** Who wrote the text adopted last (D38), for the banner after an undo past it. */
+  private adoptedOrigin: ChangeOrigin | null = null;
+  /** The conflict banner shown is the "undid past an external change" one (D93). */
+  private undoPast = false;
   /** Editor text before the oldest change that still has a mark (for "Show all changes"). */
   private baseline: string | null = null;
 
   constructor(private readonly o: ControllerOptions) {
     this.path = o.path;
+    this.syncedText = o.text;
     this.docId = o.docId;
     this.panelId = o.panelId ?? "editor:" + o.path;
     this.banner = new Banner(o.root);
@@ -99,12 +108,16 @@ export class EditorController {
       base: o.base,
       onStatus: (s) => o.onStatus?.(s),
       onConflict: () => this.onSaveConflict(),
+      onSaved: (text) => {
+        this.syncedText = text;
+      },
       onError: (e) => o.onError?.(e),
     });
     this.view = createEditor(this.host, o.text, o.meta, () => {
       this.saver.edited();
       this.scheduleJournal();
     }, o.path);
+    this.view.dispatch({ effects: StateEffect.appendConfig.of(externalBoundaryWatcher(() => this.onUndoPast(), () => this.onUndoRestored())) });
     this.banner.setEscapeHandler(() => this.view.focus());
     this.view.dom.addEventListener("focusin", () => o.onFocus?.(this));
     this.view.dom.addEventListener("focusout", () => void this.saver.flush());
@@ -305,7 +318,10 @@ export class EditorController {
       return;
     }
     // Clean: apply as one undoable transaction (synchronous, so the version cannot change meanwhile).
-    this.applyDisk(text, origin ?? { kind: "external", op: null, client: null, at: Date.now() });
+    const adopted = origin ?? { kind: "external", op: null, client: null, at: Date.now() };
+    this.applyDisk(text, adopted);
+    this.syncedText = text;
+    this.adoptedOrigin = adopted;
     this.base = hash;
     this.saver.markSynced(hash);
     this.clearBanner();
@@ -353,16 +369,18 @@ export class EditorController {
     this.banner.show(spec, diff);
   }
 
-  private showConflict(): void {
+  private showConflict(undoPast = false): void {
+    this.undoPast = undoPast;
+    const who = this.diskOrigin?.client ?? "the other program";
     this.setBanner(
       "conflict",
       {
-        text: conflictText(this.diskOrigin),
-        hint: CONFLICT_HINT,
+        text: undoPast ? `You undid past ${who}'s change; autosave is paused` : conflictText(this.diskOrigin),
+        hint: undoPast ? `Return to disk version takes ${who}'s text back. Keep this version saves yours; ${who}'s text is kept as a copy. Esc returns to the editor.` : CONFLICT_HINT,
         actions: [
           { label: "Show changes", key: "d", run: () => this.banner.toggleDiff() },
-          { label: "Reload", key: "r", run: () => this.reload() },
-          { label: "Keep mine", key: "k", run: () => this.keepMine() },
+          { label: undoPast ? "Return to disk version" : "Reload", key: "r", run: () => this.reload() },
+          { label: undoPast ? "Keep this version" : "Keep mine", key: "k", run: () => this.keepMine() },
         ],
       },
       () => unifiedDiff(this.mineLines(), this.diskLines()),
@@ -392,6 +410,7 @@ export class EditorController {
   private clearBanner(): void {
     const was = this.bannerState;
     this.bannerState = "none";
+    this.undoPast = false;
     this.diskText = null;
     this.diskHash = null;
     this.diskOrigin = null;
@@ -402,23 +421,64 @@ export class EditorController {
 
   // --- actions -----------------------------------------------------------
 
-  /** Replaces the editor content with the disk text (one undoable transaction). */
+  /**
+   * Replaces the editor content with the disk text as one undoable external boundary (D93).
+   * The marks show what the disk text changed against the text the user last synced with, with the
+   * origin of that change; the user's discarded edit stays recoverable with Ctrl+Z.
+   */
   reload(): void {
     if (this.bannerState !== "conflict" || this.diskText === null || this.diskHash === null) return;
     const hash = this.diskHash;
-    this.applyDisk(this.diskText, { kind: "reload", op: null, client: null, at: Date.now() });
+    const text = this.diskText;
+    const wasUndoPast = this.undoPast;
+    const origin = this.diskOrigin ?? { kind: "external", op: null, client: null, at: Date.now() };
+    this.applyDisk(text, origin, { boundary: true, against: this.syncedText });
+    this.syncedText = text;
+    this.adoptedOrigin = origin;
     this.base = hash;
     this.saver.markSynced(hash);
     this.clearBanner();
     this.view.focus();
+    if (!wasUndoPast) toast("Your unsaved edits were replaced. Ctrl+Z restores them.", 6000);
   }
 
-  /** Overwrites the disk with the editor text. */
+  /** The undo history popped a Reload: the text is older than the disk text that was adopted. */
+  private onUndoPast(): void {
+    if (this.disposed || (this.bannerState !== "none" && this.bannerState !== "markers")) return;
+    if (this.view.state.sliceDoc() === this.syncedText) return;
+    this.diskText = this.syncedText;
+    this.diskHash = this.base;
+    this.diskOrigin = this.adoptedOrigin;
+    this.showConflict(true);
+  }
+
+  /** A redo brought the adopted disk text back. */
+  private onUndoRestored(): void {
+    if (!this.undoPast || this.bannerState !== "conflict" || this.view.state.sliceDoc() !== this.syncedText) return;
+    this.clearBanner();
+    this.saver.markSynced(this.base);
+  }
+
+  /**
+   * Overwrites the disk with the editor text (D92). The base stays the pre-conflict one, so the
+   * core keeps the overwritten external text as a conflict copy; the overwrite is also listed
+   * in Changes (Restore).
+   */
   async keepMine(): Promise<void> {
     if (this.bannerState === "none" || this.bannerState === "missing") return;
-    if (this.diskHash !== null) this.base = this.diskHash;
+    const lost = this.bannerState === "conflict" && this.diskText !== null ? { text: this.diskText, origin: this.diskOrigin } : null;
     await this.saver.saveForced();
-    this.afterForcedSave();
+    if (!this.afterForcedSave() || !lost) return;
+    recordOverwritten({ path: this.path, origin: lost.origin, text: lost.text });
+    const who = lost.origin?.client ?? "The other program";
+    toast(`Kept your text. ${who}'s version was saved as a copy and is listed under Changes (Restore).`, 8000);
+  }
+
+  /** Puts an overwritten external text back as one undoable, saved edit ("Restore" in Changes). */
+  restoreText(text: string): void {
+    const doc = this.view.state.doc;
+    if (doc.sliceString(0, doc.length, this.view.state.lineBreak) === text) return;
+    this.view.dispatch({ changes: { from: 0, to: doc.length, insert: this.view.state.toText(text) }, userEvent: "input.restore" });
   }
 
   /** Recreates a file deleted on disk. */
@@ -428,17 +488,19 @@ export class EditorController {
     this.afterForcedSave();
   }
 
-  private afterForcedSave(): void {
+  /** Clears the banner after a forced save; false if the save was refused or failed. */
+  private afterForcedSave(): boolean {
     // A refused forced save re-shows the banner through onSaveConflict; an error keeps it as is.
     const s = this.saver.status;
-    if (s === "conflict" || s === "error") return;
+    if (s === "conflict" || s === "error") return false;
     this.clearBanner();
+    return true;
   }
 
   // --- editor content ------------------------------------------------------
 
   /** Applies disk text as one transaction touching only the changed lines; adds marks. */
-  private applyDisk(text: string, origin: ChangeOrigin): void {
+  private applyDisk(text: string, origin: ChangeOrigin, opts: { boundary?: boolean; against?: string } = {}): void {
     const state = this.view.state;
     const doc = state.doc;
     const lb = state.lineBreak;
@@ -476,14 +538,27 @@ export class EditorController {
       insert = lb + joined;
       mark = { from: from + lb.length, to: from + insert.length, info: markInfo(origin, null, joined) };
     }
+    if (opts.against !== undefined) mark = this.marksAgainst(opts.against, newLines, origin);
     if (local) mark = null;
-    if (mark && (this.baseline === null || externalMarkCount(this.view) === 0)) this.baseline = this.view.state.sliceDoc();
+    if (mark && (this.baseline === null || externalMarkCount(this.view) === 0)) this.baseline = opts.against ?? this.view.state.sliceDoc();
     this.view.dispatch({
       changes: { from, to, insert },
       // isolateHistory: never merge with neighbouring user edits, so one Ctrl+Z undoes exactly this change.
-      annotations: [externalChange.of(true), Transaction.addToHistory.of(true), isolateHistory.of("full")],
+      annotations: [externalChange.of(true), Transaction.addToHistory.of(true), isolateHistory.of("full"), ...(opts.boundary ? [externalBoundary.of(true)] : [])],
       effects: addMarksEffects(mark ? [mark] : []),
     });
+  }
+
+  /** The mark for the lines of `newLines` (the whole new document) that differ from `against`; null for pure deletions. */
+  private marksAgainst(against: string, newLines: string[], origin: ChangeOrigin): MarkRange | null {
+    const before = this.view.state.toText(against).toJSON();
+    const r = changedRegion(before, newLines);
+    if (r.endB <= r.start) return null;
+    const next = Text.of(newLines);
+    const from = next.line(r.start + 1).from;
+    const to = next.line(r.endB).to;
+    const prev = r.endA > r.start ? before.slice(r.start, r.endA).join(this.view.state.lineBreak) : null;
+    return { from, to, info: markInfo(origin, prev, next.sliceString(from, to, this.view.state.lineBreak)) };
   }
 
   /**

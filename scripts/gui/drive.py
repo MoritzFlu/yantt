@@ -12,6 +12,8 @@ Commands:
   key <key> [mods]       dispatch keydown/keyup on the focused element, mods e.g. ctrl,shift
   shot <out.png>         screenshot (grim on the private compositor)
   wait <css> [secs]      wait until a selector matches
+  close-overlays         press Escape until no modal/palette is left (H3); fails if one stays, so a
+                         lingering overlay cannot contaminate later commands
 """
 import json, os, socket, subprocess, sys
 
@@ -76,6 +78,12 @@ def main(a):
         out = ev(f"const t = document.activeElement || document.body; const o = {json.dumps(opts)}; const d = t.dispatchEvent(new KeyboardEvent('keydown', o)); t.dispatchEvent(new KeyboardEvent('keyup', o)); return {{target: t.tagName, defaultPrevented: !d}}")
     elif c == "shot":
         subprocess.run([f"{HERE}/shot.sh", rest[0]], check=True); return
+    elif c == "close-overlays":
+        js = "const sel = '.y-modal-backdrop, .overlay'; for (let i = 0; i < 5 && document.querySelector(sel); i++) { const t = document.querySelector('.y-modal-backdrop input, .overlay input') || document.activeElement || document.body; const o = {key:'Escape', bubbles:true, cancelable:true}; t.dispatchEvent(new KeyboardEvent('keydown', o)); t.dispatchEvent(new KeyboardEvent('keyup', o)); await new Promise(r => setTimeout(r, 80)); } return document.querySelectorAll(sel).length"
+        left = ev(js)
+        if left:
+            print(f"{left} overlay(s) still open", file=sys.stderr); sys.exit(1)
+        out = True
     elif c == "wait":
         import time
         end = time.time() + float(rest[1] if len(rest) > 1 else 10)

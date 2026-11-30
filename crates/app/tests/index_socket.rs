@@ -1029,3 +1029,97 @@ fn todo_commands_and_cli_share_one_pipeline_with_origins() {
     };
     assert!(date.is_some());
 }
+
+/// 0.5 (D94): a note the app creates (new note, capture, template, daily, task group file) must
+/// reach the UI's note lists at once: the index is updated before the reply and an
+/// `IndexChanged` event invalidates the UI's cached lists even though the watcher echo is
+/// filtered out (no later event would ever do it).
+#[test]
+fn app_created_notes_are_announced_to_the_ui_at_once() {
+    let f = fx(
+        &[("templates/daily.md", "---\ntype: daily\n---\n# {{date}}\n")],
+        false,
+    );
+    f.ready();
+    let vp = |s: &str| VaultPath::from_rel(s).unwrap();
+    // The build announces itself; let that settle before counting.
+    wait("initial IndexChanged", || {
+        f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, CoreEvent::IndexChanged { .. }))
+    });
+    let announced = |f: &Fx| {
+        f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::IndexChanged { .. }))
+            .count()
+    };
+    let list_has = |f: &Fx, path: &str| match dispatch(&f.app, Cmd::ListNotes).unwrap() {
+        Reply::Notes { notes, .. } => notes.iter().any(|n| n.path.as_str() == path),
+        r => panic!("{r:?}"),
+    };
+    let mut seen = announced(&f);
+    let step = |f: &Fx, seen: &mut usize, what: &str, cmd: Cmd, path: &str| {
+        dispatch(&f.app, cmd).unwrap();
+        assert!(list_has(f, path), "{what}: {path} is not in the note list");
+        let now = announced(f);
+        assert!(
+            now > *seen,
+            "{what}: no IndexChanged after the app created {path}"
+        );
+        *seen = now;
+    };
+    step(
+        &f,
+        &mut seen,
+        "new note",
+        Cmd::CreateNote {
+            path: vp("fresh.md"),
+            template: None,
+            title: Some("Fresh".into()),
+        },
+        "fresh.md",
+    );
+    step(
+        &f,
+        &mut seen,
+        "template/daily",
+        Cmd::CreateNote {
+            path: vp("daily/2030-01-02.md"),
+            template: Some("daily".into()),
+            title: None,
+        },
+        "daily/2030-01-02.md",
+    );
+    let Reply::Opened { path: captured, .. } = dispatch(
+        &f.app,
+        Cmd::Capture {
+            title: "Captured Thing".into(),
+            type_: None,
+            topics: vec![],
+            body: None,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(
+        list_has(&f, captured.as_str()),
+        "capture: not in the note list"
+    );
+    assert!(announced(&f) > seen, "capture: no IndexChanged");
+    seen = announced(&f);
+    step(
+        &f,
+        &mut seen,
+        "task group file",
+        Cmd::TodoGroupCreate {
+            name: "Errands".into(),
+        },
+        "todos/errands.md",
+    );
+}

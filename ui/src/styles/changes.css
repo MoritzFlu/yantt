@@ -156,3 +156,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* "Keep mine" overwrote an agent's text: the explanation wraps instead of being cut off. */
+.y-chg-overwritten .y-chg-line {
+  white-space: normal;
+  display: block;
+  padding: 2px 0 6px;
+}

@@ -230,10 +230,10 @@ describe("colour spans", () => {
     wrapColour(v, "green");
     expect(v.state.sliceDoc()).toBe(`${sp("green", "hello")} world`);
     expect(v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to)).toBe("hello");
-    const w = mk("ab", 1);
+    const w = mk("a  b", 2);
     wrapColour(w, "blue");
-    expect(w.state.sliceDoc()).toBe(`a${sp("blue", "")}b`);
-    expect(w.state.selection.main.head).toBe(1 + '<span style="color:blue">'.length);
+    expect(w.state.sliceDoc()).toBe(`a ${sp("blue", "")} b`);
+    expect(w.state.selection.main.head).toBe(2 + '<span style="color:blue">'.length);
     const h = mk("x y", 0);
     h.dispatch({ selection: EditorSelection.range(2, 3) });
     wrapSelection(h, "==", "==");

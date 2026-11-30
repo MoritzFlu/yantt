@@ -5,6 +5,13 @@
 #   --no-build  reuse ui/dist and target/debug/yantt-app (built with --features devhook)
 #   --fresh     wipe webview data (localStorage layout etc.) before starting
 # Env: GUI_DIR (logs, XDG dirs, default notes; default /tmp/yantt-gui-$UID), GUI_W/GUI_H.
+#
+# Rule H2 (never start the real `claude` from a test): $GUI_DIR/bin (a read-only copy of
+# scripts/gui/fake-claude, refreshed on every start) is put first on the app's PATH and
+# YANTT_CLAUDE_BIN=$GUI_DIR/bin/claude is exported. start.sh refuses to start if `claude` on that
+# PATH resolves outside $GUI_DIR while YANTT_CLAUDE_BIN is not set. To test "claude not
+# installed" set YANTT_CLAUDE_BIN=/nonexistent instead (no fake is installed then). Never rename,
+# delete or chmod $GUI_DIR/bin/claude.
 # Then: scripts/gui/drive.py --help, scripts/gui/shot.sh out.png, scripts/gui/stop.sh
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -20,6 +27,22 @@ mkdir -p "$RUN_DIR"; chmod 700 "$RUN_DIR"
 NOTES="$(realpath "${1:-$GUI_DIR/notes}")"
 [[ -e "$NOTES/welcome.md" || -n "$(ls -A "$NOTES")" ]] || printf '# Welcome\n\nHello from the headless test vault.\n' >"$NOTES/welcome.md"
 mkdir -p "$GUI_DIR/state/yantt"
+
+# H2: the PATH of the app: the fake `claude` first. The directory is read-only, so a rename or delete
+# (which would let the real `claude` through) fails.
+APP_PATH="$PATH"
+CLAUDE_BIN="${YANTT_CLAUDE_BIN:-$GUI_DIR/bin/claude}"
+if [[ "$CLAUDE_BIN" == "$GUI_DIR/bin/claude" ]]; then
+  mkdir -p "$GUI_DIR/bin"; chmod u+w "$GUI_DIR/bin"
+  install -m 555 "$REPO/scripts/gui/fake-claude" "$GUI_DIR/bin/claude"
+  chmod a-w "$GUI_DIR/bin"
+  APP_PATH="$GUI_DIR/bin:$PATH"
+fi
+_resolved="$(PATH="$APP_PATH" command -v claude || true)"
+if [[ -z "${YANTT_CLAUDE_BIN:-}" && -n "$_resolved" && "$_resolved" != "$GUI_DIR"/* ]]; then
+  echo "refusing to start: \`claude\` resolves to $_resolved, outside $GUI_DIR (rule H2); set YANTT_CLAUDE_BIN" >&2
+  exit 1
+fi
 printf '{"version":1,"vault":"%s","theme":null}\n' "$NOTES" >"$GUI_DIR/state/yantt/state.json"
 
 if (( BUILD )); then
@@ -28,6 +51,10 @@ if (( BUILD )); then
   (cd "$REPO" && cargo build -p yantt-app --features devhook >>"$GUI_DIR/build.log" 2>&1) \
     || { echo "build failed, see $GUI_DIR/build.log"; exit 1; }
 fi
+
+# H1: every instance runs its own copy of the binary, so another start.sh (which rebuilds
+# target/debug) can never replace a running one.
+install -m 755 "$REPO/target/debug/yantt-app" "$GUI_DIR/yantt-app"
 
 cat >"$GUI_DIR/sway.conf" <<CONF
 output HEADLESS-1 resolution ${GUI_W}x${GUI_H} position 0 0
@@ -44,13 +71,14 @@ WD="$(basename "$(ls "$RUN_DIR"/wayland-? | head -1)")"
 echo "$WD" >"$GUI_DIR/wayland_display"
 
 rm -f "$SOCK"
-env -i HOME="$HOME" PATH="$PATH" XDG_RUNTIME_DIR="$RUN_DIR" WAYLAND_DISPLAY="$WD" \
+env -i HOME="$HOME" PATH="$APP_PATH" XDG_RUNTIME_DIR="$RUN_DIR" WAYLAND_DISPLAY="$WD" \
+  YANTT_CLAUDE_BIN="$CLAUDE_BIN" YANTT_FAKE_CLAUDE_LOG="$GUI_DIR/fake-claude.log" \
   GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
   XDG_STATE_HOME="$GUI_DIR/state" XDG_CONFIG_HOME="$GUI_DIR/config" \
   XDG_CACHE_HOME="$GUI_DIR/cache" XDG_DATA_HOME="$GUI_DIR/data" \
   ${GIT_CONFIG_GLOBAL:+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM=1} \
   YANTT_DEVHOOK_SOCK="$SOCK" YANTT_OPENER=none RUST_BACKTRACE=1 \
-  setsid "$REPO/target/debug/yantt-app" >"$GUI_DIR/app.log" 2>&1 &
+  setsid "$GUI_DIR/yantt-app" >"$GUI_DIR/app.log" 2>&1 &
 echo $! >"$GUI_DIR/app.pid"
 for _ in $(seq 300); do
   [[ -S "$SOCK" ]] && [[ "$("$REPO/scripts/gui/drive.py" eval 'return document.readyState' 2>/dev/null)" == '"complete"' ]] && { echo "ready (WAYLAND_DISPLAY=$WD, logs in $GUI_DIR)"; exit 0; }

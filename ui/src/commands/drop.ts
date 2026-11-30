@@ -1,3 +1,4 @@
+import { safeInsertPos } from "../editor/safe-insert";
 import type { EditorView } from "@codemirror/view";
 import type { DropItem } from "../gen/DropItem";
 import { dispatch } from "../ipc";
@@ -106,7 +107,7 @@ export async function handleDrop(paths: string[], x: number, y: number): Promise
     const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
     const md = dropMarkdown(items, dir);
     if (!md) return;
-    const pos = view.posAtCoords({ x, y }) ?? view.state.selection.main.head;
+    const pos = safeInsertPos(view.state, view.posAtCoords({ x, y }) ?? view.state.selection.main.head);
     // A file dropped into the middle of a line goes onto lines of its own.
     const line = view.state.doc.lineAt(pos);
     const before = pos > line.from ? view.state.lineBreak + view.state.lineBreak : "";
