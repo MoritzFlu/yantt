@@ -351,7 +351,10 @@ fn execute(
                     hash,
                     displaced,
                 }) => {
-                    fx.displaced = displaced.map(|p| displaced_job(p, Some(base)));
+                    fx.displaced = displaced
+                        .into_iter()
+                        .map(|p| displaced_job(p, Some(base)))
+                        .collect();
                     if let Some(d) = vault.doc(id) {
                         fx.lint = Some(crate::lint_host::LintJob {
                             id,
@@ -376,7 +379,10 @@ fn execute(
                     displaced,
                 }) => {
                     // An earlier external text: always kept as a conflict copy.
-                    fx.displaced = displaced.map(|p| displaced_job(p, None));
+                    fx.displaced = displaced
+                        .into_iter()
+                        .map(|p| displaced_job(p, None))
+                        .collect();
                     let origin = vault.doc(id).map_or_else(
                         || ChangeOrigin::external(0),
                         |d| crate::origin::lookup(app, &d.path, disk),
@@ -392,7 +398,9 @@ fn execute(
                 Err(e) => {
                     fx.displaced = e
                         .displaced()
-                        .map(|p| displaced_job(p.to_path_buf(), Some(base)));
+                        .map(|p| displaced_job(p.to_path_buf(), Some(base)))
+                        .into_iter()
+                        .collect();
                     Err(map_vault(e))
                 }
             }
@@ -513,6 +521,7 @@ fn execute(
         | Cmd::GitFlushDone { .. }
         | Cmd::CiteSearch { .. }
         | Cmd::CiteInfo { .. }
+        | Cmd::CiteRefreshLibrary
         | Cmd::CiteOpenPdf { .. }
         | Cmd::CiteLiteratureNote { .. }
         | Cmd::TodoList { .. }

@@ -10,7 +10,7 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use yantt_core_types::{ContentHash, DocId, PathError, VaultPath};
 use yantt_vault::fs::{Entry, Fs, Hook, MemFs, Stat};
@@ -74,6 +74,13 @@ enum Op {
         after: bool,
         force: bool,
     },
+    /// Save with three external writes: before the swap, before the undo and while
+    /// the undo's displaced copy is made (the swap-back/copy window).
+    ExtWritesDuringSwapBack {
+        first: String,
+        second: String,
+        third: String,
+    },
     ExtDelete {
         noticed: bool,
     },
@@ -105,6 +112,9 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (text(), any::<bool>()).prop_map(|(text, noticed)| Op::ExtWrite { text, noticed }),
         3 => (text(), any::<bool>(), any::<bool>())
             .prop_map(|(text, after, force)| Op::ExtWriteDuringSave { text, after, force }),
+        2 => (text(), text(), text()).prop_map(|(first, second, third)| {
+            Op::ExtWritesDuringSwapBack { first, second, third }
+        }),
         1 => any::<bool>().prop_map(|noticed| Op::ExtDelete { noticed }),
         1 => (text(), any::<bool>()).prop_map(|(text, noticed)| Op::ExtRecreate { text, noticed }),
         1 => (0..NAMES.len()).prop_map(|to| Op::ExtRename { to }),
@@ -304,7 +314,7 @@ impl Model {
             } => {
                 let b = before.as_ref().expect("conflict needs a file");
                 // The external text that a newer one replaced is kept, not lost.
-                if let Some(d) = &displaced {
+                for d in &displaced {
                     assert_eq!(self.fs.read(d).ok().as_ref(), Some(b));
                     assert!(fired && after);
                 }
@@ -340,6 +350,70 @@ impl Model {
         }
     }
 
+    /// A save racing three external writes. Only the generic oracle applies: no
+    /// external text may be lost, whatever the interleaving did.
+    fn save_swap_back(&mut self, texts: [&str; 3]) {
+        let Some(before) = self.disk() else {
+            self.save(false, None);
+            return;
+        };
+        self.version += 1;
+        let path = abs(self.cur);
+        let fired: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (exchanges, renames) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let t: Vec<String> = texts.iter().map(|x| (*x).to_owned()).collect();
+        let (f2, e2, r2) = (
+            Arc::clone(&fired),
+            Arc::clone(&exchanges),
+            Arc::clone(&renames),
+        );
+        self.fs.set_hook(Some(Box::new(move |hk, fs| match hk {
+            Hook::BeforeExchange if e2.fetch_add(1, Ordering::SeqCst) == 0 => {
+                fs.write(&path, t[0].as_bytes());
+                f2.lock().unwrap().push(t[0].clone());
+            }
+            Hook::AfterExchange if e2.load(Ordering::SeqCst) == 1 => {
+                fs.write(&path, t[1].as_bytes());
+                f2.lock().unwrap().push(t[1].clone());
+            }
+            Hook::BeforeRename
+                if e2.load(Ordering::SeqCst) >= 2 && r2.fetch_add(1, Ordering::SeqCst) == 0 =>
+            {
+                fs.write(&path, t[2].as_bytes());
+                f2.lock().unwrap().push(t[2].clone());
+            }
+            _ => {}
+        })));
+        let ours = self.user_text.clone();
+        self.written.insert(ours.as_bytes().to_vec());
+        let out = self
+            .vault
+            .save(
+                self.id,
+                SaveRequest {
+                    version: self.version,
+                    base: self.user_base,
+                    text: &ours,
+                    force: false,
+                },
+            )
+            .expect("save must not fail on MemFs");
+        self.fs.set_hook(None);
+        let fired = fired.lock().unwrap().clone();
+        for t in &fired {
+            self.note_ext(t.as_bytes(), None);
+            if *t == ours {
+                self.excused.insert(t.clone().into_bytes());
+            }
+        }
+        if !fired.is_empty() {
+            self.excused.insert(before);
+        }
+        if let SaveOutcome::Saved { hash, .. } = out {
+            self.user_base = hash;
+        }
+    }
+
     fn reopen_after_crash(&mut self) {
         if self.disk().is_none() {
             return; // nothing to reopen
@@ -357,6 +431,11 @@ impl Model {
             Op::ExtWriteDuringSave { text, after, force } => {
                 self.save(*force, Some((text.clone(), *after)));
             }
+            Op::ExtWritesDuringSwapBack {
+                first,
+                second,
+                third,
+            } => self.save_swap_back([first, second, third]),
             Op::ExtDelete { noticed } => {
                 if let Some(prev) = self.disk() {
                     self.fs.remove(&abs(self.cur)).unwrap();

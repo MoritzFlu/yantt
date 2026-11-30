@@ -42,8 +42,8 @@ pub(crate) enum FileWork {
 pub(crate) struct Effects {
     /// A vault was opened: watch this root.
     pub watch_root: Option<PathBuf>,
-    /// A displaced file to examine.
-    pub displaced: Option<crate::displaced::Job>,
+    /// Displaced files to examine, one job each.
+    pub displaced: Vec<crate::displaced::Job>,
     /// Journal files to touch.
     pub files: Vec<FileWork>,
     /// A layouts operation; its reply replaces the command's reply.
@@ -65,7 +65,7 @@ pub(crate) fn finish(
         crate::watch::restart(app, &root);
         crate::git::switch(app, &root);
     }
-    if let Some(job) = fx.displaced {
+    for job in fx.displaced {
         drop(crate::displaced::spawn(
             job,
             app.conflicts_dir(),

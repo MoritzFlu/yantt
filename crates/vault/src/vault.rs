@@ -63,9 +63,9 @@ pub enum SaveOutcome {
         disk: ContentHash,
         /// The disk text (BOM stripped), `None` if it is not UTF-8.
         disk_text: Option<String>,
-        /// Sibling file with an earlier external text that was replaced by a newer
-        /// one while the save undid its swap (to be kept as a conflict copy).
-        displaced: Option<PathBuf>,
+        /// Sibling files with earlier external texts that were replaced by newer
+        /// ones while the save undid its swap (to be kept as conflict copies).
+        displaced: Vec<PathBuf>,
     },
     /// File is gone and state is Missing; save again with force to recreate.
     Missing,
@@ -112,7 +112,7 @@ pub struct Vault<F: Fs> {
 
 enum Swap {
     Saved(Option<PathBuf>),
-    Conflict(ContentHash, Option<String>, Option<PathBuf>),
+    Conflict(ContentHash, Option<String>, Vec<PathBuf>),
     Missing,
 }
 
@@ -131,9 +131,9 @@ pub enum WriteOutcome {
     Stale {
         /// Hash of the file now on disk, `None` if it does not exist.
         current: Option<ContentHash>,
-        /// Sibling file with an earlier external text that was replaced by a newer
-        /// one while the write undid its swap (to be kept as a conflict copy).
-        displaced: Option<PathBuf>,
+        /// Sibling files with earlier external texts that were replaced by newer
+        /// ones while the write undid its swap (to be kept as conflict copies).
+        displaced: Vec<PathBuf>,
     },
 }
 
@@ -451,7 +451,7 @@ impl<F: Fs> Vault<F> {
             }),
             Ok(Swap::Missing) => Ok(WriteOutcome::Stale {
                 current: None,
-                displaced: None,
+                displaced: Vec::new(),
             }),
             Err(CasFail {
                 err,
@@ -493,7 +493,11 @@ impl<F: Fs> Vault<F> {
                 // Create-only: the file exists, so there is nothing to swap.
                 match self.fs.read(abs) {
                     Ok(cur) => {
-                        return Ok(Swap::Conflict(ContentHash::of(&cur), disk_text(&cur), None));
+                        return Ok(Swap::Conflict(
+                            ContentHash::of(&cur),
+                            disk_text(&cur),
+                            Vec::new(),
+                        ));
                     }
                     Err(e) if e.kind() == ErrorKind::NotFound => continue,
                     Err(e) => return Err(io(e)),
@@ -513,7 +517,7 @@ impl<F: Fs> Vault<F> {
                     };
                     let dh = ContentHash::of(&cur);
                     if cas.base != Some(dh) && !cas.force {
-                        return Ok(Swap::Conflict(dh, disk_text(&cur), None));
+                        return Ok(Swap::Conflict(dh, disk_text(&cur), Vec::new()));
                     }
                     self.fs.rename(tmp, abs, false).map_err(io)?;
                     return Ok(Swap::Saved(None));
@@ -534,7 +538,7 @@ impl<F: Fs> Vault<F> {
             self.fs.exchange(tmp, abs).map_err(io)?;
             tmp_state.set(Tmp::Unknown);
             let back = self.fs.read(tmp).map_err(io)?;
-            let mut earlier = None;
+            let mut earlier = Vec::new();
             if ContentHash::of(&back) == ours {
                 tmp_state.set(Tmp::Ours);
             } else {
@@ -545,9 +549,23 @@ impl<F: Fs> Vault<F> {
                     note_is_ours: false,
                 });
                 let copy = self.fs.write_temp(abs, &dbytes).map_err(io)?;
-                earlier = Some(self.keep_displaced(abs, &copy, ContentHash::of(&dbytes)));
-                self.fs.rename(tmp, abs, false).map_err(io)?;
-                tmp_state.set(Tmp::Ours);
+                earlier.push(self.keep_displaced(abs, &copy, ContentHash::of(&dbytes)));
+                // Put the newest text back with an exchange: a plain rename would
+                // overwrite a write that landed on abs since the undo.
+                self.fs.exchange(tmp, abs).map_err(io)?;
+                tmp_state.set(Tmp::Unknown);
+                let seen = self.fs.read(tmp).map_err(io)?;
+                if seen == dbytes {
+                    // Nothing new: the copy above already keeps these bytes.
+                    tmp_state.set(Tmp::Ours);
+                } else {
+                    tmp_state.set(Tmp::Displaced {
+                        note_is_ours: false,
+                    });
+                    let kept = self.keep_displaced(abs, tmp, ContentHash::of(&seen));
+                    tmp_state.set(Tmp::Ours);
+                    earlier.push(kept);
+                }
             }
             let cur = self.fs.read(abs).map_err(io)?;
             return Ok(Swap::Conflict(
@@ -901,7 +919,7 @@ mod tests {
             r,
             WriteOutcome::Stale {
                 current: Some(ContentHash::of(b"external\n")),
-                displaced: None
+                displaced: Vec::new()
             }
         );
         assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"external\n");
@@ -919,7 +937,7 @@ mod tests {
             r,
             WriteOutcome::Stale {
                 current: Some(ContentHash::of(b"app save")),
-                displaced: None
+                displaced: Vec::new()
             }
         );
         assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"app save");
@@ -936,7 +954,7 @@ mod tests {
             r,
             WriteOutcome::Stale {
                 current: None,
-                displaced: None
+                displaced: Vec::new()
             }
         );
         assert!(v.fs().files().is_empty());
@@ -956,7 +974,7 @@ mod tests {
             r,
             WriteOutcome::Stale {
                 current: Some(ContentHash::of(b"y")),
-                displaced: None
+                displaced: Vec::new()
             }
         );
         assert_eq!(v.fs().read(Path::new("/sub/n.md")).unwrap(), b"y");
@@ -975,7 +993,7 @@ mod tests {
             r,
             WriteOutcome::Stale {
                 current: Some(ContentHash::of(b"theirs")),
-                displaced: None
+                displaced: Vec::new()
             }
         );
         assert_eq!(v.fs().read(Path::new("/n.md")).unwrap(), b"theirs");
@@ -1100,13 +1118,15 @@ mod tests {
         })));
         let r = v.save(o.id, rq(1, o.hash, "mine\n", false)).unwrap();
         let SaveOutcome::Conflict {
-            disk,
-            displaced: Some(d),
-            ..
+            disk, displaced, ..
         } = r
         else {
             panic!("{r:?}")
         };
+        let [d] = displaced.as_slice() else {
+            panic!("{displaced:?}")
+        };
+        let d = d.clone();
         assert_eq!(v.fs().read(Path::new(A)).unwrap(), b"agent2");
         assert_eq!(disk, ContentHash::of(b"agent2"));
         // The earlier external text is kept for a displaced job, not overwritten.

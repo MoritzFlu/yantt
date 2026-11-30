@@ -329,16 +329,17 @@ fn racing_agent_and_saves_never_lose_an_external_text() {
     let (id, base0) = f.open("a.md");
     let root = f.root.clone();
     let agent = std::thread::spawn(move || {
-        // (text, replaced_by_us): whether our save, not the agent, replaced the text.
-        let mut written: Vec<(String, bool)> = vec![("agent-init\n".to_owned(), false)];
+        // (text, replaced_by): what the agent found on disk instead of its own last
+        // text just before writing the next one, if anything.
+        let mut written: Vec<(String, Option<Vec<u8>>)> = vec![("agent-init\n".to_owned(), None)];
         for n in 0..50 {
             let text = format!("agent-{n}\n");
             let cur = std::fs::read(root.join("a.md")).unwrap_or_default();
             if let Some(last) = written.last_mut() {
-                last.1 = ContentHash::of(&cur) != ContentHash::of(last.0.as_bytes());
+                last.1 = (cur != last.0.as_bytes()).then_some(cur);
             }
             rename_over(&root, "a.md", &text, ".agent-tmp");
-            written.push((text, false));
+            written.push((text, None));
             std::thread::sleep(Duration::from_millis(2));
         }
         written
@@ -347,6 +348,7 @@ fn racing_agent_and_saves_never_lose_an_external_text() {
     let mut base = base0;
     let mut bases: Vec<ContentHash> = Vec::new();
     let mut saves: Vec<(ContentHash, String)> = Vec::new(); // (base, text) of successful saves
+    let mut conflicted: Vec<String> = Vec::new(); // texts of saves answered with Conflict
     for i in 1..=50u64 {
         let text = format!("user-{i}\n");
         match f.save(id, i, base, &text, false) {
@@ -355,7 +357,10 @@ fn racing_agent_and_saves_never_lose_an_external_text() {
                 saves.push((base, text));
                 base = hash;
             }
-            Reply::Conflict { disk, .. } => base = disk,
+            Reply::Conflict { disk, .. } => {
+                conflicted.push(text);
+                base = disk;
+            }
             r => panic!("unexpected {r:?}"),
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -377,13 +382,16 @@ fn racing_agent_and_saves_never_lose_an_external_text() {
     let last_agent = &written.last().unwrap().0;
     let last_hash = ContentHash::of(last_agent.as_bytes());
     let disk_ok = disk == last_agent.as_bytes()
-        || saves
-            .iter()
-            .any(|(b, t)| *b == last_hash && t.as_bytes() == disk.as_slice());
+        // Under load our loop outlasts the agent: saves after its last write are fine
+        // once one of them was based on that write.
+        || (bases.contains(&last_hash)
+            && saves.last().is_some_and(|(_, t)| t.as_bytes() == disk.as_slice()));
     assert!(disk_ok, "final disk {:?}", String::from_utf8_lossy(&disk));
 
     // Invariant 6: an agent text replaced by one of our saves is on disk, was the
-    // base of a successful save, or is in a conflict copy.
+    // base of a successful save, or is in a conflict copy. A conflicted save puts our
+    // bytes on disk only between its exchange and its undo, which restores the agent's
+    // text: if the agent saw such bytes, the text it then overwrote was its own.
     let conflicts = f.state_dir.join("conflicts");
     let copies: Vec<Vec<u8>> = std::fs::read_dir(&conflicts)
         .map(|r| {
@@ -392,8 +400,9 @@ fn racing_agent_and_saves_never_lose_an_external_text() {
                 .collect()
         })
         .unwrap_or_default();
-    for (text, replaced_by_us) in &written {
-        if !replaced_by_us {
+    for (text, replaced_by) in &written {
+        let Some(by) = replaced_by else { continue };
+        if conflicted.iter().any(|t| t.as_bytes() == by.as_slice()) {
             continue;
         }
         let h = ContentHash::of(text.as_bytes());
