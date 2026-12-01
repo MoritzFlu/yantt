@@ -62,6 +62,30 @@ pub struct AddSpec<'a> {
     pub folders: Option<&'a [String]>,
 }
 
+/// How a prepared clone is registered ([`finish`]).
+pub struct FinishSpec<'a> {
+    /// Destination relative to the vault.
+    pub dest_rel: &'a str,
+    /// Mode of the new repository.
+    pub mode: Mode,
+    /// Kind of the new repository.
+    pub kind: Kind,
+    /// The folders to check out and record (`None` or empty: everything).
+    pub folders: Option<&'a [String]>,
+}
+
+impl AddSpec<'_> {
+    /// The [`FinishSpec`] of this add.
+    pub fn finish_spec(&self) -> FinishSpec<'_> {
+        FinishSpec {
+            dest_rel: self.dest_rel,
+            mode: self.mode,
+            kind: self.kind,
+            folders: self.folders,
+        }
+    }
+}
+
 /// What [`add`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Added {
@@ -81,6 +105,88 @@ pub fn is_auth_error(e: &VcsError) -> bool {
         let s = g.stderr_tail.to_lowercase();
         s.contains("authentication failed") || s.contains("401")
     })
+}
+
+/// Checks a clone URL: `https://`, `http://`, `ssh://`, `git://`, `file://`, an
+/// scp-like `user@host:path` or an absolute path. Anything else is refused,
+/// notably git's `ext::` and other remote-helper forms (`helper::address`) that
+/// can run programs, and anything that could be read as an option.
+///
+/// # Errors
+/// [`VcsError::Config`] saying what is accepted.
+pub fn check_url(url: &str) -> Result<(), VcsError> {
+    let u = url.trim();
+    let scheme = ["https://", "http://", "ssh://", "git://", "file://"]
+        .iter()
+        .any(|p| u.starts_with(p) && u.len() > p.len());
+    let scp = u.split_once(':').is_some_and(|(host, path)| {
+        let (user, h) = host.rsplit_once('@').unwrap_or(("git", host));
+        !path.is_empty()
+            && !path.starts_with(':')
+            && !path.starts_with("//")
+            && !user.is_empty()
+            && !h.is_empty()
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@'))
+    });
+    let abs = u.starts_with('/') && u.len() > 1;
+    if u != url
+        || u.contains(|c: char| c.is_control() || c.is_whitespace())
+        || u.starts_with('-')
+        || !(scheme || scp || abs)
+    {
+        return Err(cfg(
+            "not a git address: use https://host/path, ssh://host/path, user@host:path, file:///path or an absolute path",
+        ));
+    }
+    Ok(())
+}
+
+/// A destination folder as the user gives it, checked and normalised: inside the
+/// vault, no `..`, no hidden folder (`.git`, `.yantt`, ...).
+///
+/// # Errors
+/// [`VcsError::Config`] naming the problem.
+pub fn check_dest_rel(rel: &str) -> Result<String, VcsError> {
+    let t = rel.trim().trim_end_matches('/');
+    let t = t.strip_prefix("./").unwrap_or(t);
+    let ok = !t.is_empty()
+        && t.len() <= 240
+        && !t.contains(|c: char| c.is_control())
+        && Path::new(t).components().all(
+            |c| matches!(c, std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.')),
+        )
+        && !t.contains("//");
+    if !ok {
+        return Err(cfg(format!(
+            "{rel:?} is not a folder inside the notes folder (no '..', no hidden folders)"
+        )));
+    }
+    Ok(t.to_owned())
+}
+
+/// Adds what to do about a failed clone over ssh: without an agent key the
+/// login fails (YANTT never asks for a passphrase), an unknown host is refused.
+pub fn explain_clone_error(url: &str, e: VcsError) -> VcsError {
+    let ssh = url.starts_with("ssh://") || (!url.contains("://") && !url.starts_with('/'));
+    let VcsError::Git(g) = &e else { return e };
+    if !ssh {
+        return e;
+    }
+    let low = g.stderr_tail.to_lowercase();
+    if low.contains("permission denied") {
+        return cfg(
+            "ssh could not log in: the key is not loaded (run ssh-add in a terminal), or this address needs https with a token",
+        );
+    }
+    if low.contains("host key verification failed") {
+        return cfg(
+            "ssh does not know this host yet: connect once in a terminal (ssh host) to accept its key, then try again",
+        );
+    }
+    e
 }
 
 /// Rewrites `<root>/.notes.toml` with `edit` (old text in, new text out) through
@@ -301,7 +407,9 @@ pub struct Prepared {
     staging: Staging,
     helper: Option<Helper>,
     warning: Option<String>,
+    target: Option<cred::Target>,
     partial: bool,
+    selected: bool,
 }
 
 impl Prepared {
@@ -315,6 +423,32 @@ impl Prepared {
         (opts.git)(&self.staging.clone_dir())
     }
 
+    /// The warning to show to the user (a token stored as plain text).
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
+
+    /// Sets the staged clone up: the credential helper for later fetches, then
+    /// (partial clones) the folder selection and the checkout, which download
+    /// the files. Nothing is in the vault yet, and no lock is needed. [`finish`]
+    /// does this itself if it has not been done.
+    ///
+    /// # Errors
+    /// A folder that is not in the repository, cancellation, git failure. The
+    /// caller then [discards](Prepared::discard) the clone.
+    pub fn select(&mut self, folders: Option<&[String]>, opts: &Opts) -> Result<(), VcsError> {
+        let clone = self.staging.clone_dir();
+        if let (Some(h), Some(t)) = (&self.helper, &self.target) {
+            cred::configure(&(opts.git)(&clone), h, t)?;
+        }
+        if self.partial {
+            apply_selection(&(opts.git)(&clone), folders.unwrap_or(&[]))?;
+            (opts.git)(&clone).run(&["checkout", "-q"], GitKind::Clone, None)?;
+        }
+        self.selected = true;
+        Ok(())
+    }
+
     /// The top-level folders of a partial clone ([`list_folders`]).
     ///
     /// # Errors
@@ -323,9 +457,15 @@ impl Prepared {
         list_folders(&self.git(opts), "")
     }
 
-    /// Removes the staging folder.
+    /// Removes the staging folder (so does dropping the value).
     pub fn discard(self) {
-        self.staging.remove();
+        drop(self);
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        remove_ours(&self.staging.dir);
     }
 }
 
@@ -390,13 +530,15 @@ pub fn prepare(
         {
             let _ = cred::reject(&runner, h, &a.target);
         }
-        return Err(e);
+        return Err(explain_clone_error(spec.url, e));
     }
     let prepared = Prepared {
         staging,
         helper,
         warning,
+        target: spec.auth.as_ref().map(|a| a.target.clone()),
         partial,
+        selected: false,
     };
     if partial && let Err(e) = list_folders(&prepared.git(opts), "") {
         // An empty repository: nothing to select. Fail early, with the reason.
@@ -406,41 +548,36 @@ pub fn prepare(
     Ok(prepared)
 }
 
-/// Moves the staged clone to its destination and registers it: credential
-/// helper configured, destination excluded from the vault's backup, renamed
-/// (never replacing anything), `.notes.toml` entry appended. On failure
-/// everything is undone and the staging folder removed.
+/// Moves the staged clone to its destination and registers it: folders
+/// selected and checked out ([`Prepared::select`], unless done), destination
+/// excluded from the vault's backup, renamed (never replacing anything),
+/// `.notes.toml` entry appended. On failure everything is undone and the
+/// staging folder removed. Callers that need a lock take it around this call;
+/// the long download is in [`Prepared::select`].
 ///
 /// # Errors
-/// An existing or registered destination, git or file system failure.
+/// An existing or registered destination, a bad folder, git or file system
+/// failure.
 pub fn finish(
     vault: &Path,
-    prepared: Prepared,
-    spec: &AddSpec,
+    mut prepared: Prepared,
+    spec: &FinishSpec,
     opts: &Opts,
 ) -> Result<Added, VcsError> {
     let rel = spec.dest_rel;
-    let Prepared {
-        staging,
-        helper,
-        warning,
-        partial,
-    } = prepared;
-    let clone = staging.clone_dir();
+    if !prepared.selected
+        && let Err(e) = prepared.select(spec.folders, opts)
+    {
+        prepared.discard();
+        return Err(e);
+    }
+    let warning = prepared.warning.clone();
+    let clone = prepared.staging.clone_dir();
     let mut made: Vec<PathBuf> = Vec::new();
     let mut moved = false;
     let mut excluded = false;
     let mut step = || -> Result<(), VcsError> {
         let dest = check_dest(vault, rel)?;
-        if let (Some(h), Some(a)) = (&helper, &spec.auth) {
-            cred::configure(&(opts.git)(&clone), h, &a.target)?;
-        }
-        if partial {
-            // Fetches the files of the chosen folders (the credential helper is
-            // configured in the clone now); nothing is in the vault yet.
-            apply_selection(&(opts.git)(&clone), spec.folders.unwrap_or(&[]))?;
-            (opts.git)(&clone).run(&["checkout", "-q"], GitKind::Clone, None)?;
-        }
         // Exclude first: the folder must never show up unexcluded in the vault.
         excluded = true;
         update_exclude(vault, Some(rel))?;
@@ -485,10 +622,8 @@ pub fn finish(
         for d in made.iter().rev() {
             let _ = std::fs::remove_dir(d);
         }
-        staging.remove();
         return Err(e);
     }
-    staging.remove();
     Ok(Added {
         path: rel.to_owned(),
         warning,
@@ -504,7 +639,7 @@ pub fn finish(
 /// clone leaves nothing behind.
 pub fn add(vault: &Path, spec: &AddSpec, opts: &Opts) -> Result<Added, VcsError> {
     let prepared = prepare(vault, spec, false, opts)?;
-    finish(vault, prepared, spec, opts)
+    finish(vault, prepared, &spec.finish_spec(), opts)
 }
 
 #[cfg(test)]
@@ -626,7 +761,7 @@ mod tests {
         let p = prepare(&f.vault, &s, false, &f.opts).unwrap();
         std::fs::create_dir(f.vault.join("late")).unwrap();
         std::fs::write(f.vault.join("late/mine.txt"), "keep\n").unwrap();
-        assert!(finish(&f.vault, p, &s, &f.opts).is_err());
+        assert!(finish(&f.vault, p, &s.finish_spec(), &f.opts).is_err());
         assert_eq!(
             std::fs::read_to_string(f.vault.join("late/mine.txt")).unwrap(),
             "keep\n"
@@ -734,7 +869,7 @@ mod tests {
         // Nothing checked out yet, but the folders are known.
         assert_eq!(p.folders(&f.opts).unwrap(), ["a", "b"]);
         assert!(!p.staging().clone_dir().join("a").exists());
-        let added = finish(&f.vault, p, &s, &f.opts).unwrap();
+        let added = finish(&f.vault, p, &s.finish_spec(), &f.opts).unwrap();
         assert_eq!(added.path, "repos/proj");
         let dest = f.vault.join("repos/proj");
         assert!(dest.join("a/x.md").is_file() && dest.join("top.md").is_file());
@@ -759,7 +894,7 @@ mod tests {
             let mut s = spec(&f.remote, rel);
             s.folders = folders.as_deref();
             let p = prepare(&f.vault, &s, true, &f.opts).unwrap();
-            finish(&f.vault, p, &s, &f.opts).unwrap();
+            finish(&f.vault, p, &s.finish_spec(), &f.opts).unwrap();
             assert!(f.vault.join(rel).join("b/y.md").is_file(), "{rel}");
             assert!(f.vault.join(rel).join("a/x.md").is_file(), "{rel}");
         }
@@ -780,7 +915,10 @@ mod tests {
         ] {
             let s = partial_spec(&f, &bad);
             let p = prepare(&f.vault, &s, true, &f.opts).unwrap();
-            assert!(finish(&f.vault, p, &s, &f.opts).is_err(), "{bad:?}");
+            assert!(
+                finish(&f.vault, p, &s.finish_spec(), &f.opts).is_err(),
+                "{bad:?}"
+            );
             assert!(!f.vault.join("repos").exists(), "{bad:?}");
             assert!(!f.vault.join(".notes.toml").exists(), "{bad:?}");
             assert_eq!(
@@ -805,7 +943,7 @@ mod tests {
         let folders = strs(&["q*"]);
         let s = partial_spec(&f, &folders);
         let p = prepare(&f.vault, &s, true, &f.opts).unwrap();
-        finish(&f.vault, p, &s, &f.opts).unwrap();
+        finish(&f.vault, p, &s.finish_spec(), &f.opts).unwrap();
         assert!(f.vault.join("repos/proj/q*/z.md").is_file());
         assert!(!f.vault.join("repos/proj/qq").exists());
     }
@@ -844,5 +982,80 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn urls_are_checked() {
+        for ok in [
+            "https://github.com/u/r.git",
+            "http://h/x",
+            "ssh://git@h/x",
+            "git@github.com:u/r.git",
+            "git@h:/srv/x.git",
+            "h:path/x",
+            "file:///tmp/x",
+            "/srv/git/x.git",
+        ] {
+            assert!(check_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "ext::sh -c touch /tmp/x",
+            "ext::sh",
+            "-oProxyCommand=x",
+            "--upload-pack=x",
+            "https://h/x y",
+            " https://h/x",
+            "https://",
+            "fd::3",
+            "rel/path",
+            "x",
+            "a@b:",
+            "a\nb@h:x",
+            "transport::addr",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn destinations_are_checked() {
+        assert_eq!(check_dest_rel(" repos/a/ ").unwrap(), "repos/a");
+        assert_eq!(check_dest_rel("./x").unwrap(), "x");
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../x",
+            "/abs",
+            ".git",
+            "a/.yantt/b",
+            "a//b",
+            ".hidden",
+            "a/../b",
+        ] {
+            assert!(check_dest_rel(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ssh_failures_say_what_to_do() {
+        let g = |s: &str| {
+            VcsError::Git(crate::GitError {
+                code: Some(128),
+                stderr_tail: s.into(),
+                timed_out: false,
+                subcommand: "clone".into(),
+            })
+        };
+        let e = explain_clone_error("git@h:x", g("git@h: Permission denied (publickey)."));
+        assert!(e.to_string().contains("ssh-add"), "{e}");
+        let e = explain_clone_error("ssh://h/x", g("Host key verification failed."));
+        assert!(e.to_string().contains("accept its key"), "{e}");
+        // https and unrelated failures stay as they are.
+        let e = explain_clone_error("https://h/x", g("Permission denied"));
+        assert!(matches!(e, VcsError::Git(_)));
+        let e = explain_clone_error("git@h:x", g("fatal: repository not found"));
+        assert!(matches!(e, VcsError::Git(_)));
     }
 }

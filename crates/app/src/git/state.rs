@@ -112,6 +112,10 @@ pub struct GitHost {
     pub(super) factory: Mutex<Option<GitFactory>>,
     /// Test override of the Overleaf options (helper, URL allowlist).
     pub(super) overleaf: Mutex<Option<yantt_vcs::overleaf::Opts>>,
+    /// Clones waiting in a staging folder for `repoFinish` (by staging id).
+    pub(super) pending: Mutex<std::collections::HashMap<String, super::repo_cmds::Pending>>,
+    /// The vault whose staging folders were swept.
+    pub(super) swept: Mutex<Option<PathBuf>>,
     pub(super) activity: Mutex<Option<Instant>>,
     pub(super) epoch: AtomicU64,
     pub(super) status_pending: AtomicBool,
@@ -128,6 +132,8 @@ impl Default for GitHost {
             flush_timeout: Mutex::new(FLUSH_TIMEOUT),
             factory: Mutex::default(),
             overleaf: Mutex::default(),
+            pending: Mutex::default(),
+            swept: Mutex::default(),
             activity: Mutex::default(),
             epoch: AtomicU64::new(0),
             status_pending: AtomicBool::new(false),
@@ -335,8 +341,16 @@ pub(super) fn ensure_map(app: &AppState) {
         st.root.as_deref() == Some(root.as_path()) && st.map.is_some()
     };
     if !loaded {
-        lock(&app.git.st).root = Some(root);
+        lock(&app.git.st).root = Some(root.clone());
         reload_map(app);
+    }
+    // Leftovers of a run that ended in the middle of an add are removed once per
+    // vault; clones waiting for the dialog of another vault are dropped.
+    let mut swept = lock(&app.git.swept);
+    if swept.as_deref() != Some(root.as_path()) {
+        lock(&app.git.pending).clear();
+        yantt_vcs::repo_add::sweep_staging(&root);
+        *swept = Some(root);
     }
 }
 

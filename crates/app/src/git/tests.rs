@@ -1207,3 +1207,226 @@ fn the_first_automatic_backup_pushes_with_upstream() {
         Some("origin/main")
     );
 }
+
+// ---------------------------------------------------------------- repository dialog
+
+impl Fx {
+    /// A bare remote with `a/x.md`, `b/y.md` and `top.md`.
+    fn folder_remote(&self, name: &str) -> String {
+        let remote = self.sb.bare(name);
+        let seed = self.sb.clone_of(&remote, &format!("{name}-seed"));
+        for f in ["a/x.md", "b/y.md", "top.md"] {
+            let p = seed.git().path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "text\n").unwrap();
+        }
+        seed.commit_all("init", false).unwrap();
+        seed.git()
+            .run(&["push", "-u", "origin", "HEAD"], K::Network, None)
+            .unwrap();
+        remote
+    }
+
+    fn job_id(r: Reply) -> u32 {
+        match r {
+            Reply::JobStarted { id } => id,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// Waits for the end of job `id`; its final state and detail.
+    fn job_end(&self, id: u32) -> (yantt_core_types::JobState, Option<String>) {
+        use yantt_core_types::JobState;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let found = self.events().into_iter().rev().find_map(|e| match e {
+                CoreEvent::Job { job } if job.id == id => Some(job),
+                _ => None,
+            });
+            if let Some(j) = found
+                && !matches!(j.state, JobState::Queued | JobState::Running)
+            {
+                return (j.state, j.detail);
+            }
+            assert!(Instant::now() < deadline, "job {id} did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Prepares a clone of `url` for `dest`; its id and folders.
+    fn prepare_clone(&self, url: &str, dest: &str) -> (String, Vec<String>) {
+        let id = Self::job_id(
+            self.dispatch(Cmd::RepoPrepare {
+                url: url.into(),
+                dest: dest.into(),
+                token: None,
+            })
+            .unwrap(),
+        );
+        let (state, detail) = self.job_end(id);
+        assert_eq!(state, yantt_core_types::JobState::Done, "{detail:?}");
+        self.events()
+            .into_iter()
+            .find_map(|e| match e {
+                CoreEvent::RepoPrepared {
+                    job,
+                    prepare,
+                    folders,
+                    ..
+                } if job == id => Some((prepare, folders)),
+                _ => None,
+            })
+            .expect("repoPrepared")
+    }
+}
+
+#[test]
+fn the_repository_dialog_adds_a_sparse_clone_and_edits_its_folders() {
+    let (fx, _) = Fx::backup(true);
+    let url = fx.folder_remote("proj.git");
+    let (prepare, folders) = fx.prepare_clone(&url, "repos/proj");
+    assert_eq!(folders, ["a", "b"]);
+    // Nothing is in the vault yet, and the vault's backup cannot see the clone.
+    assert!(!fx.vault.join("repos").exists());
+    fx.repo().commit_all("backup", false).unwrap();
+    assert!(
+        !fx.repo()
+            .git()
+            .run_text(&["ls-files"], K::Local)
+            .unwrap()
+            .contains("proj")
+    );
+
+    let id = Fx::job_id(
+        fx.dispatch(Cmd::RepoFinish {
+            prepare: prepare.clone(),
+            mode: yantt_core_types::GitMode::Shared,
+            folders: vec!["a".into()],
+        })
+        .unwrap(),
+    );
+    let (state, detail) = fx.job_end(id);
+    assert_eq!(state, yantt_core_types::JobState::Done, "{detail:?}");
+    assert!(fx.events().iter().any(
+        |e| matches!(e, CoreEvent::RepoAdded { job, path } if *job == id && path == "repos/proj")
+    ));
+    assert!(fx.vault.join("repos/proj/a/x.md").is_file());
+    assert!(!fx.vault.join("repos/proj/b").exists());
+    assert!(
+        std::fs::read_to_string(fx.vault.join(".notes.toml"))
+            .unwrap()
+            .contains("folders = [\"a\"]")
+    );
+    let st = fx
+        .repos()
+        .into_iter()
+        .find(|r| r.root == "repos/proj")
+        .expect("registered");
+    assert_eq!(st.folders, Some(vec!["a".to_owned()]));
+    assert_eq!(st.kind, yantt_core_types::GitKind::Plain);
+    // The prepared clone is used up.
+    assert_eq!(
+        fx.dispatch(Cmd::RepoFinish {
+            prepare,
+            mode: yantt_core_types::GitMode::Shared,
+            folders: vec![],
+        })
+        .unwrap_err()
+        .kind,
+        UiErrorKind::NotFound
+    );
+
+    // The edit dialog's data: all folders, the checked-out ones.
+    match fx
+        .dispatch(Cmd::RepoFolders {
+            root: "repos/proj".into(),
+        })
+        .unwrap()
+    {
+        Reply::RepoFolders { folders, selected } => {
+            assert_eq!(folders, ["a", "b"]);
+            assert_eq!(selected, Some(vec!["a".to_owned()]));
+        }
+        r => panic!("{r:?}"),
+    }
+
+    // Local work in a folder that would be dropped blocks the change.
+    std::fs::write(fx.vault.join("repos/proj/a/mine.md"), "mine\n").unwrap();
+    let id = Fx::job_id(
+        fx.dispatch(Cmd::RepoSetFolders {
+            root: "repos/proj".into(),
+            folders: vec!["b".into()],
+        })
+        .unwrap(),
+    );
+    let (state, detail) = fx.job_end(id);
+    assert_eq!(state, yantt_core_types::JobState::Failed);
+    assert!(detail.unwrap().contains("a/mine.md"));
+    assert!(fx.vault.join("repos/proj/a/mine.md").is_file());
+    std::fs::remove_file(fx.vault.join("repos/proj/a/mine.md")).unwrap();
+
+    // Widening works.
+    let id = Fx::job_id(
+        fx.dispatch(Cmd::RepoSetFolders {
+            root: "repos/proj".into(),
+            folders: vec!["a".into(), "b".into()],
+        })
+        .unwrap(),
+    );
+    let (state, detail) = fx.job_end(id);
+    assert_eq!(state, yantt_core_types::JobState::Done, "{detail:?}");
+    assert!(fx.vault.join("repos/proj/b/y.md").is_file());
+    let st = fx
+        .repos()
+        .into_iter()
+        .find(|r| r.root == "repos/proj")
+        .unwrap();
+    assert_eq!(st.folders, Some(vec!["a".to_owned(), "b".to_owned()]));
+}
+
+#[test]
+fn a_discarded_or_refused_clone_leaves_nothing() {
+    let (fx, _) = Fx::backup(true);
+    let url = fx.folder_remote("p2.git");
+    let (prepare, _) = fx.prepare_clone(&url, "p2");
+    let staging = fx.vault.join(".yantt/staging");
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 1);
+    fx.dispatch(Cmd::RepoDiscard { prepare }).unwrap();
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+
+    // A folder that does not exist: the job fails and cleans up.
+    let (prepare, _) = fx.prepare_clone(&url, "p2");
+    let id = Fx::job_id(
+        fx.dispatch(Cmd::RepoFinish {
+            prepare,
+            mode: yantt_core_types::GitMode::Shared,
+            folders: vec!["nope".into()],
+        })
+        .unwrap(),
+    );
+    let (state, detail) = fx.job_end(id);
+    assert_eq!(state, yantt_core_types::JobState::Failed);
+    assert!(detail.unwrap().contains("nope"));
+    assert!(!fx.vault.join("p2").exists());
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+
+    // Refused at once: bad address, existing destination, token on a non-https
+    // address (the error never holds the token).
+    const TOKEN: &str = "tok_dialog_SECRET_7";
+    let bad = |url: &str, dest: &str, token: Option<&str>| {
+        fx.dispatch(Cmd::RepoPrepare {
+            url: url.into(),
+            dest: dest.into(),
+            token: token.map(yantt_core_types::Secret::new),
+        })
+        .unwrap_err()
+    };
+    bad("ext::sh -c id", "x", None);
+    bad(&url, "../x", None);
+    bad(&url, "a.md", None);
+    std::fs::create_dir(fx.vault.join("taken")).unwrap();
+    bad(&url, "taken", None);
+    let e = bad(&url, "y", Some(TOKEN));
+    assert!(!format!("{e:?}").contains(TOKEN));
+    assert!(!fx.vault.join("y").exists());
+}

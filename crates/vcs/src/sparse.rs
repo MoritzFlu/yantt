@@ -282,7 +282,7 @@ mod tests {
             folders: Some(&folders),
         };
         let p = repo_add::prepare(&vault, &spec, true, &opts).unwrap();
-        repo_add::finish(&vault, p, &spec, &opts).unwrap();
+        repo_add::finish(&vault, p, &spec.finish_spec(), &opts).unwrap();
         let git = sb.git(&vault.join("proj"));
         Fx {
             _sb: sb,

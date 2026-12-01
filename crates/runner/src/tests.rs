@@ -235,3 +235,50 @@ fn pre_spawn_failure_aborts_the_job() {
     r.submit(s, done).unwrap();
     assert_eq!(wait(&rx), "start:changed");
 }
+
+#[test]
+fn a_task_runs_reports_its_result_and_can_be_cancelled() {
+    use std::sync::atomic::Ordering;
+    let (r, seen) = runner();
+    let last = |id: u32| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let s = seen.lock().unwrap();
+            let l = s.iter().rev().find(|j| j.id == id).cloned();
+            if let Some(j) = l.filter(|j| !matches!(j.state, JobState::Queued | JobState::Running))
+            {
+                return j;
+            }
+            drop(s);
+            assert!(std::time::Instant::now() < deadline, "job {id} did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let ok = r
+        .submit_task("repo", "ok", Box::new(|_, _| Ok(())))
+        .unwrap();
+    assert_eq!(last(ok).state, JobState::Done);
+    let bad = r
+        .submit_task("repo", "bad", Box::new(|_, _| Err("no luck".into())))
+        .unwrap();
+    let j = last(bad);
+    assert_eq!(
+        (j.state, j.detail.as_deref()),
+        (JobState::Failed, Some("no luck"))
+    );
+    let id = r
+        .submit_task(
+            "repo",
+            "slow",
+            Box::new(|_, flag| {
+                while !flag.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err("stopped".into())
+            }),
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(r.cancel(id));
+    assert_eq!(last(id).state, JobState::Cancelled);
+}

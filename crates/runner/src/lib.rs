@@ -5,6 +5,9 @@
 //! * `Lint` has one slot, and jobs with the same `key` (a document) are coalesced:
 //!   a newer queued job replaces an older queued one.
 //!
+//! [`Runner::submit_task`] runs a Rust closure instead of a program, with a cancel
+//! flag it must watch (clone of a repository, for example).
+//!
 //! Each lane has a queue cap; submitting beyond it fails. Cancelling kills the whole
 //! process group of a running job. Every state change is reported through the
 //! notify callback (the app turns it into `CoreEvent::Job`).
@@ -124,10 +127,15 @@ impl std::fmt::Display for QueueFull {
 /// Receives job state changes.
 pub type Notify = Arc<dyn Fn(JobInfo) + Send + Sync>;
 
+/// The work of [`Runner::submit_task`]: gets its job id and the cancel flag
+/// (raised by [`Runner::cancel`]); an `Err` is the failure shown to the user.
+pub type Task = Box<dyn FnOnce(u32, Arc<AtomicBool>) -> Result<(), String> + Send>;
+
 struct Queued {
     id: u32,
     spec: JobSpec,
     done: Done,
+    task: Option<Task>,
 }
 
 #[derive(Default)]
@@ -179,6 +187,21 @@ impl Runner {
     /// # Errors
     /// [`QueueFull`] if the lane's queue is at its cap.
     pub fn submit(&self, spec: JobSpec, done: Done) -> Result<u32, QueueFull> {
+        self.enqueue(spec, done, None)
+    }
+
+    /// Queues a closure on the general lane. It runs on a worker thread and must
+    /// stop soon after its cancel flag is raised; its `Err` becomes the job's
+    /// failure detail, a raised flag makes the job `Cancelled` whatever it returns.
+    ///
+    /// # Errors
+    /// [`QueueFull`] if the lane's queue is at its cap.
+    pub fn submit_task(&self, kind: &str, title: &str, task: Task) -> Result<u32, QueueFull> {
+        let spec = JobSpec::new(kind, title, Vec::new(), PathBuf::new());
+        self.enqueue(spec, Box::new(|_| {}), Some(task))
+    }
+
+    fn enqueue(&self, spec: JobSpec, done: Done, task: Option<Task>) -> Result<u32, QueueFull> {
         let mut superseded = None;
         let (id, info) = {
             let mut st = lock(&self.shared.state);
@@ -212,7 +235,12 @@ impl Runner {
                 detail: None,
             };
             st.live.insert(id, info.clone());
-            let q = Queued { id, spec, done };
+            let q = Queued {
+                id,
+                spec,
+                done,
+                task,
+            };
             match lane {
                 Lane::Lint => st.lint.push_back(q),
                 Lane::General => st.general.push_back(q),
@@ -332,8 +360,34 @@ fn worker(shared: &Arc<Shared>, lane: Lane) {
     }
 }
 
-fn run_one(shared: &Shared, job: Queued, flag: &AtomicBool) {
-    let Queued { id, spec, done } = job;
+fn run_task(shared: &Shared, id: u32, task: Task, flag: &Arc<AtomicBool>) {
+    let result = task(id, Arc::clone(flag));
+    if flag.load(Ordering::SeqCst) {
+        finish(
+            shared,
+            id,
+            JobState::Cancelled,
+            Some("cancelled".to_owned()),
+        );
+        return;
+    }
+    match result {
+        Ok(()) => finish(shared, id, JobState::Done, None),
+        Err(e) => finish(shared, id, JobState::Failed, Some(e)),
+    }
+}
+
+fn run_one(shared: &Shared, job: Queued, flag: &Arc<AtomicBool>) {
+    let Queued {
+        id,
+        spec,
+        done,
+        task,
+    } = job;
+    if let Some(task) = task {
+        run_task(shared, id, task, flag);
+        return;
+    }
     if let Some(check) = &spec.pre_spawn
         && let Err(e) = (check.0)()
     {
@@ -353,7 +407,7 @@ fn run_one(shared: &Shared, job: Queued, flag: &AtomicBool) {
             return;
         }
     };
-    let outcome = exec::collect(child, spec.timeout, spec.cap, Some(flag));
+    let outcome = exec::collect(child, spec.timeout, spec.cap, Some(flag.as_ref()));
     if outcome.cancelled {
         finish(
             shared,
