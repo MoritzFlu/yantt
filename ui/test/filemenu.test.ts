@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { buildFileMenu, type FileOps } from "../src/views/filemenu";
 import { ExplorerTree } from "../src/views/explorer";
 import { closeContextMenu } from "../src/shell/contextmenu";
-import type { DirEntry } from "../src/gen";
+import type { DirEntry, GitRepoState } from "../src/gen";
+import { GitStore, setGitStore } from "../src/git/store";
 
 const ops = (over: Partial<FileOps> = {}): FileOps => ({
   showInFileManager: vi.fn(async () => {}),
@@ -20,6 +21,22 @@ const ops = (over: Partial<FileOps> = {}): FileOps => ({
 const hooks = { rename: vi.fn() };
 const byId = (items: ReturnType<typeof buildFileMenu>, id: string) => items.find((i) => i.id === id)!;
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe("file menu: folder selection", () => {
+  const r = (root: string, kind: GitRepoState["kind"]): GitRepoState => ({ root, mode: "shared", kind, branch: "main", upstream: null, ahead: 0, behind: 0, files: [], folders: null, busy: false, error: null, conflicts: [], merging: false });
+  it("offers Edit Folder Selection on the root folder of a plain repository only", () => {
+    const s = new GitStore({ status: async () => [] });
+    s.set([r("", "plain"), r("repos/d", "plain"), r("overleaf/p", "overleaf")]);
+    setGitStore(s);
+    const has = (path: string, isDir = true) => buildFileMenu({ path, isDir }, hooks, ops()).some((i) => i.id === "folderSelection");
+    expect(has("repos/d")).toBe(true);
+    expect(has("repos/d/sub")).toBe(false);
+    expect(has("overleaf/p")).toBe(false);
+    expect(has("repos/d", false)).toBe(false);
+    setGitStore(null);
+    expect(has("repos/d")).toBe(false);
+  });
+});
 
 describe("file menu items", () => {
   it("enables rename/move/delete for notes and folders, not for other files", () => {

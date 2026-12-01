@@ -9,6 +9,7 @@ import { openQuickInput } from "../shell/quickinput";
 import { toast, toastAction, toastError } from "../shell/toast";
 import { existingFirst } from "../shell/pickers";
 import { errText } from "./lenses";
+import { gitStore } from "../git/store";
 
 /** The side effects behind the file context menu (injectable for tests). */
 export interface FileOps {
@@ -125,6 +126,10 @@ export function buildFileMenu(t: FileTarget, hooks: FileMenuHooks, ops: FileOps 
     { id: "newNote", label: "New Note Here", separatorBefore: true, run: () => openNewNotePopover(here, at) },
   ];
   if (hooks.newFolder) items.push({ id: "newFolder", label: "New Folder Here", run: () => hooks.newFolder!(here) });
+  // The root folder of a plain repository: choose which of its folders are checked out.
+  if (t.isDir && gitStore().repos().some((r) => r.root === t.path && r.kind === "plain")) {
+    items.push({ id: "folderSelection", label: "Edit Folder Selection…", run: () => void import("../git/repodialog").then((m) => m.editFoldersFlow(t.path)) });
+  }
   items.push(
     { id: "rename", label: "Rename", disabled: !t.isDir && !isNote(t), run: () => hooks.rename() },
     { id: "move", label: "Move to…", disabled: !t.isDir && !isNote(t), run: () => void moveTo(t, ops, hooks) },

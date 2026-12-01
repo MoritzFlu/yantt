@@ -10,6 +10,8 @@ vi.mock("../src/views/textfile", () => ({ openTextFile: vi.fn() }));
 import { commands } from "../src/registry";
 import { handleKey, keyTable, setKeymap } from "../src/shell/keys";
 import { SettingsView } from "../src/views/settings/view";
+import { GitStore, setGitStore } from "../src/git/store";
+import type { GitRepoState } from "../src/gen";
 
 const H = (n: number): string => String(n).padStart(64, "0");
 const def = (key: string, section: string, label: string, kind: SettingDef["kind"], dflt: unknown, file: SettingDef["file"] = "config"): SettingDef => ({
@@ -132,6 +134,22 @@ describe("Settings view", () => {
     expect(names).toEqual(["General", "Editor", "Appearance", "Keybindings", "Tasks", "Git", "Zotero", "Lint", "Plots / Export", "User commands", "Advanced"]);
     expect(host.querySelector(".y-set-title")!.textContent).toBe("General");
     expect(host.querySelector(".y-settings-navitem.y-active")!.textContent).toBe("General");
+  });
+
+  it("the Git section lists the nested repositories with their folders and offers Add and Edit", async () => {
+    const r = (over: Partial<GitRepoState>): GitRepoState => ({ root: "", mode: "backup", kind: "plain", branch: "main", upstream: null, ahead: 0, behind: 0, files: [], folders: null, busy: false, error: null, conflicts: [], merging: false, ...over });
+    const s = new GitStore({ status: async () => [] });
+    s.set([r({}), r({ root: "repos/data", mode: "shared", folders: ["a", "b"] }), r({ root: "repos/all", mode: "shared" }), r({ root: "overleaf/p", mode: "shared", kind: "overleaf" })]);
+    setGitStore(s);
+    await nav("git");
+    const rows = [...host.querySelectorAll<HTMLElement>(".y-set-repo")];
+    expect(rows.map((x) => x.querySelector(".y-set-repo-name")!.textContent)).toEqual(["repos/data", "repos/all", "overleaf/p"]);
+    expect(rows[0]!.textContent).toContain("folders: a, b");
+    expect(rows[1]!.textContent).toContain("all folders");
+    expect(rows[2]!.querySelector(".y-set-repo-edit")).toBeNull();
+    expect(rows[0]!.querySelector(".y-set-repo-edit")!.textContent).toBe("Edit folders…");
+    expect(host.querySelector(".y-set-repo-add")!.textContent).toBe("Add repository…");
+    setGitStore(null);
   });
 
   it("a changed value is written with the file hash, marked modified and can be reset", async () => {

@@ -135,6 +135,23 @@ function git(host: SettingsHost): HTMLElement {
   host.onDispose(gitStore().subscribe(draw));
   draw();
   root.append(status, enable, result);
+  root.append(h("h3", "y-set-subtitle", "Repositories"), note("Other git repositories inside the notes folder. Add one, or choose which of its folders are checked out."));
+  const repos = h("div", "y-set-repos");
+  const drawRepos = (): void => {
+    repos.textContent = "";
+    for (const r of gitStore().repos().filter((x) => x.root !== "")) {
+      const row = h("div", "y-set-repo");
+      const what = r.kind === "overleaf" ? "Overleaf project" : r.folders ? `folders: ${r.folders.join(", ")}` : "all folders";
+      row.append(h("span", "y-set-repo-name", r.root), h("span", "y-set-label", `${r.mode === "backup" ? "backup" : "shared"} · ${what}`));
+      if (r.kind === "plain") row.append(button("Edit folders…", () => void import("../../git/repodialog").then((m) => m.editFoldersFlow(r.root)), "y-set-btn y-set-repo-edit"));
+      repos.append(row);
+    }
+  };
+  host.onDispose(gitStore().subscribe(drawRepos));
+  drawRepos();
+  const add = h("div", "y-set-actions");
+  add.append(button("Add repository…", () => void import("../../git/repodialog").then((m) => m.addRepositoryFlow()), "y-set-btn y-set-repo-add"));
+  root.append(repos, add);
   root.append(
     h("h3", "y-set-subtitle", "Identity"),
     note("Commits are made with your git identity. If a commit fails because none is set, run: git config --global user.name \"Your Name\" and git config --global user.email you@example.org"),

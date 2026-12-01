@@ -571,3 +571,7 @@ select.y-set-input option {
   min-height: 0;
   overflow: hidden;
 }
+
+.y-set-repos { display: flex; flex-direction: column; gap: 4px; }
+.y-set-repo { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.y-set-repo-name { font-weight: 600; overflow-wrap: anywhere; }
