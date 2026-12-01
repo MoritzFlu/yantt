@@ -1430,3 +1430,45 @@ fn a_discarded_or_refused_clone_leaves_nothing() {
     assert!(!format!("{e:?}").contains(TOKEN));
     assert!(!fx.vault.join("y").exists());
 }
+
+#[test]
+fn a_clone_prepared_for_a_cancelled_job_is_not_kept() {
+    use std::sync::atomic::AtomicBool;
+    let (fx, _) = Fx::backup(true);
+    let url = fx.folder_remote("p3.git");
+    let opts = yantt_vcs::repo_add::Opts::default();
+    let make = |dest: &str| {
+        let spec = yantt_vcs::repo_add::AddSpec {
+            url: &url,
+            dest_rel: dest,
+            auth: None,
+            mode: yantt_vcs::Mode::Shared,
+            kind: yantt_vcs::Kind::Plain,
+            folders: None,
+        };
+        let prepared = yantt_vcs::repo_add::prepare(&fx.vault, &spec, true, &opts).unwrap();
+        super::repo_cmds::Pending {
+            prepared,
+            dest: dest.to_owned(),
+            root: fx.vault.clone(),
+        }
+    };
+    let staging = fx.vault.join(".yantt/staging");
+    let cancelled = AtomicBool::new(true);
+    assert!(!super::repo_cmds::store_pending(
+        &fx.app,
+        "x",
+        make("p3"),
+        &cancelled
+    ));
+    assert!(fx.app.git.pending.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+    let live = AtomicBool::new(false);
+    assert!(super::repo_cmds::store_pending(
+        &fx.app,
+        "y",
+        make("p4"),
+        &live
+    ));
+    assert_eq!(fx.app.git.pending.lock().unwrap().len(), 1);
+}

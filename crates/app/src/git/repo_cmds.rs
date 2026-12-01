@@ -20,9 +20,30 @@ const LOCK_WAIT: Duration = Duration::from_secs(60);
 
 /// A prepared clone and what it was prepared for.
 pub(in crate::git) struct Pending {
-    prepared: repo_add::Prepared,
-    dest: String,
-    root: PathBuf,
+    pub(in crate::git) prepared: repo_add::Prepared,
+    pub(in crate::git) dest: String,
+    pub(in crate::git) root: PathBuf,
+}
+
+/// Keeps a prepared clone for `repoFinish`, unless the job was cancelled: then
+/// the clone is dropped (its staging folder removed) and `false` returned. The
+/// flag is looked at before and after the insert, so a cancel that arrives
+/// meanwhile cannot leave a clone nobody knows about.
+pub(in crate::git) fn store_pending(
+    app: &AppState,
+    id: &str,
+    pending: Pending,
+    cancel: &AtomicBool,
+) -> bool {
+    if cancel.load(Ordering::SeqCst) {
+        return false;
+    }
+    lock(&app.git.pending).insert(id.to_owned(), pending);
+    if cancel.load(Ordering::SeqCst) {
+        drop(lock(&app.git.pending).remove(id));
+        return false;
+    }
+    true
 }
 
 /// Whether `cmd` is handled here.
@@ -183,14 +204,14 @@ fn prepare(
         let folders = prepared.folders(&opts).map_err(|e| describe(&e))?;
         let warning = prepared.warning().map(str::to_owned);
         let id = prepared.staging().id();
-        lock(&me.git.pending).insert(
-            id.clone(),
-            Pending {
-                prepared,
-                dest,
-                root,
-            },
-        );
+        let pending = Pending {
+            prepared,
+            dest,
+            root,
+        };
+        if !store_pending(&me, &id, pending, &cancel) {
+            return Err("cancelled".to_owned());
+        }
         (me.emitter())(CoreEvent::RepoPrepared {
             job,
             prepare: id,
