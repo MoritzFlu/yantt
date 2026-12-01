@@ -31,7 +31,7 @@ fn fx(files: &[(&str, &str)], answer: bool) -> Fx {
     }
     let rt = dir.path().join("rt");
     std::fs::create_dir(&rt).unwrap();
-    let app = AppState::new(dir.path().join("state/state.json"));
+    let app = AppState::isolated(dir.path().join("state/state.json"));
     app.set_runtime_dir(Some(rt.clone()));
     let log = Arc::new(Mutex::new(Vec::new()));
     let (l, weak) = (Arc::clone(&log), Arc::downgrade(&app));

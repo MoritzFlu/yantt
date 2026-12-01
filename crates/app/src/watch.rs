@@ -640,7 +640,7 @@ mod tests {
 
     fn fx() -> Fx {
         let dir = tempfile::tempdir().unwrap();
-        let app = AppState::new(dir.path().join("state/state.json"));
+        let app = AppState::isolated(dir.path().join("state/state.json"));
         let log = Arc::new(Mutex::new(Vec::new()));
         let l = Arc::clone(&log);
         app.set_emit(Arc::new(move |e| l.lock().unwrap().push(e)));

@@ -281,7 +281,7 @@ mod tests {
         }
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("n.md"), "x").unwrap();
-        let app = AppState::new(d.path().join("state/state.json"));
+        let app = AppState::isolated(d.path().join("state/state.json"));
         let (tx, rx) = mpsc::channel();
         *lock(&app.opener) = Arc::new(Slow(Mutex::new(rx)));
         let (etx, erx) = mpsc::channel();

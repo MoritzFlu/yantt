@@ -660,7 +660,7 @@ mod tests {
     use yantt_core_types::{ContentHash, Recovery};
 
     fn app(dir: &Path) -> std::sync::Arc<AppState> {
-        AppState::new(dir.join("state/state.json"))
+        AppState::isolated(dir.join("state/state.json"))
     }
 
     fn open_vault(a: &AppState, v: &Path) {
@@ -1013,10 +1013,10 @@ mod tests {
         let f = d.path().join("state/state.json");
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, "{not json").unwrap();
-        let a = AppState::new(f.clone());
+        let a = AppState::isolated(f.clone());
         assert!(a.inner.lock().unwrap().persisted.vault.is_none());
         std::fs::write(&f, r#"{"version":7,"vault":"/x","theme":null}"#).unwrap();
-        let a = AppState::new(f);
+        let a = AppState::isolated(f);
         assert!(a.inner.lock().unwrap().persisted.vault.is_none());
     }
 
@@ -1426,7 +1426,7 @@ mod layout_tests {
         for v in ["a", "b"] {
             std::fs::create_dir(d.path().join(v)).unwrap();
         }
-        let a = AppState::new(d.path().join("state/state.json"));
+        let a = AppState::isolated(d.path().join("state/state.json"));
         (d, a)
     }
 
@@ -1476,7 +1476,7 @@ mod layout_tests {
         };
         assert_eq!(layout, json!({"y": 2}));
         // A fresh app reads the file back.
-        let b = AppState::new(d.path().join("state/state.json"));
+        let b = AppState::isolated(d.path().join("state/state.json"));
         assert_eq!(get(&b).0, Some(json!({"x": 1})));
         dispatch(
             &a,
@@ -1553,7 +1553,7 @@ mod layout_tests {
     #[test]
     fn needs_a_vault() {
         let d = tempfile::tempdir().unwrap();
-        let a = AppState::new(d.path().join("state/state.json"));
+        let a = AppState::isolated(d.path().join("state/state.json"));
         assert_eq!(
             dispatch(&a, Cmd::GetLayouts).unwrap_err().kind,
             UiErrorKind::NoVault

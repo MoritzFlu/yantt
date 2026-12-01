@@ -24,7 +24,7 @@ fn vp(s: &str) -> VaultPath {
 }
 
 fn app_in(sb: &Arc<Sandbox>, respond_to_flush: bool) -> (Arc<AppState>, Log) {
-    let app = AppState::new(sb.dir.path().join("state/state.json"));
+    let app = AppState::isolated(sb.dir.path().join("state/state.json"));
     let log: Log = Arc::default();
     let (l, weak) = (Arc::clone(&log), Arc::downgrade(&app));
     app.set_emit(Arc::new(move |e| {

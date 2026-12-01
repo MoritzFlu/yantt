@@ -213,13 +213,13 @@ mod tests {
     fn vault_with(name: &str, text: &str) -> (tempfile::TempDir, std::sync::Arc<AppState>) {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(name), text).unwrap();
-        let app = AppState::new(d.path().join("state/state.json"));
+        let app = AppState::isolated(d.path().join("state/state.json"));
         (d, app)
     }
 
     #[test]
     fn unrecorded_is_external_and_never_named() {
-        let app = AppState::new(std::env::temp_dir().join("yantt-origin-test/state.json"));
+        let app = AppState::isolated(std::env::temp_dir().join("yantt-origin-test/state.json"));
         let p = VaultPath::from_rel("a.md").unwrap();
         let o = take(&app, &p, ContentHash::of(b"x"));
         assert_eq!((o.kind, o.client, o.op), (OriginKind::External, None, None));
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn lookup_needs_the_matching_disk_hash() {
-        let app = AppState::new(std::env::temp_dir().join("yantt-origin-test/state.json"));
+        let app = AppState::isolated(std::env::temp_dir().join("yantt-origin-test/state.json"));
         let p = VaultPath::from_rel("a.md").unwrap();
         let h = ContentHash::of(b"x");
         let o = ChangeOrigin {

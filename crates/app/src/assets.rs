@@ -54,7 +54,7 @@ mod tests {
     #[test]
     fn each_root_is_allowed_once_and_never_forbidden() {
         let dir = tempfile::tempdir().unwrap();
-        let app = AppState::new(dir.path().join("s.json"));
+        let app = AppState::isolated(dir.path().join("s.json"));
         let log = Arc::new(std::sync::Mutex::new(Vec::new()));
         let l = Arc::clone(&log);
         set_hook(&app, Arc::new(move |op| l.lock().unwrap().push(op)));
@@ -74,7 +74,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = dir.path().join("vault");
         std::fs::create_dir(&vault).unwrap();
-        let app = AppState::new(dir.path().join("s.json"));
+        let app = AppState::isolated(dir.path().join("s.json"));
         let log = Arc::new(std::sync::Mutex::new(Vec::new()));
         let l = Arc::clone(&log);
         set_hook(&app, Arc::new(move |op| l.lock().unwrap().push(op)));
@@ -112,7 +112,7 @@ mod tests {
 
         let app = tauri::test::mock_app();
         let scope = app.asset_protocol_scope();
-        let ops = AppState::new(root.join("s.json"));
+        let ops = AppState::isolated(root.join("s.json"));
         set_hook(
             &ops,
             Arc::new(move |ScopeOp::Allow(p)| scope.allow_directory(&p, true).unwrap()),

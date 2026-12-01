@@ -197,6 +197,13 @@ impl AppState {
         Self::with_config_dir(state_file, yantt_config::config_dir())
     }
 
+    /// Creates the state for tests: the config directory is `config/` next to the
+    /// state file, so the developer's real `~/.config/yantt` is never read.
+    pub fn isolated(state_file: PathBuf) -> Arc<Self> {
+        let config_dir = state_file.with_file_name("config");
+        Self::with_config_dir(state_file, config_dir)
+    }
+
     /// Creates the state with an explicit config directory.
     pub fn with_config_dir(state_file: PathBuf, config_dir: PathBuf) -> Arc<Self> {
         let persisted = load(&state_file);

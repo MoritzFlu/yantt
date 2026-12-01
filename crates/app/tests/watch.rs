@@ -20,7 +20,7 @@ struct Fx {
 fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
-    let app = AppState::new(state_dir.join("state.json"));
+    let app = AppState::isolated(state_dir.join("state.json"));
     let log = Arc::new(Mutex::new(Vec::new()));
     let l = Arc::clone(&log);
     app.set_emit(Arc::new(move |e| {
