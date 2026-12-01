@@ -320,6 +320,16 @@ impl Git {
         self
     }
 
+    /// The same runner without a cancel flag (for work that must finish, such as
+    /// undoing a cancelled change).
+    #[must_use]
+    pub fn uncancellable(&self) -> Self {
+        Self {
+            cancel: None,
+            ..self.clone()
+        }
+    }
+
     /// Adds an environment variable (applied last; used by tests for isolation).
     #[must_use]
     pub fn env(mut self, k: impl Into<String>, v: impl Into<String>) -> Self {

@@ -221,10 +221,43 @@ pub fn set_sparse(vault: &Path, rel: &str, git: &Git, folders: &[String]) -> Res
             return Err(VcsError::Blocked(blocked));
         }
     }
-    apply_selection(git, &folders)?;
+    // Going back must not be cancelled again: a half-done change is worse.
+    let calm = git.uncancellable();
+    let back = || -> Result<(), VcsError> {
+        let before = current.as_deref().unwrap_or(&[]);
+        apply_selection(&calm, before)?;
+        if !before.is_empty() {
+            // A change killed half-way can leave files of the new selection
+            // checked out while git still lists the old one: bring the work tree
+            // in line with the patterns.
+            literal(&calm).run(&["sparse-checkout", "reapply"], GitKind::Clone, None)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = apply_selection(git, &folders) {
+        // Cancelled or failed half-way: git may have changed some of it.
+        if e == VcsError::Cancelled {
+            // The killed git left its lock files behind (nothing else of ours
+            // runs in this repository now).
+            for l in [
+                "info/sparse-checkout.lock",
+                "index.lock",
+                "config.worktree.lock",
+            ] {
+                let _ = std::fs::remove_file(git.path().join(".git").join(l));
+            }
+        }
+        if back().is_err()
+            && let Ok(now) = current_selection(&calm)
+        {
+            // Could not go back: at least record what git has.
+            let _ = repo_add::set_entry_folders(vault, rel, now.as_deref());
+        }
+        return Err(e);
+    }
     if let Err(e) = repo_add::set_entry_folders(vault, rel, record) {
         // Keep git and .notes.toml in step: go back to what git had.
-        let _ = apply_selection(git, current.as_deref().unwrap_or(&[]));
+        let _ = back();
         return Err(e);
     }
     Ok(())
@@ -358,6 +391,73 @@ mod tests {
                 None => std::fs::remove_file(&file).unwrap(),
             }
         }
+    }
+
+    #[test]
+    fn an_ignored_folder_inside_a_dropped_folder_blocks() {
+        let f = fx();
+        set_sparse(&f.vault, "proj", &f.git, &strs(&["a", "b", "c"])).unwrap();
+        let root = f.vault.join("proj");
+        std::fs::write(root.join(".git/info/exclude"), "build/\n").unwrap();
+        std::fs::create_dir_all(root.join("b/build")).unwrap();
+        std::fs::write(root.join("b/build/out"), "o\n").unwrap();
+        let e = set_sparse(&f.vault, "proj", &f.git, &strs(&["a"])).unwrap_err();
+        match &e {
+            VcsError::Blocked(p) => assert_eq!(p, &["b/build/out".to_owned()]),
+            other => panic!("{other:?}"),
+        }
+        assert!(root.join("b/build/out").is_file() && present(&f, "b/y.md"));
+        assert_eq!(notes_folders(&f), Some(strs(&["a", "b", "c"])));
+    }
+
+    #[test]
+    fn a_change_cancelled_half_way_is_undone() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let f = fx();
+        let root = f.vault.join("proj");
+        // The first index write of the change hangs until it is cancelled.
+        let hook = root.join(".git/hooks/post-index-change");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let started = f.vault.join("started");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\n[ -e '{0}' ] && exit 0\ntouch '{0}'\nsleep 30\n",
+                started.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let git = f.git.clone().cancel_on(Arc::clone(&flag));
+        let e = std::thread::scope(|s| {
+            let h = s.spawn(|| set_sparse(&f.vault, "proj", &git, &strs(&["a", "b", "c"])));
+            while !started.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            flag.store(true, Ordering::SeqCst);
+            h.join().unwrap().unwrap_err()
+        });
+        assert_eq!(e, VcsError::Cancelled);
+        // git is back where it was, and so is .notes.toml.
+        assert_eq!(current_selection(&f.git).unwrap(), Some(strs(&["a", "c"])));
+        assert_eq!(notes_folders(&f), Some(strs(&["a", "c"])));
+        assert!(!present(&f, "b") && present(&f, "a/x.md") && present(&f, "c/z.md"));
+    }
+
+    #[test]
+    fn a_cancelled_change_changes_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let f = fx();
+        let flag = Arc::new(AtomicBool::new(false));
+        let git = f.git.clone().cancel_on(Arc::clone(&flag));
+        flag.store(true, Ordering::SeqCst);
+        let e = set_sparse(&f.vault, "proj", &git, &strs(&["a", "b", "c"])).unwrap_err();
+        assert_eq!(e, VcsError::Cancelled);
+        assert_eq!(current_selection(&f.git).unwrap(), Some(strs(&["a", "c"])));
+        assert_eq!(notes_folders(&f), Some(strs(&["a", "c"])));
+        assert!(!present(&f, "b"));
     }
 
     #[test]
