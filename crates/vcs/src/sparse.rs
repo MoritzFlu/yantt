@@ -3,7 +3,7 @@
 //! selection of an existing repository without losing local work.
 
 use crate::run::{Git, Kind as GitKind};
-use crate::{VcsError, repo_add};
+use crate::{VcsError, notes_file};
 use std::path::Path;
 
 fn cfg(m: impl Into<String>) -> VcsError {
@@ -213,7 +213,7 @@ pub fn set_sparse(vault: &Path, rel: &str, git: &Git, folders: &[String]) -> Res
     let current = current_selection(git)?;
     let record = (!folders.is_empty()).then_some(&folders[..]);
     if current.as_deref().unwrap_or(&[]) == &folders[..] {
-        return repo_add::set_entry_folders(vault, rel, record);
+        return notes_file::set_entry_folders(vault, rel, record);
     }
     if !folders.is_empty() {
         let blocked = blocked_paths(git, &folders)?;
@@ -251,11 +251,11 @@ pub fn set_sparse(vault: &Path, rel: &str, git: &Git, folders: &[String]) -> Res
             && let Ok(now) = current_selection(&calm)
         {
             // Could not go back: at least record what git has.
-            let _ = repo_add::set_entry_folders(vault, rel, now.as_deref());
+            let _ = notes_file::set_entry_folders(vault, rel, now.as_deref());
         }
         return Err(e);
     }
-    if let Err(e) = repo_add::set_entry_folders(vault, rel, record) {
+    if let Err(e) = notes_file::set_entry_folders(vault, rel, record) {
         // Keep git and .notes.toml in step: go back to what git had.
         let _ = back();
         return Err(e);

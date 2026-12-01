@@ -11,13 +11,15 @@
 //! helper through stdin (see [`crate::cred`]).
 
 use crate::cred::{self, Helper};
+use crate::notes_file::append_entry;
 use crate::repo::RepoMap;
 use crate::run::{Git, Kind as GitKind};
 use crate::sparse::{apply_selection, list_folders};
+use crate::staging::Staging;
 use crate::{Kind, Mode, VcsError, exclude};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use yantt_config::notes::{self, RepoEntry};
+use yantt_config::notes::RepoEntry;
 
 /// Options of [`add`]; the default is the production behaviour.
 #[derive(Clone)]
@@ -203,168 +205,6 @@ pub fn explain_clone_error(url: &str, e: VcsError) -> VcsError {
     e
 }
 
-/// Rewrites `<root>/.notes.toml` with `edit` (old text in, new text out) through
-/// a temp file, and checks that the result loads as a repository map; on failure
-/// the old text is restored.
-pub(crate) fn edit_notes(
-    root: &Path,
-    edit: impl FnOnce(&str) -> Result<String, String>,
-) -> Result<(), VcsError> {
-    let file = root.join(".notes.toml");
-    let old = match std::fs::read_to_string(&file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let new = edit(&old).map_err(|e| cfg(format!(".notes.toml: {e}")))?;
-    let tmp = root.join(".notes.toml.yantt-tmp");
-    std::fs::write(&tmp, &new)?;
-    std::fs::rename(&tmp, &file)?;
-    if let Err(e) = RepoMap::load(root, false) {
-        // Never leave a broken configuration behind.
-        if old.is_empty() {
-            let _ = std::fs::remove_file(&file);
-        } else {
-            std::fs::write(&file, old)?;
-        }
-        return Err(e);
-    }
-    Ok(())
-}
-
-/// Appends a `[[repo]]` table to `<root>/.notes.toml` (see [`edit_notes`]).
-pub(crate) fn append_entry(root: &Path, entry: &RepoEntry) -> Result<(), VcsError> {
-    edit_notes(root, |t| notes::append_repo(t, entry))
-}
-
-/// Records the folder selection of the repository `rel` in `.notes.toml`
-/// (`None`: everything; see [`edit_notes`]).
-///
-/// # Errors
-/// No such entry, an unwritable file or a result that does not load.
-pub fn set_entry_folders(
-    root: &Path,
-    rel: &str,
-    folders: Option<&[String]>,
-) -> Result<(), VcsError> {
-    edit_notes(root, |t| notes::set_repo_folders(t, rel, folders))
-}
-
-/// Staging folders live below `<vault>/.yantt/staging/`.
-pub const STAGING_DIR: &str = ".yantt/staging";
-const MARKER: &str = ".yantt-staging";
-const CLONE_DIR: &str = "repo";
-
-/// A staging folder of ours: `<vault>/.yantt/staging/repo-<id>/` with a marker
-/// file and the clone in `repo/`.
-#[derive(Debug)]
-pub struct Staging {
-    dir: PathBuf,
-}
-
-fn new_id() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!(
-        "{:x}{:x}{:x}",
-        t,
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-impl Staging {
-    /// Creates a fresh staging folder with its marker.
-    ///
-    /// # Errors
-    /// File system errors.
-    pub fn create(vault: &Path) -> Result<Self, VcsError> {
-        let base = vault.join(STAGING_DIR);
-        std::fs::create_dir_all(&base)?;
-        let dir = base.join(format!("repo-{}", new_id()));
-        std::fs::create_dir(&dir)?;
-        std::fs::write(dir.join(MARKER), "yantt staging folder: safe to delete\n")?;
-        Ok(Self { dir })
-    }
-
-    /// Opens the staging folder of an id from [`Staging::id`].
-    ///
-    /// # Errors
-    /// A malformed id, or no such staging folder of ours.
-    pub fn open(vault: &Path, id: &str) -> Result<Self, VcsError> {
-        if !valid_id(id) {
-            return Err(cfg("bad staging id"));
-        }
-        let dir = vault.join(STAGING_DIR).join(format!("repo-{id}"));
-        if !is_ours(&dir) {
-            return Err(cfg("no such staging folder"));
-        }
-        Ok(Self { dir })
-    }
-
-    /// The id to hand to the caller (see [`Staging::open`]).
-    pub fn id(&self) -> String {
-        self.dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_prefix("repo-"))
-            .unwrap_or_default()
-            .to_owned()
-    }
-
-    /// Where the clone goes.
-    pub fn clone_dir(&self) -> PathBuf {
-        self.dir.join(CLONE_DIR)
-    }
-
-    /// Removes the staging folder, after checking again that it is ours.
-    pub fn remove(self) {
-        remove_ours(&self.dir);
-    }
-}
-
-/// A real directory (no symlink) that holds our marker file.
-fn is_ours(dir: &Path) -> bool {
-    let is_dir = dir
-        .symlink_metadata()
-        .map(|m| m.file_type().is_dir())
-        .unwrap_or(false);
-    is_dir
-        && dir
-            .join(MARKER)
-            .symlink_metadata()
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false)
-}
-
-fn remove_ours(dir: &Path) {
-    if is_ours(dir) {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-/// Removes every staging folder of ours (those with the marker): leftovers of a
-/// crashed run. Folders without the marker are left alone.
-pub fn sweep_staging(vault: &Path) {
-    let base = vault.join(STAGING_DIR);
-    let Ok(rd) = std::fs::read_dir(&base) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let is_staging = e.file_name().to_string_lossy().starts_with("repo-");
-        if is_staging {
-            remove_ours(&e.path());
-        }
-    }
-}
-
 /// `rename(from, to)` that never replaces an existing `to`.
 fn rename_noreplace(from: &Path, to: &Path) -> Result<(), VcsError> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -479,7 +319,7 @@ impl Prepared {
 
 impl Drop for Prepared {
     fn drop(&mut self) {
-        remove_ours(&self.staging.dir);
+        self.staging.remove_in_place();
     }
 }
 
@@ -663,6 +503,7 @@ pub fn add(vault: &Path, spec: &AddSpec, opts: &Opts) -> Result<Added, VcsError>
 mod tests {
     use super::*;
     use crate::ops::Repo;
+    use crate::staging::STAGING_DIR;
     use crate::test_util::Sandbox;
 
     struct Fx {
@@ -827,24 +668,6 @@ mod tests {
     }
 
     #[test]
-    fn sweep_removes_only_marked_staging_folders() {
-        let f = fx();
-        let mine = Staging::create(&f.vault).unwrap();
-        let theirs = f.vault.join(STAGING_DIR).join("repo-unmarked");
-        std::fs::create_dir_all(&theirs).unwrap();
-        std::fs::write(theirs.join("data"), "x").unwrap();
-        let other = f.vault.join(STAGING_DIR).join("notes");
-        std::fs::create_dir_all(&other).unwrap();
-        let dir = mine.clone_dir().parent().unwrap().to_path_buf();
-        sweep_staging(&f.vault);
-        assert!(!dir.exists());
-        assert!(theirs.join("data").is_file());
-        assert!(other.is_dir());
-        assert!(Staging::open(&f.vault, "../x").is_err());
-        let _ = &f.sb;
-    }
-
-    #[test]
     fn folders_are_recorded_and_changed_with_comments_kept() {
         let f = fx();
         std::fs::write(f.vault.join(".notes.toml"), "# mine\n").unwrap();
@@ -856,11 +679,11 @@ mod tests {
         assert!(text.starts_with("# mine\n"), "{text}");
         let map = RepoMap::load(&f.vault, false).unwrap();
         assert_eq!(map.repos()[0].folders.as_deref(), Some(&folders[..]));
-        set_entry_folders(&f.vault, "proj", None).unwrap();
+        crate::notes_file::set_entry_folders(&f.vault, "proj", None).unwrap();
         let text = std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap();
         assert!(text.starts_with("# mine\n") && !text.contains("folders"));
         // An unknown entry: refused, file unchanged.
-        assert!(set_entry_folders(&f.vault, "nope", Some(&folders)).is_err());
+        assert!(crate::notes_file::set_entry_folders(&f.vault, "nope", Some(&folders)).is_err());
         assert_eq!(
             std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap(),
             text
@@ -1069,29 +892,6 @@ mod tests {
         };
         assert!(finish(&f.vault, p, &spec, &f.opts).is_err());
         assert!(!f.vault.join("x").exists());
-        assert!(!f.vault.join(".notes.toml").exists());
-    }
-
-    #[test]
-    fn a_failed_notes_edit_restores_the_file_as_it_was() {
-        let f = fx();
-        let old = "# mine\n[todo]\ndir = \"t\"\n";
-        std::fs::write(f.vault.join(".notes.toml"), old).unwrap();
-        // Valid TOML, but not a repository map: the old text must come back.
-        let e = edit_notes(&f.vault, |t| {
-            Ok(format!("{t}[[repo]]\npath = \"nope\"\nmode = \"shared\"\n"))
-        });
-        assert!(e.is_err());
-        assert_eq!(
-            std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap(),
-            old
-        );
-        // Without a file before, none remains.
-        std::fs::remove_file(f.vault.join(".notes.toml")).unwrap();
-        let e = edit_notes(&f.vault, |t| {
-            Ok(format!("{t}[[repo]]\npath = \"nope\"\nmode = \"shared\"\n"))
-        });
-        assert!(e.is_err());
         assert!(!f.vault.join(".notes.toml").exists());
     }
 

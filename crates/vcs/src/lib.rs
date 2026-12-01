@@ -8,12 +8,14 @@
 
 pub mod cred;
 pub mod exclude;
+pub mod notes_file;
 pub mod ops;
 pub mod overleaf;
 pub mod repo;
 pub mod repo_add;
 pub mod run;
 pub mod sparse;
+pub mod staging;
 pub mod status;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;

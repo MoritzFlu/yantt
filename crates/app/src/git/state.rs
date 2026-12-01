@@ -349,7 +349,7 @@ pub(super) fn ensure_map(app: &AppState) {
     let mut swept = lock(&app.git.swept);
     if swept.as_deref() != Some(root.as_path()) {
         lock(&app.git.pending).clear();
-        yantt_vcs::repo_add::sweep_staging(&root);
+        yantt_vcs::staging::sweep_staging(&root);
         *swept = Some(root);
     }
 }
