@@ -340,6 +340,10 @@ mod tests {
         });
         let r = test_zotero(&m.url);
         assert!(!r.ok);
-        assert!(r.message.contains("Better BibTeX is not installed"), "{}", r.message);
+        assert!(
+            r.message.contains("Better BibTeX is not installed"),
+            "{}",
+            r.message
+        );
     }
 }

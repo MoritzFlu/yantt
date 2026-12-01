@@ -960,7 +960,10 @@ mod tests {
         };
         let sock = std::ffi::OsString::from("/run/user/1000/gcr/ssh");
         let e = explain_clone_error_with("git@h:x", g(), Some(&sock)).to_string();
-        assert!(e.contains("using the agent at /run/user/1000/gcr/ssh"), "{e}");
+        assert!(
+            e.contains("using the agent at /run/user/1000/gcr/ssh"),
+            "{e}"
+        );
         let e = explain_clone_error_with("git@h:x", g(), None).to_string();
         assert!(e.contains("no ssh agent (SSH_AUTH_SOCK not set)"), "{e}");
     }
