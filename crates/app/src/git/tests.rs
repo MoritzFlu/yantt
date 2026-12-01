@@ -1016,8 +1016,7 @@ fn late_flush_answers_are_ignored() {
     // The answer arrives too late, and an unknown id never was asked for.
     fx.dispatch(Cmd::GitFlushDone { id }).unwrap();
     fx.dispatch(Cmd::GitFlushDone { id: 4242 }).unwrap();
-    let f = lock(&fx.app.git.flushed);
-    assert!(f.done.is_empty() && f.pending.is_empty());
+    assert!(fx.app.git.flushes.is_idle());
 }
 
 #[test]

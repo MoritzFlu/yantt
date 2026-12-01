@@ -92,22 +92,13 @@ impl HostState {
     }
 }
 
-/// Flush requests that wait for the UI: only an answer to a pending id counts, so
-/// a late answer (after the timeout) is dropped and nothing piles up.
-#[derive(Default)]
-pub(super) struct Flushes {
-    pub(super) pending: HashSet<u64>,
-    pub(super) done: HashSet<u64>,
-}
-
 /// Git state of the application.
 pub struct GitHost {
     pub(super) st: Mutex<HostState>,
     /// Held by the running operation; operations never wait for each other.
     pub(super) op_lock: Mutex<()>,
-    pub(super) flushed: Mutex<Flushes>,
-    pub(super) flushed_cv: Condvar,
-    pub(super) next_flush: AtomicU64,
+    /// Flush requests that wait for the UI before an operation.
+    pub(super) flushes: crate::flush_gate::FlushGate,
     pub(super) flush_timeout: Mutex<Duration>,
     pub(super) factory: Mutex<Option<GitFactory>>,
     /// Test override of the Overleaf options (helper, URL allowlist).
@@ -129,9 +120,7 @@ impl Default for GitHost {
         Self {
             st: Mutex::default(),
             op_lock: Mutex::new(()),
-            flushed: Mutex::default(),
-            flushed_cv: Condvar::new(),
-            next_flush: AtomicU64::new(1),
+            flushes: crate::flush_gate::FlushGate::default(),
             flush_timeout: Mutex::new(FLUSH_TIMEOUT),
             factory: Mutex::default(),
             overleaf: Mutex::default(),

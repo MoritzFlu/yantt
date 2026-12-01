@@ -13,6 +13,7 @@ mod displaced;
 mod drop_cmds;
 mod export_bib;
 mod export_pandoc;
+mod flush_gate;
 mod fs_cmds;
 pub mod git;
 pub mod index_cmds;

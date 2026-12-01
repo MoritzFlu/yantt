@@ -4,10 +4,9 @@
 //! The Rust side only asks (`flushRequested`) and waits for `flushDone`; the flush
 //! itself is the one the close button runs.
 
-use crate::state::{AppState, lock};
-use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex};
+use crate::flush_gate::FlushGate;
+use crate::state::AppState;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use yantt_core_types::CoreEvent;
 
@@ -15,29 +14,16 @@ use yantt_core_types::CoreEvent;
 /// whose save is slow is journaled rather than abandoned.
 pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(6);
 
-/// Pending and answered flush requests of this process.
+/// The end-of-session flush of this process.
 #[derive(Default)]
-pub struct FlushGate {
-    next: AtomicU64,
-    state: Mutex<Gate>,
-    cv: Condvar,
+pub struct Session {
+    gate: FlushGate,
     ending: AtomicBool,
-}
-
-#[derive(Default)]
-struct Gate {
-    pending: BTreeSet<u64>,
-    done: BTreeSet<u64>,
 }
 
 /// Records the UI's answer to `flushRequested { id }`.
 pub fn flush_done(app: &AppState, id: u64) {
-    let gate = &app.flush_gate;
-    let mut g = lock(&gate.state);
-    if g.pending.contains(&id) {
-        g.done.insert(id);
-        gate.cv.notify_all();
-    }
+    app.session_end.gate.answer(id);
 }
 
 /// Asks the UI to flush all open notes and waits for it. Returns false when the
@@ -45,21 +31,13 @@ pub fn flush_done(app: &AppState, id: u64) {
 /// the UI got to write it). Starts at most once: a second call while the session
 /// is ending returns `None` at once.
 pub fn end_session_flush(app: &AppState, timeout: Duration) -> Option<bool> {
-    let gate = &app.flush_gate;
-    if gate.ending.swap(true, Ordering::SeqCst) {
+    let s = &app.session_end;
+    if s.ending.swap(true, Ordering::SeqCst) {
         return None;
     }
-    let id = gate.next.fetch_add(1, Ordering::SeqCst);
-    lock(&gate.state).pending.insert(id);
+    let id = s.gate.request();
     (app.emitter())(CoreEvent::FlushRequested { id });
-    let (mut g, res) = gate
-        .cv
-        .wait_timeout_while(lock(&gate.state), timeout, |g| !g.done.contains(&id))
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    g.pending.remove(&id);
-    g.done.remove(&id);
-    drop(g);
-    if res.timed_out() {
+    if !s.gate.wait(id, timeout) {
         eprintln!(
             "yantt: the editor did not confirm the flush within {} s; exiting",
             timeout.as_secs()
@@ -97,7 +75,8 @@ pub fn install_signals(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use crate::state::lock;
+    use std::sync::{Arc, Mutex};
 
     fn state() -> (tempfile::TempDir, Arc<AppState>) {
         let d = tempfile::tempdir().unwrap();
@@ -152,6 +131,6 @@ mod tests {
     fn an_unknown_answer_is_ignored() {
         let (_d, st) = state();
         flush_done(&st, 99);
-        assert!(lock(&st.flush_gate.state).done.is_empty());
+        assert!(st.session_end.gate.is_idle());
     }
 }

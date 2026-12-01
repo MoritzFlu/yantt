@@ -36,7 +36,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yantt_core_types::{
     ChangeOrigin, Cmd, ContentHash, CoreEvent, DocId, GitRepoState, OriginKind, ReplayOutcome,

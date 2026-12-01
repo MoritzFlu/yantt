@@ -127,22 +127,13 @@ pub(super) fn flush(app: &AppState, key: &str) -> Result<(), UiError> {
     if open_docs_under(app, key).is_empty() {
         return Ok(());
     }
-    let host = &app.git;
-    let id = host.next_flush.fetch_add(1, Ordering::SeqCst);
-    lock(&host.flushed).pending.insert(id);
+    let id = app.git.flushes.request();
     (app.emitter())(CoreEvent::GitFlushRequest {
         root: key.to_owned(),
         id,
     });
-    let timeout = *lock(&host.flush_timeout);
-    let (mut done, res) = host
-        .flushed_cv
-        .wait_timeout_while(lock(&host.flushed), timeout, |f| !f.done.contains(&id))
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    done.pending.remove(&id);
-    done.done.remove(&id);
-    drop(done);
-    if res.timed_out() {
+    let timeout = *lock(&app.git.flush_timeout);
+    if !app.git.flushes.wait(id, timeout) {
         return Err(err(
             UiErrorKind::Busy,
             "the editor did not save in time; the git operation was abandoned",
@@ -152,11 +143,7 @@ pub(super) fn flush(app: &AppState, key: &str) -> Result<(), UiError> {
 }
 
 pub(super) fn flush_done(app: &AppState, id: u64) {
-    let mut f = lock(&app.git.flushed);
-    if f.pending.contains(&id) {
-        f.done.insert(id);
-        app.git.flushed_cv.notify_all();
-    }
+    app.git.flushes.answer(id);
 }
 
 pub(super) fn replay(app: &AppState, q: QueuedSave) -> ReplayOutcome {
