@@ -406,6 +406,32 @@ commits with the user's message and pushes; a 403 explains that git integration 
 premium feature of the project owner's plan. Messages of `overleaf add` and the push
 are assembled in `vcs::overleaf`.
 
+**Adding a repository (repo dialog).** `vcs::repo_add` generalises the Overleaf add
+(which is now a wrapper): `prepare` clones into a marked staging folder
+`<vault>/.yantt/staging/repo-<id>/` (the managed exclude block always lists `/.yantt/`, the
+watcher ignores `.yantt`), `Prepared::select` applies the folder selection and checks
+out (the long download, no lock), `finish` excludes the destination from the vault's
+backup, renames the clone there with `RENAME_NOREPLACE` (an existing destination is
+never touched) and appends the `[[repo]]` entry; any failure undoes exactly that and
+removes only the staging folder (marker checked again before `remove_dir_all`; a sweep
+at start removes leftovers). Folder selection: `clone --filter=blob:none --no-checkout
+--sparse`, top-level folders from `ls-tree -d HEAD` (trees only), `sparse-checkout set
+--cone`, `checkout`; no selection is `sparse-checkout disable`. `sparse::set_sparse` changes
+it later and refuses to drop folders that hold modified, untracked or ignored files
+(`VcsError::Blocked`, paths listed). In a sparse repository the backup commit uses
+`add -A --sparse`: plain `add -A` fails on an untracked file outside the cone, and
+`--sparse` stages no deletion of the files that are not in the work tree (D124). `.notes.toml` is edited
+with `toml_edit` (`config::notes::append_repo`, `set_repo_folders`): comments and other
+tables stay as they were; `folders = [...]` records the selection. Tokens: an https
+address plus a token goes to a credential helper scoped to that repository URL
+(`cred::Target`, `credential.<url>.helper` and `useHttpPath`), on stdin only; ssh uses the
+user's agent (BatchMode: no passphrase prompts; failures say `ssh-add` or "connect once").
+Only https, http, ssh, git, file, `user@host:path` and absolute paths are accepted as
+addresses (never `ext::`). In the app the two steps are cancellable runner tasks
+(`Runner::submit_task`, kill of the git process group via `Git::cancel_on`); results
+arrive as the events `repoPrepared` and `repoAdded`; only the placement holds the git
+operation lock; `repoSetFolders` runs gated like a pull.
+
 **Provenance.** Every `DocChanged` carries a `ChangeOrigin` (`local`, `socket` with
 client and operation, `git` with the operation, or `external`; an unknown writer is
 never named). The writer records its origin just before the watcher's handler looks at
