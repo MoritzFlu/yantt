@@ -57,8 +57,9 @@ want, nothing else.
   colours you define in `.notes.toml`), `Ctrl+Alt+K` quick add (`@group #status !today ^fri`),
   "3 today" in the status pill, `[status:: …]` chips in the todo files, `yantt todo` for agents.
 - Tray icon (StatusNotifier trays such as KDE): closing the window saves your notes and hides it
-  to the tray; the menu runs palette commands listed as `[[tray.items]]` in `config.toml`. Without
-  a tray, or with `tray.close_to_tray = false`, closing quits; a second launch shows the window.
+  to the tray; left click shows it again, the right-click menu runs palette commands listed as
+  `[[tray.items]]` in `config.toml`. Without a tray, or with `tray.close_to_tray = false`,
+  closing quits; a second launch shows the window.
 - Text colour: "Format: Text Colour…" wraps the selection in `<span style="color:red">…</span>`
   (red, orange, yellow, green, blue, purple, gray; plain HTML, readable in any Markdown tool);
   "Format: Highlight" wraps in `==…==`.

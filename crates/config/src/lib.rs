@@ -448,11 +448,12 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # [terminal]
 # claude = "/usr/local/bin/claude"
 
-# Tray icon. Closing the window hides it to the tray; click the icon (or use
-# "Show") to bring it back. Only used when the desktop has a tray; without one,
-# closing the window quits as usual. The menu entries run palette commands (such
-# as notes.capture, tasks.add, notes.newDaily, notes.newFromTemplate); the
-# defaults are the two below, and listing any [[tray.items]] replaces them:
+# Tray icon. Closing the window hides it to the tray; left-click the icon
+# (or use "Show") to bring it back; right-click opens the menu. Only used when
+# the desktop has a tray; without one, closing the window quits as usual. The
+# menu entries run palette commands (such as notes.capture, tasks.add,
+# notes.newDaily, notes.newFromTemplate); the defaults are the two below, and
+# listing any [[tray.items]] replaces them:
 # [tray]
 # enabled = true
 # close_to_tray = true

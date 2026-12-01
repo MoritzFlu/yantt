@@ -25,6 +25,9 @@ tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
 tauri = { version = "2.12.7", features = ["protocol-asset", "tray-icon"] }
+# Selects the D-Bus tray backend (left click reaches the app) in tauri's own
+# tray-icon; must stay the version tauri uses, or tauri silently keeps libappindicator.
+tray-icon = { version = "0.25.1", default-features = false, features = ["ksni"] }
 dbus = "0.9.12"
 signal-hook = "0.3.18"
 tauri-plugin-dialog = "2.8.4"

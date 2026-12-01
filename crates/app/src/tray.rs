@@ -335,8 +335,7 @@ fn plan(cfg: &TrayConfig, host_present: bool, exists: bool) -> Plan {
     }
 }
 
-/// The menu of the icon, kept to change its items in place (the Linux backend
-/// cannot replace a menu once set) and to register the menu handler only once.
+/// The menu of the icon, kept to change its items in place and to register the menu handler only once.
 struct TrayMenu<R: Runtime> {
     built: Mutex<Option<(Menu<R>, Vec<MenuEntry>)>>,
 }
@@ -439,9 +438,9 @@ fn create<R: Runtime>(app: &AppHandle<R>, cfg: &TrayConfig) -> tauri::Result<()>
     let menu = build_menu(app, &entries)?;
     let mut b = TrayIconBuilder::<R>::with_id(TRAY_ID)
         .menu(&menu)
+        .title("YANTT")
         .tooltip("YANTT")
-        // Where the platform supports it, a left click shows the window and the
-        // menu is for the right click. The Linux backend ignores both.
+        // A left click shows the window; the menu is for the right click.
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, ev| {
             if let TrayIconEvent::Click {
