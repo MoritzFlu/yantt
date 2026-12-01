@@ -195,7 +195,7 @@ pub fn run_process_cancel(
     let mut timed_out = false;
     let mut cancelled = false;
     let code = loop {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
             cancelled = true;
             kill_group(&child);
             let _ = child.kill();
@@ -537,7 +537,7 @@ mod tests {
         let f2 = Arc::clone(&flag);
         let t = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
-            f2.store(true, Ordering::Relaxed);
+            f2.store(true, Ordering::SeqCst);
         });
         let mut c = Command::new("sh");
         c.args(["-c", "sleep 30 & sleep 30"]);

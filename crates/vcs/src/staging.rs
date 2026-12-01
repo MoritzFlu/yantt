@@ -30,7 +30,7 @@ fn new_id() -> String {
         "{:x}{:x}{:x}",
         t,
         std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
+        N.fetch_add(1, Ordering::SeqCst)
     )
 }
 

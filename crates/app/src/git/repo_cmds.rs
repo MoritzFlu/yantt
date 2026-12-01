@@ -62,6 +62,11 @@ fn ui(kind: UiErrorKind, m: impl Into<String>) -> UiError {
     err(kind, m)
 }
 
+/// The message of a failed job.
+fn msg(e: VcsError) -> String {
+    yantt_ops::git::describe(&e)
+}
+
 fn vcs_ui(e: &VcsError) -> UiError {
     let kind = match e {
         VcsError::Io(_) | VcsError::Spawn(_) => UiErrorKind::Io,
@@ -107,8 +112,9 @@ fn submit(
     Ok(Reply::JobStarted { id })
 }
 
-/// Waits for the operation lock (other git operations never wait for each
-/// other, a job may).
+/// Waits up to [`LOCK_WAIT`] for the operation lock, giving up when `cancel` is
+/// raised. Ordinary git operations fail at once when another one runs; a job
+/// that has already done its download may wait for its turn instead.
 fn wait_op_lock<'a>(
     app: &'a AppState,
     cancel: &AtomicBool,
@@ -199,9 +205,8 @@ fn prepare(
             kind: yantt_vcs::Kind::Plain,
             folders: None,
         };
-        let describe = |e: &VcsError| yantt_ops::git::describe(e);
-        let prepared = repo_add::prepare(&root, &spec, true, &opts).map_err(|e| describe(&e))?;
-        let folders = prepared.folders(&opts).map_err(|e| describe(&e))?;
+        let prepared = repo_add::prepare(&root, &spec, true, &opts).map_err(msg)?;
+        let folders = prepared.folders(&opts).map_err(msg)?;
         let warning = prepared.warning().map(str::to_owned);
         let id = prepared.staging().id();
         let pending = Pending {
@@ -244,16 +249,12 @@ fn finish(
             "this clone is gone: start adding the repository again",
         ));
     };
-    let mode = match mode {
-        GitMode::Backup => Mode::Backup,
-        GitMode::Shared => Mode::Shared,
-    };
+    let mode = Mode::from(mode);
     submit(app, &format!("Add {dest}"), move |job, cancel| {
-        let describe = |e: &VcsError| yantt_ops::git::describe(e);
         let opts = add_opts(&me, &cancel);
         let folders = (!folders.is_empty()).then_some(&folders[..]);
         // The download: no lock, the vault is not touched.
-        prepared.select(folders, &opts).map_err(|e| describe(&e))?;
+        prepared.select(folders, &opts).map_err(msg)?;
         if cancel.load(Ordering::SeqCst) {
             return Err("cancelled".to_owned());
         }
@@ -266,7 +267,7 @@ fn finish(
         let guard = wait_op_lock(&me, &cancel)?;
         let added = repo_add::finish(&root, prepared, &spec, &opts);
         drop(guard);
-        let added = added.map_err(|e| describe(&e))?;
+        let added = added.map_err(msg)?;
         reload_map(&me);
         refresh_status(&me);
         if let Some(message) = added.warning {

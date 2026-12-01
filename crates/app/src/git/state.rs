@@ -112,9 +112,12 @@ pub struct GitHost {
     pub(super) factory: Mutex<Option<GitFactory>>,
     /// Test override of the Overleaf options (helper, URL allowlist).
     pub(super) overleaf: Mutex<Option<yantt_vcs::overleaf::Opts>>,
-    /// Clones waiting in a staging folder for `repoFinish` (by staging id).
+    /// Clones waiting in a staging folder for `repoFinish` (by staging id). They
+    /// belong to one vault: [`ensure_map`] clears them when another vault is
+    /// opened (the staging folders go with them).
     pub(super) pending: Mutex<std::collections::HashMap<String, super::repo_cmds::Pending>>,
-    /// The vault whose staging folders were swept.
+    /// The vault whose leftover staging folders were swept (once per vault, by
+    /// [`ensure_map`], before the first repository command of it).
     pub(super) swept: Mutex<Option<PathBuf>>,
     pub(super) activity: Mutex<Option<Instant>>,
     pub(super) epoch: AtomicU64,

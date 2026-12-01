@@ -81,6 +81,26 @@ pub enum RepoMode {
     Shared,
 }
 
+impl RepoMode {
+    /// The spelling in `.notes.toml` (what `serde` accepts).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Backup => "backup",
+            Self::Shared => "shared",
+        }
+    }
+}
+
+impl From<yantt_core_types::GitMode> for RepoMode {
+    fn from(m: yantt_core_types::GitMode) -> Self {
+        match m {
+            yantt_core_types::GitMode::Backup => Self::Backup,
+            yantt_core_types::GitMode::Shared => Self::Shared,
+        }
+    }
+}
+
 /// Where a repository comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -90,6 +110,17 @@ pub enum RepoKind {
     Plain,
     /// An Overleaf git-bridge clone.
     Overleaf,
+}
+
+impl RepoKind {
+    /// The spelling in `.notes.toml` (what `serde` accepts).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Overleaf => "overleaf",
+        }
+    }
 }
 
 /// One `[[repo]]` entry as written.
@@ -130,20 +161,6 @@ struct RawFile {
 
 const NOTES_ID: &str = NOTES_FILE;
 
-fn mode_str(m: RepoMode) -> &'static str {
-    match m {
-        RepoMode::Backup => "backup",
-        RepoMode::Shared => "shared",
-    }
-}
-
-fn kind_str(k: RepoKind) -> &'static str {
-    match k {
-        RepoKind::Plain => "plain",
-        RepoKind::Overleaf => "overleaf",
-    }
-}
-
 fn folders_array(f: &[String]) -> toml_edit::Array {
     f.iter().map(String::as_str).collect()
 }
@@ -168,8 +185,8 @@ pub fn append_repo(text: &str, entry: &RepoEntry) -> Result<String, String> {
     }
     let mut t = toml_edit::Table::new();
     t.insert("path", toml_edit::value(entry.path.as_str()));
-    t.insert("mode", toml_edit::value(mode_str(entry.mode)));
-    t.insert("kind", toml_edit::value(kind_str(entry.kind)));
+    t.insert("mode", toml_edit::value(entry.mode.as_str()));
+    t.insert("kind", toml_edit::value(entry.kind.as_str()));
     if let Some(f) = &entry.folders {
         t.insert("folders", toml_edit::value(folders_array(f)));
     }
@@ -647,5 +664,27 @@ key = "a"
         assert_eq!(parse(&new).unwrap().repos[0].folders, None);
         assert!(set_repo_folders(&new, "zzz", None).is_err());
         assert!(set_repo_folders("", "a", None).is_err());
+    }
+
+    #[test]
+    fn spellings_are_the_ones_serde_reads() {
+        for m in [RepoMode::Backup, RepoMode::Shared] {
+            let text = format!("[[repo]]\npath = \"p\"\nmode = \"{}\"\n", m.as_str());
+            assert_eq!(parse(&text).unwrap().repos[0].mode, m);
+        }
+        for k in [RepoKind::Plain, RepoKind::Overleaf] {
+            let text = format!(
+                "[[repo]]\npath = \"p\"\nmode = \"shared\"\nkind = \"{}\"\n",
+                k.as_str()
+            );
+            assert_eq!(parse(&text).unwrap().repos[0].kind, k);
+        }
+    }
+
+    #[test]
+    fn git_modes_convert() {
+        use yantt_core_types::GitMode;
+        assert_eq!(RepoMode::from(GitMode::Backup), RepoMode::Backup);
+        assert_eq!(RepoMode::from(GitMode::Shared), RepoMode::Shared);
     }
 }
