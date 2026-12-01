@@ -286,16 +286,17 @@
   width: 12px;
   height: 12px;
 }
-/* Side groups (no editor): a 28 px header, small caps, instead of pill tabs. */
-.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) {
+/* Side panels (Explorer, Context, Terminal) get small uppercase tabs. The main area is told apart by its
+   tabs, which are always in the DOM; the shown panel is not (a Settings tab hid the notes). */
+.dockview-theme-yantt .dv-groupview:not(:has(.dv-tab:is([data-tab-panel-id^="editor:"], [data-tab-panel-id^="textfile:"], [data-tab-panel-id="settings"], [data-tab-panel-id="command-output"], [data-tab-panel-id="welcome"]))) {
   --dv-activegroup-visiblepanel-tab-background-color: transparent;
   --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
 }
-.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tabs-and-actions-container {
+.dockview-theme-yantt .dv-groupview:not(:has(.dv-tab:is([data-tab-panel-id^="editor:"], [data-tab-panel-id^="textfile:"], [data-tab-panel-id="settings"], [data-tab-panel-id="command-output"], [data-tab-panel-id="welcome"]))) .dv-tabs-and-actions-container {
   height: 28px;
   padding: 0 6px;
 }
-.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab {
+.dockview-theme-yantt .dv-groupview:not(:has(.dv-tab:is([data-tab-panel-id^="editor:"], [data-tab-panel-id^="textfile:"], [data-tab-panel-id="settings"], [data-tab-panel-id="command-output"], [data-tab-panel-id="welcome"]))) .dv-tab {
   height: 24px;
   padding: 0 6px;
   background: transparent;
@@ -306,14 +307,14 @@
   letter-spacing: 0.03em;
 }
 /* No close button on side tabs (it only took room: the strip would hide tabs behind a chevron). */
-.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab .dv-default-tab-action {
+.dockview-theme-yantt .dv-groupview:not(:has(.dv-tab:is([data-tab-panel-id^="editor:"], [data-tab-panel-id^="textfile:"], [data-tab-panel-id="settings"], [data-tab-panel-id="command-output"], [data-tab-panel-id="welcome"]))) .dv-tab .dv-default-tab-action {
   display: none;
 }
-.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab {
+.dockview-theme-yantt .dv-groupview:not(:has(.dv-tab:is([data-tab-panel-id^="editor:"], [data-tab-panel-id^="textfile:"], [data-tab-panel-id="settings"], [data-tab-panel-id="command-output"], [data-tab-panel-id="welcome"]))) .dv-tab {
   padding: 0 5px;
   font-size: 10.5px;
 }
-.dockview-theme-yantt .dv-groupview:not(:has(.y-editor-panel, .y-welcome)) .dv-tab.dv-active-tab {
+.dockview-theme-yantt .dv-groupview:not(:has(.dv-tab:is([data-tab-panel-id^="editor:"], [data-tab-panel-id^="textfile:"], [data-tab-panel-id="settings"], [data-tab-panel-id="command-output"], [data-tab-panel-id="welcome"]))) .dv-tab.dv-active-tab {
   background: transparent;
   color: var(--y-ui-fg);
 }
