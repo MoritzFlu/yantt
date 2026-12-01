@@ -4,8 +4,10 @@ import { commands } from "../registry";
 import { getDockApi } from "../shell/api";
 import { ensurePanel } from "../shell/dock";
 import { showModal } from "../shell/overlay";
+import { openQuickInput } from "../shell/quickinput";
 import { toast, toastError } from "../shell/toast";
 import { gitAbortMerge, gitCompleteMerge, gitFetch, gitPull, gitPush } from "./actions";
+import { addRepositoryFlow, editFoldersFlow } from "./repodialog";
 import { enableBackupFlow } from "./setup";
 import { splitError } from "./text";
 import { gitStore, upstreamName } from "./store";
@@ -119,6 +121,40 @@ const inConflict = (): boolean => {
 };
 const mergeReady = (): boolean => !!gitStore().repos().find((r) => r.merging && r.conflicts.length === 0);
 
+/** Repositories whose folders can be selected: the nested plain ones (not the notes folder, not Overleaf). */
+export const sparseRepos = (): GitRepoState[] => gitStore().repos().filter((r) => r.root !== "" && r.kind === "plain");
+
+/** The repository "Edit Folder Selection" acts on: the active note's if it has one, the only one, else the user picks. */
+export function chooseSparseRepo(pick: (repos: GitRepoState[]) => Promise<GitRepoState | null> = pickRepoFromList): Promise<GitRepoState | null> {
+  const all = sparseRepos();
+  if (all.length <= 1) return Promise.resolve(all[0] ?? null);
+  const t = targetRepo();
+  const mine = t && all.find((r) => r.root === t.root);
+  return mine ? Promise.resolve(mine) : pick(all);
+}
+
+function pickRepoFromList(repos: GitRepoState[]): Promise<GitRepoState | null> {
+  return new Promise((resolve) => {
+    let picked = false;
+    const close = openQuickInput({
+      placeholder: "Repository",
+      items: () => repos.map((r) => ({ id: r.root, label: r.root, data: r })),
+      onPick: (item) => {
+        picked = true;
+        resolve(item.data as GitRepoState);
+      },
+    });
+    void close;
+    // Escape closes the box without a pick.
+    const check = setInterval(() => {
+      if (!document.querySelector(".y-qi-backdrop")) {
+        clearInterval(check);
+        if (!picked) resolve(null);
+      }
+    }, 100);
+  });
+}
+
 let registered = false;
 
 /** Registers the Git commands (idempotent). */
@@ -155,6 +191,11 @@ export function registerGitCommands(): void {
     if (e) toastError(`Backup not enabled: ${splitError(e).sentence}`);
     else toast("Backup enabled: changes are committed after 5 minutes idle");
   }, () => gitStore().vaultRepo()?.mode !== "backup");
+  reg("git.addRepo", "Git: Add Repository…", () => addRepositoryFlow());
+  reg("git.editSparse", "Git: Edit Folder Selection…", async () => {
+    const r = await chooseSparseRepo();
+    if (r) await editFoldersFlow(r.root);
+  }, () => sparseRepos().length > 0);
   reg("git.fetch", "Git: Fetch", op(gitFetch, "Fetched", "Fetch failed"));
   reg("git.pull", "Git: Pull", op((r) => gitPull(r), "Pulled", "Pull failed"));
   reg("git.push", "Git: Push", op(gitPush, "Pushed", "Push failed"));
