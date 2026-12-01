@@ -1,59 +1,11 @@
-import type { CoreEvent, GitMode, JobInfo, Reply } from "../gen";
-import { dispatch, onCoreEvent } from "../ipc";
+import type { GitMode } from "../gen";
+import { dispatch } from "../ipc";
 import { showModal } from "../shell/overlay";
 import { toast, toastError } from "../shell/toast";
 import { errorText } from "../util/error";
-import { splitError } from "./text";
+import { cancelJob, type JobResult, runJob, showProgress } from "./jobs";
 import { gitStore } from "./store";
-
-/** What a finished job left: its last state and the result events that named it. */
-export interface JobResult {
-  job: JobInfo;
-  prepared: { prepare: string; folders: string[]; warning: string | null } | null;
-  added: string | null;
-}
-
-const FINAL = new Set(["done", "failed", "cancelled"]);
-
-/**
- * Starts a core job with `start` and waits for its end. The result events (`repoPrepared`, `repoAdded`)
- * can arrive before the reply that names the job, so every event is kept and looked at by job id.
- */
-export async function runJob(start: () => Promise<Reply>, onId: (id: number) => void = () => {}): Promise<JobResult> {
-  const events: CoreEvent[] = [];
-  let wake = (): void => {};
-  const off = onCoreEvent((e) => {
-    events.push(e);
-    wake();
-  });
-  try {
-    const r = await start();
-    if (r.type !== "jobStarted") throw new Error(`unexpected reply: ${r.type}`);
-    const id = r.data.id;
-    onId(id);
-    for (;;) {
-      const end = events.find((e) => e.type === "job" && e.data.job.id === id && FINAL.has(e.data.job.state));
-      if (end && end.type === "job") {
-        let prepared: JobResult["prepared"] = null;
-        let added: string | null = null;
-        for (const e of events) {
-          if (e.type === "repoPrepared" && e.data.job === id) prepared = { prepare: e.data.prepare, folders: e.data.folders, warning: e.data.warning };
-          if (e.type === "repoAdded" && e.data.job === id) added = e.data.path;
-        }
-        return { job: end.data.job, prepared, added };
-      }
-      await new Promise<void>((resolve) => {
-        wake = resolve;
-      });
-    }
-  } finally {
-    off();
-  }
-}
-
-const cancelJob = (id: number | null): void => {
-  if (id !== null) void dispatch({ type: "jobCancel", data: { id } }).catch(() => {});
-};
+import { splitError } from "./text";
 
 /** A folder name for a repository address: `git@host:me/notes.git` and `https://host/me/notes` both give `notes`. */
 export function slugFromUrl(url: string): string {
@@ -173,19 +125,6 @@ function folderPicker(all: string[], selected: string[] | null): { node: HTMLEle
   return { node, value, onChange: (f) => void changed.push(f) };
 }
 
-/** A modal that shows a running job with a Cancel button. Returns a function that closes it. */
-function showProgress(title: string, text: string, onCancel: () => void): () => void {
-  const body = el("div", "y-repo-progress");
-  const msg = el("p", "", text);
-  msg.setAttribute("role", "status");
-  body.append(msg, el("p", "y-git-note", "Large repositories take a while. You can cancel at any time."));
-  return showModal({
-    title,
-    body,
-    actions: [{ label: "Cancel", run: (close) => (close(), onCancel()) }],
-  });
-}
-
 const modeSelect = (): HTMLSelectElement => {
   const s = el("select", "y-git-remote");
   s.setAttribute("aria-label", "How the repository is committed");
@@ -201,8 +140,20 @@ const modeSelect = (): HTMLSelectElement => {
   return s;
 };
 
+/** What the first step shows: the typed values (kept when a later step fails) and the last error. */
+interface SourceForm {
+  url: string;
+  dest: string;
+  token: string;
+  overleaf: boolean;
+  error: string | null;
+}
+
+/** What the first step asks for. `everything`: skip the folder step. */
+type SourceAnswer = Omit<SourceForm, "error"> & { everything: boolean };
+
 /** Step 1 of "Git: Add Repository": the address, the token and the folder. Resolves null when cancelled. */
-function askSource(prefill: { url: string; dest: string; token: string; overleaf: boolean; error: string | null }): Promise<{ url: string; dest: string; token: string; overleaf: boolean; everything: boolean } | null> {
+function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
   return new Promise((resolve) => {
     const body = el("div", "y-repo-form");
     const kind = el("select", "y-git-remote");
@@ -312,7 +263,7 @@ function askFolders(url: string, dest: string, all: string[], warning: string | 
  * Nothing appears in the notes folder until the user confirms the folders; closing the dialog drops the download.
  */
 export async function addRepositoryFlow(): Promise<void> {
-  let form = { url: "", dest: "", token: "", overleaf: false, error: null as string | null };
+  let form: SourceForm = { url: "", dest: "", token: "", overleaf: false, error: null };
   for (;;) {
     const src = await askSource(form);
     if (!src) return;
