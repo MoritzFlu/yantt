@@ -18,6 +18,17 @@ pub const BETTER_BIBLATEX_GUID: &str = "f895aa0d-f28e-47fe-b247-2ea77c6ed583";
 /// GUID of the "Better BibTeX" translator (same place, `Better BibTeX.json`).
 pub const BETTER_BIBTEX_GUID: &str = "ca65189f-8815-4afe-8c8b-8c7c15f0edca";
 
+/// What a running Zotero offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    /// Nothing answers at the URL.
+    Down,
+    /// Zotero answers, Better BibTeX does not.
+    BbtMissing,
+    /// Zotero and Better BibTeX answer.
+    Ready,
+}
+
 /// A client for one Zotero server.
 #[derive(Debug, Clone)]
 pub struct Client {
@@ -78,6 +89,20 @@ impl Client {
             .get(&format!("{}{PING_PATH}", self.base))
             .call()
             .is_ok()
+    }
+
+    /// Whether Better BibTeX answers its JSON-RPC endpoint. A 404 ("No endpoint
+    /// found") from a running Zotero means the plugin is missing or disabled.
+    #[must_use]
+    pub fn probe(&self) -> Probe {
+        if !self.ping() {
+            return Probe::Down;
+        }
+        match self.rpc("api.ready", &json!([]), self.timeout) {
+            Err(ZError::Http(404)) => Probe::BbtMissing,
+            Err(ZError::Unreachable(_) | ZError::Timeout) => Probe::Down,
+            _ => Probe::Ready,
+        }
     }
 
     fn rpc(&self, method: &str, params: &Value, total: Duration) -> Result<Value, ZError> {

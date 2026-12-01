@@ -1020,6 +1020,8 @@ pub enum Reply {
         source: CiteSource,
         /// The last attempt to reach Zotero failed.
         offline: bool,
+        /// Zotero answers, but Better BibTeX is not installed or enabled.
+        bbt_missing: bool,
     },
     /// Result of `getSettings`.
     Settings {
@@ -1044,6 +1046,7 @@ pub enum Reply {
     CiteInfo {
         item: Option<CiteItem>,
         offline: bool,
+        bbt_missing: bool,
     },
     /// Result of `citeLiteratureNote`: the note to open; `created` is false if it existed.
     LiteratureNote {

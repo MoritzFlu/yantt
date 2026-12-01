@@ -363,3 +363,46 @@ fn bulk_timeout_pauses_automatic_refreshes() {
     let _ = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(bulk.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn probe_tells_a_missing_better_bibtex_from_a_stopped_zotero() {
+    use yantt_zotero::Probe;
+    let ping = |p: &str| p == "/connector/ping";
+    // Zotero runs, the Better BibTeX endpoint answers "No endpoint found".
+    let m = Mock::start(move |_, path, _| {
+        if ping(path) {
+            (200, "ok".into(), Duration::ZERO)
+        } else {
+            (404, "No endpoint found".into(), Duration::ZERO)
+        }
+    });
+    assert_eq!(client(&m).probe(), Probe::BbtMissing);
+    // Both answer; an RPC error still proves the endpoint exists.
+    let m = Mock::start(move |_, path, _| {
+        if ping(path) {
+            (200, "ok".into(), Duration::ZERO)
+        } else {
+            (
+                200,
+                json!({"jsonrpc": "2.0", "error": {"code": -32601, "message": "no method"}})
+                    .to_string(),
+                Duration::ZERO,
+            )
+        }
+    });
+    assert_eq!(client(&m).probe(), Probe::Ready);
+    // Nothing listens.
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", dead.local_addr().unwrap());
+    drop(dead);
+    assert_eq!(Client::new(&url).probe(), Probe::Down);
+}
+
+#[test]
+fn a_404_of_the_endpoint_marks_the_library_bbt_missing() {
+    let m = Mock::start(|_, _, _| (404, "No endpoint found".into(), Duration::ZERO));
+    let lib = Library::new(cfg(&m, tempfile::tempdir().unwrap().path()));
+    assert!(lib.refresh().is_err());
+    let a = lib.query("", 0);
+    assert!(a.offline && a.bbt_missing);
+}

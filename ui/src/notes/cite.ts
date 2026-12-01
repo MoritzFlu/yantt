@@ -7,13 +7,19 @@ export interface CiteState {
   item: CiteItem | null;
   /** Zotero could not be reached: a missing item may just not be known. */
   offline: boolean;
+  /** Zotero runs, but Better BibTeX is not installed or enabled. */
+  bbtMissing?: boolean;
 }
 
 export interface CiteResults {
   items: CiteItem[];
   source: CiteSource;
   offline: boolean;
+  bbtMissing?: boolean;
 }
+
+/** The reason shown when Zotero runs but Better BibTeX does not answer. */
+export const BBT_MISSING = "Zotero is running, but Better BibTeX is not installed or enabled (Zotero → Tools → Plugins).";
 
 const TTL_MS = 60_000;
 const known = new Map<string, { state: CiteState; at: number }>();
@@ -41,7 +47,7 @@ export function citeInfo(key: string): Promise<CiteState> {
   const p = dispatch({ type: "citeInfo", data: { citekey: key } })
     .then((r): CiteState => {
       if (r.type !== "citeInfo") throw new Error(`unexpected reply: ${r.type}`);
-      return { item: r.data.item, offline: r.data.offline };
+      return { item: r.data.item, offline: r.data.offline, bbtMissing: r.data.bbtMissing };
     })
     .catch((): CiteState => ({ item: null, offline: true }))
     .then((state) => {
@@ -59,7 +65,7 @@ export async function citeSearch(query: string, limit = 30): Promise<CiteResults
   const r = await dispatch({ type: "citeSearch", data: { query, limit } });
   if (r.type !== "citeResults") throw new Error(`unexpected reply: ${r.type}`);
   const now = Date.now();
-  for (const item of r.data.items) known.set(item.citekey, { state: { item, offline: r.data.offline }, at: now });
+  for (const item of r.data.items) known.set(item.citekey, { state: { item, offline: r.data.offline, bbtMissing: r.data.bbtMissing }, at: now });
   return r.data;
 }
 

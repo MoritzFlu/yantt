@@ -40,6 +40,8 @@ pub struct Answer {
     pub source: Source,
     /// The last attempt to reach Zotero failed.
     pub offline: bool,
+    /// Zotero answers, but Better BibTeX is not installed or enabled.
+    pub bbt_missing: bool,
 }
 
 #[derive(Default)]
@@ -50,6 +52,8 @@ struct State {
     loaded: bool,
     /// Result of the last attempt to fetch from Zotero.
     online: Option<bool>,
+    /// The last failure was a 404 of the Better BibTeX endpoint.
+    bbt_missing: bool,
     refreshing: bool,
     /// The once-per-session full refresh was started.
     session_refresh_started: bool,
@@ -158,6 +162,7 @@ impl Library {
             entries: fuzzy(&s.entries, query, limit),
             source: s.source.unwrap_or(Source::Cache),
             offline: s.online == Some(false),
+            bbt_missing: s.online == Some(false) && s.bbt_missing,
         }
     }
 
@@ -208,11 +213,13 @@ impl Library {
                 s.entries = entries;
                 s.source = Some(Source::Zotero);
                 s.online = Some(true);
+                s.bbt_missing = false;
                 s.paused_until = None;
                 Ok(n)
             }
             Err(e) => {
                 s.online = Some(false);
+                s.bbt_missing = e == ZError::Http(404);
                 if e == ZError::Timeout {
                     s.paused_until = Some(Instant::now() + BULK_PAUSE);
                 }
@@ -296,11 +303,13 @@ impl Library {
         match result {
             Ok(found) => {
                 s.live_backoff_until = None;
+                s.bbt_missing = false;
                 Some(found)
             }
-            Err(_) => {
+            Err(e) => {
                 s.live_backoff_until = Some(Instant::now() + LIVE_BACKOFF);
                 s.online = Some(false);
+                s.bbt_missing = e == ZError::Http(404);
                 None
             }
         }

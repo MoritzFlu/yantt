@@ -14,7 +14,7 @@ mod model;
 mod parse;
 
 pub use cache::default_path as default_cache_path;
-pub use client::{BETTER_BIBLATEX_GUID, BETTER_BIBTEX_GUID, Client, DEFAULT_URL, missing_keys};
+pub use client::{BETTER_BIBLATEX_GUID, BETTER_BIBTEX_GUID, Client, DEFAULT_URL, Probe, missing_keys};
 pub use fuzzy::fuzzy;
 pub use library::{Answer, BULK_PAUSE, Library, LibraryConfig};
 pub use model::{Attachment, Entry, Source, ZError};

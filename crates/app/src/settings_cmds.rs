@@ -136,24 +136,31 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                     ok: false,
                     message: why,
                 }
-            } else if yantt_zotero::Client::new(&z.url).ping() {
-                ConnectionTest {
-                    ok: true,
-                    message: format!("Zotero answers at {}", z.url),
-                }
             } else {
-                ConnectionTest {
-                    ok: false,
-                    message: format!(
-                        "No answer from {}. Zotero is not running, or the URL is wrong.",
-                        z.url
-                    ),
-                }
+                test_zotero(&z.url)
             };
             Ok(Reply::ConnectionTest { result })
         }
         _ => Err(err(UiErrorKind::Internal, "not a settings command")),
     }
+}
+
+/// The "Test connection" verdict for the Zotero at `url`.
+fn test_zotero(url: &str) -> ConnectionTest {
+    use yantt_zotero::Probe;
+    let (ok, message) = match yantt_zotero::Client::new(url).probe() {
+        Probe::Ready => (true, format!("Zotero answers at {url}")),
+        Probe::BbtMissing => (
+            false,
+            "Zotero is running, but Better BibTeX is not installed or enabled (Zotero \u{2192} Tools \u{2192} Plugins)."
+                .to_owned(),
+        ),
+        Probe::Down => (
+            false,
+            format!("No answer from {url}. Zotero is not running, or the URL is wrong."),
+        ),
+    };
+    ConnectionTest { ok, message }
 }
 
 #[cfg(test)]
@@ -320,5 +327,19 @@ mod tests {
         };
         assert!(!result.ok);
         assert!(result.message.contains("127.0.0.1:9"));
+    }
+
+    #[test]
+    fn zotero_test_names_a_missing_better_bibtex() {
+        let m = yantt_zotero::mock::Mock::start(|_, path, _| {
+            if path == "/connector/ping" {
+                (200, "ok".into(), std::time::Duration::ZERO)
+            } else {
+                (404, "No endpoint found".into(), std::time::Duration::ZERO)
+            }
+        });
+        let r = test_zotero(&m.url);
+        assert!(!r.ok);
+        assert!(r.message.contains("Better BibTeX is not installed"), "{}", r.message);
     }
 }

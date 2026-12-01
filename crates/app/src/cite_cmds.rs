@@ -118,6 +118,7 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                     items: Vec::new(),
                     source: CiteSource::Zotero,
                     offline: true,
+                    bbt_missing: false,
                 });
             };
             // The full library is fetched once per session (never per search).
@@ -127,6 +128,7 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 items: a.entries.into_iter().map(item).collect(),
                 source: source(a.source),
                 offline: a.offline,
+                bbt_missing: a.bbt_missing,
             })
         }
         Cmd::CiteRefreshLibrary => {
@@ -143,12 +145,15 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 return Ok(Reply::CiteInfo {
                     item: None,
                     offline: true,
+                    bbt_missing: false,
                 });
             };
             let found = lib.info(&citekey);
+            let a = lib.query("", 0);
             Ok(Reply::CiteInfo {
                 item: found.map(item),
-                offline: lib.query("", 0).offline,
+                offline: a.offline,
+                bbt_missing: a.bbt_missing,
             })
         }
         Cmd::CiteOpenPdf { citekey } => open_pdf(app, &citekey),
@@ -464,6 +469,7 @@ mod tests {
             items,
             source,
             offline,
+            ..
         }) = crate::dispatch::dispatch(
             app,
             Cmd::CiteSearch {
@@ -579,6 +585,35 @@ mod tests {
         );
         assert_eq!(r.unwrap_err().kind, UiErrorKind::Io);
         assert!(lock(&f.rec.0).is_empty());
+    }
+
+    #[test]
+    fn missing_better_bibtex_is_reported_apart_from_offline() {
+        let m = Mock::start(|_, _, _| (404, "No endpoint found".into(), Duration::ZERO));
+        let f = fx(&m.url, "", Ok(()));
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let Ok(Reply::CiteResults {
+                offline,
+                bbt_missing,
+                ..
+            }) = crate::dispatch::dispatch(
+                &f.app,
+                Cmd::CiteSearch {
+                    query: "x".into(),
+                    limit: 10,
+                },
+            )
+            else {
+                panic!()
+            };
+            if offline {
+                assert!(bbt_missing);
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "never reported offline");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

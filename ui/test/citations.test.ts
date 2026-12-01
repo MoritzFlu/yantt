@@ -23,6 +23,7 @@ const ITEMS: CiteItem[] = [
 const views: EditorView[] = [];
 const calls: Cmd[] = [];
 let offline = false;
+let bbtMissing = false;
 
 function mk(text: string, sel?: number): EditorView {
   const v = createEditor(document.body.appendChild(document.createElement("div")), text, meta, () => {});
@@ -54,6 +55,7 @@ beforeEach(() => {
   resetNotesCache();
   calls.length = 0;
   offline = false;
+  bbtMissing = false;
   setInvoke(async (_c, args) => {
     const cmd = (args as { cmd: Cmd }).cmd;
     calls.push(cmd);
@@ -61,10 +63,10 @@ beforeEach(() => {
       case "citeSearch": {
         const q = cmd.data.query.toLowerCase();
         const items = ITEMS.filter((i) => `${i.shortAuthors} ${i.title} ${i.citekey}`.toLowerCase().includes(q));
-        return { type: "citeResults", data: { items, source: offline ? "cache" : "zotero", offline } };
+        return { type: "citeResults", data: { items, source: offline ? "cache" : "zotero", offline, bbtMissing } };
       }
       case "citeInfo":
-        return { type: "citeInfo", data: { item: ITEMS.find((i) => i.citekey === cmd.data.citekey) ?? null, offline } };
+        return { type: "citeInfo", data: { item: ITEMS.find((i) => i.citekey === cmd.data.citekey) ?? null, offline, bbtMissing } };
       case "citeOpenPdf":
         return { type: "ok" };
       case "citeLiteratureNote":
@@ -263,6 +265,18 @@ describe("hover card and details command", () => {
     expect(card.textContent).toContain("No entry for “nope”");
     expect(card.textContent).toContain("Not in your Zotero library");
     expect(card.querySelector<HTMLButtonElement>("button")!.disabled).toBe(true);
+  });
+
+  it("names a missing Better BibTeX in the popup and the hover card", async () => {
+    offline = true;
+    bbtMissing = true;
+    const { res } = await complete("x @doe", 6);
+    expect(res!.options.at(-1)!.label).toContain("Better BibTeX is not installed");
+    expect(res!.options.at(-1)!.label).not.toContain("Zotero offline");
+    await citeInfo("nope");
+    const card = buildCiteCard("nope");
+    expect(card.textContent).toContain("Better BibTeX is not installed or enabled");
+    expect(card.textContent).not.toContain("not reachable");
   });
 
   it("offline: says Zotero is not reachable (not 'not in your library') and Open PDF is disabled, also for a cached entry", async () => {

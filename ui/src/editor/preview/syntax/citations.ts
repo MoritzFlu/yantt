@@ -5,7 +5,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { autocompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { commands, type Hover, type Syntax } from "../../../registry";
 import { dispatch } from "../../../ipc";
-import { cachedCite, citeInfo, citeSearch, onCiteChange, optionLabel, shortLabel, type CiteState } from "../../../notes/cite";
+import { BBT_MISSING, cachedCite, citeInfo, citeSearch, onCiteChange, optionLabel, shortLabel, type CiteState } from "../../../notes/cite";
 import { cachedNotes, listNotes } from "../../../notes/cache";
 import { toast, toastError } from "../../../shell/toast";
 import { openNoteAt } from "../../navigate";
@@ -135,9 +135,9 @@ export function buildCiteCard(key: string, opts: { close?: () => void } = {}): H
     const i = s.item;
     if (!i) {
       title.textContent = s.offline ? `Cannot look up “${key}”` : `No entry for “${key}”`;
-      meta.textContent = s.offline ? "Zotero is not reachable. Start Zotero (or set [zotero] export_path in the settings)." : "Not in your Zotero library";
+      meta.textContent = s.offline ? (s.bbtMissing ? BBT_MISSING : "Zotero is not reachable. Start Zotero (or set [zotero] export_path in the settings).") : "Not in your Zotero library";
       pdf.disabled = true;
-      pdf.title = s.offline ? "Zotero is not reachable" : "No entry to open";
+      pdf.title = s.offline ? (s.bbtMissing ? "Better BibTeX is not available" : "Zotero is not reachable") : "No entry to open";
       note.disabled = !existing;
       return;
     }
@@ -352,8 +352,9 @@ export async function citeCompletions(context: CompletionContext): Promise<Compl
     },
   }));
   if (res.offline) {
+    const what = res.bbtMissing ? "Better BibTeX is not installed or enabled" : "Zotero offline";
     options.push({
-      label: res.source === "export" ? "Zotero offline — using the export file" : res.items.length ? "Zotero offline — using the cache" : "Zotero offline — nothing cached",
+      label: res.source === "export" ? `${what} — using the export file` : res.items.length ? `${what} — using the cache` : `${what} — nothing cached`,
       type: FOOTER,
       boost: -1000,
       apply: () => undefined,
