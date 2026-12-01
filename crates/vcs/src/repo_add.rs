@@ -126,12 +126,17 @@ pub fn check_url(url: &str) -> Result<(), VcsError> {
             && !path.starts_with("//")
             && !user.is_empty()
             && !h.is_empty()
-            && !host.starts_with('-')
+            && !h.starts_with('-')
             && host
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@'))
     });
     let abs = u.starts_with('/') && u.len() > 1;
+    if scheme && has_password(u) {
+        return Err(cfg(
+            "the address must not contain a password: leave it out and use the token field",
+        ));
+    }
     if u != url
         || u.contains(|c: char| c.is_control() || c.is_whitespace())
         || u.starts_with('-')
@@ -142,6 +147,15 @@ pub fn check_url(url: &str) -> Result<(), VcsError> {
         ));
     }
     Ok(())
+}
+
+/// Whether the authority of a `scheme://` address has `user:password@`.
+fn has_password(u: &str) -> bool {
+    let rest = u.split_once("://").map_or("", |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or("");
+    authority
+        .rsplit_once('@')
+        .is_some_and(|(info, _)| info.contains(':'))
 }
 
 /// A destination folder as the user gives it, checked and normalised: inside the
@@ -591,10 +605,11 @@ pub fn finish(
             cur = p.parent();
         }
         missing.reverse();
+        // Recorded first: a create_dir_all that fails half-way leaves some of them.
+        made = missing;
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        made = missing;
         rename_noreplace(&clone, &dest)?;
         moved = true;
         append_entry(
@@ -612,6 +627,8 @@ pub fn finish(
     if let Err(e) = result {
         if moved {
             // Our own clone goes back to staging; if that fails it stays where it is.
+            // The exclude entry stays too: the folder is still there, and without
+            // the entry the vault's backup would commit a nested repository.
             if std::fs::rename(vault.join(rel), &clone).is_err() {
                 return Err(e);
             }
@@ -992,6 +1009,7 @@ mod tests {
             "ssh://git@h/x",
             "git@github.com:u/r.git",
             "git@h:/srv/x.git",
+            "https://user@h/x",
             "h:path/x",
             "file:///tmp/x",
             "/srv/git/x.git",
@@ -1013,9 +1031,68 @@ mod tests {
             "a@b:",
             "a\nb@h:x",
             "transport::addr",
+            // A password in the address would end up in .git/config and in logs.
+            "https://user:secret@h/x",
+            "http://:secret@h/x",
+            "ssh://u:p@h/x",
+            "h:",
+            "@h:x",
+            "git@:x",
+            "-h:path",
+            "a@-h:path",
+            "h:://x",
+            "ext::",
+            "https://h/x\0",
         ] {
             assert!(check_url(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_password_in_the_address_points_to_the_token_field() {
+        let e = check_url("https://u:p@h/x").unwrap_err().to_string();
+        assert!(e.contains("token"), "{e}");
+    }
+
+    #[test]
+    fn a_failure_while_making_parents_removes_the_ones_made() {
+        let f = fx();
+        let s = spec(&f.remote, "x/placeholder");
+        let p = prepare(&f.vault, &s, false, &f.opts).unwrap();
+        // `x` can be made, the next component is too long for the file system.
+        let rel = format!("x/{}/z", "y".repeat(300));
+        let spec = FinishSpec {
+            dest_rel: &rel,
+            mode: Mode::Shared,
+            kind: Kind::Plain,
+            folders: None,
+        };
+        assert!(finish(&f.vault, p, &spec, &f.opts).is_err());
+        assert!(!f.vault.join("x").exists());
+        assert!(!f.vault.join(".notes.toml").exists());
+    }
+
+    #[test]
+    fn a_failed_notes_edit_restores_the_file_as_it_was() {
+        let f = fx();
+        let old = "# mine\n[todo]\ndir = \"t\"\n";
+        std::fs::write(f.vault.join(".notes.toml"), old).unwrap();
+        // Valid TOML, but not a repository map: the old text must come back.
+        let e = edit_notes(&f.vault, |t| {
+            Ok(format!("{t}[[repo]]\npath = \"nope\"\nmode = \"shared\"\n"))
+        });
+        assert!(e.is_err());
+        assert_eq!(
+            std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap(),
+            old
+        );
+        // Without a file before, none remains.
+        std::fs::remove_file(f.vault.join(".notes.toml")).unwrap();
+        let e = edit_notes(&f.vault, |t| {
+            Ok(format!("{t}[[repo]]\npath = \"nope\"\nmode = \"shared\"\n"))
+        });
+        assert!(e.is_err());
+        assert!(!f.vault.join(".notes.toml").exists());
     }
 
     #[test]
