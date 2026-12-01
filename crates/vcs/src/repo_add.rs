@@ -186,6 +186,11 @@ pub fn check_dest_rel(rel: &str) -> Result<String, VcsError> {
 /// Adds what to do about a failed clone over ssh: without an agent key the
 /// login fails (YANTT never asks for a passphrase), an unknown host is refused.
 pub fn explain_clone_error(url: &str, e: VcsError) -> VcsError {
+    explain_clone_error_with(url, e, std::env::var_os("SSH_AUTH_SOCK").as_deref())
+}
+
+/// [`explain_clone_error`] with the app's `SSH_AUTH_SOCK` given.
+fn explain_clone_error_with(url: &str, e: VcsError, sock: Option<&std::ffi::OsStr>) -> VcsError {
     let ssh = url.starts_with("ssh://") || (!url.contains("://") && !url.starts_with('/'));
     let VcsError::Git(g) = &e else { return e };
     if !ssh {
@@ -193,9 +198,16 @@ pub fn explain_clone_error(url: &str, e: VcsError) -> VcsError {
     }
     let low = g.stderr_tail.to_lowercase();
     if low.contains("permission denied") {
-        return cfg(
-            "ssh could not log in: the key is not loaded (run ssh-add in a terminal), or this address needs https with a token",
-        );
+        let agent = match sock.filter(|s| !s.is_empty()) {
+            Some(s) => format!(
+                "using the agent at {}: the key is not loaded there (run ssh-add in a terminal)",
+                Path::new(s).display()
+            ),
+            None => "no ssh agent (SSH_AUTH_SOCK not set): start one and run ssh-add".to_owned(),
+        };
+        return cfg(format!(
+            "ssh could not log in {agent}; or this address needs https with a token"
+        ));
     }
     if low.contains("host key verification failed") {
         return cfg(
@@ -934,5 +946,22 @@ mod tests {
         assert!(matches!(e, VcsError::Git(_)));
         let e = explain_clone_error("git@h:x", g("fatal: repository not found"));
         assert!(matches!(e, VcsError::Git(_)));
+    }
+
+    #[test]
+    fn ssh_login_failure_names_the_agent() {
+        let g = || {
+            VcsError::Git(crate::GitError {
+                code: Some(128),
+                stderr_tail: "Permission denied (publickey).".into(),
+                timed_out: false,
+                subcommand: "clone".into(),
+            })
+        };
+        let sock = std::ffi::OsString::from("/run/user/1000/gcr/ssh");
+        let e = explain_clone_error_with("git@h:x", g(), Some(&sock)).to_string();
+        assert!(e.contains("using the agent at /run/user/1000/gcr/ssh"), "{e}");
+        let e = explain_clone_error_with("git@h:x", g(), None).to_string();
+        assert!(e.contains("no ssh agent (SSH_AUTH_SOCK not set)"), "{e}");
     }
 }
