@@ -238,6 +238,12 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) -> bool {
     shown
 }
 
+/// A second launch of the app: bring the running window back. Without a window
+/// (not created yet, or already gone) there is nothing to show.
+pub fn on_second_launch<R: Runtime>(app: &AppHandle<R>) -> bool {
+    show_main(app)
+}
+
 /// Runs a menu action: Show raises the window, Run queues the command for the UI,
 /// Quit asks the UI to close the way the close button does.
 pub fn perform<R: Runtime>(app: &AppHandle<R>, state: &AppState, action: Action) {
@@ -493,6 +499,23 @@ mod tests {
         assert!(!install(app.handle(), &st, &Fake(false)));
         assert!(app.handle().tray_by_id(TRAY_ID).is_none());
         assert!(!st.tray.hide_on_close());
+    }
+
+    #[test]
+    fn a_second_launch_without_a_window_does_nothing() {
+        let app = tauri::test::mock_app();
+        assert!(!on_second_launch(app.handle()));
+    }
+
+    #[test]
+    fn a_second_launch_shows_the_main_window() {
+        let app = tauri::test::mock_app();
+        // The mock runtime keeps no visibility state; this checks that the window
+        // is found and the calls succeed, without a real window.
+        tauri::WebviewWindowBuilder::new(&app, MAIN_WINDOW, tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        assert!(on_second_launch(app.handle()));
     }
 
     #[test]

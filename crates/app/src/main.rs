@@ -190,6 +190,12 @@ fn main() {
     let for_setup = Arc::clone(&app_state);
     let for_exit = Arc::clone(&app_state);
     let builder = tauri::Builder::default()
+        // First, so that a second launch hands over to the running instance before
+        // anything else starts: the running instance shows its window (it may be
+        // hidden to the tray) and the new process exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            yantt_app::tray::on_second_launch(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .setup(move |app| {
