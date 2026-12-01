@@ -125,10 +125,13 @@
 .y-git-identity { display: flex; flex-direction: column; gap: 4px; }
 .y-git-field { background: var(--y-ui-bg-inset); color: var(--y-ui-fg); border: 1px solid var(--y-ui-border); border-radius: 4px; padding: 3px 6px; font: inherit; min-width: 0; flex: 1; }
 .y-git-init p { margin: 0 0 8px; }
-.y-git-remote { width: 100%; box-sizing: border-box; background: var(--y-ui-bg-inset); color: var(--y-ui-fg); border: 1px solid var(--y-ui-border); border-radius: 4px; padding: 4px 6px; font: inherit; }
+.y-git-remote { width: 100%; box-sizing: border-box; background: var(--y-ui-bg); color: var(--y-ui-fg); border: 1px solid var(--y-ui-border); border-radius: 6px; padding: 5px 9px; font: inherit; }
+.y-git-remote:focus-visible { outline: none; border-color: var(--y-accent); }
+select.y-git-remote { appearance: none; padding-right: 26px; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: calc(100% - 14px) 55%, calc(100% - 9px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
+select.y-git-remote option { background: var(--y-ui-bg); color: var(--y-ui-fg); }
 
 /* Add Repository / Edit Folder Selection dialogs. */
-.y-repo-form { display: flex; flex-direction: column; gap: 10px; min-width: min(480px, 80vw); }
+.y-repo-form { display: flex; flex-direction: column; gap: 14px; }
 .y-repo-form p { margin: 0; }
 .y-repo-field { display: flex; flex-direction: column; gap: 3px; }
 .y-repo-field[hidden] { display: none; }

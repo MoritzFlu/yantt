@@ -412,6 +412,9 @@
   min-width: 320px;
   max-width: 420px;
 }
+.y-modal-wide {
+  max-width: min(560px, 90vw);
+}
 .y-modal-title {
   margin: 0 0 8px;
 }

@@ -11,6 +11,8 @@ export interface ModalSpec {
   actions: ModalAction[];
   /** Escape and a click on the backdrop close the dialog (only for dialogs without a decision to make). */
   dismissable?: boolean;
+  /** A wider dialog for forms (up to 560 px instead of 420 px). */
+  wide?: boolean;
 }
 
 /** Shows a modal dialog over the whole window; returns a function that closes it. */
@@ -18,7 +20,7 @@ export function showModal(spec: ModalSpec, root: HTMLElement = document.body): (
   const backdrop = document.createElement("div");
   backdrop.className = "y-modal-backdrop";
   const modal = document.createElement("div");
-  modal.className = "y-modal";
+  modal.className = spec.wide ? "y-modal y-modal-wide" : "y-modal";
   modal.setAttribute("role", "dialog");
   const h = document.createElement("h2");
   h.className = "y-modal-title";

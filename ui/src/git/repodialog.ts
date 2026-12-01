@@ -205,6 +205,7 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
       resolve({ url: u, dest: dest.value.trim(), token: token.value, overleaf, everything: everythingWanted });
     };
     showModal({
+      wide: true,
       title: "Add a git repository",
       body,
       actions: [
@@ -245,6 +246,7 @@ function askFolders(url: string, dest: string, all: string[], warning: string | 
     };
     picker.onChange(label);
     showModal({
+      wide: true,
       title: "Choose folders",
       body,
       actions: [
@@ -381,6 +383,7 @@ export async function editFoldersFlow(root: string): Promise<void> {
       showError(err, error);
       body.append(picker.node, err);
       showModal({
+      wide: true,
         title: "Edit folder selection",
         body,
         actions: [
