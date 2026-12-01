@@ -352,7 +352,9 @@ environment (`GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=`, `LC_ALL=C`, `GIT_OPTIONAL_
 root is an implicit backup repository once the user enabled backup. `RepoMap::pick`
 is the one place that resolves a repository by name or kind (`""`/`.` is the vault);
 nested repositories are excluded from the parent through a managed block in
-`.git/info/exclude`. Operations: auto commits skip hooks and signing, user commits run
+`.git/info/exclude`; the block always lists `/.yantt/` and `/.trash/` too, with or
+without nested repositories (D147), and is written through a unique temp name because
+updates run without the operation lock. Operations: auto commits skip hooks and signing, user commits run
 them; `pull` is fetch, then fast-forward, else `merge --no-ff --no-commit` with
 `merge.conflictStyle=diff3` (D36: a merge, not a rebase, so the base of a conflict is
 the real merge base). `MERGE_HEAD` plus markers in the work tree are the persistent
@@ -406,7 +408,8 @@ commits with the user's message and pushes; a 403 explains that git integration 
 premium feature of the project owner's plan. Messages of `overleaf add` and the push
 are assembled in `vcs::overleaf`.
 
-**Adding a repository (repo dialog).** `vcs::repo_add` generalises the Overleaf add
+**Adding a repository (repo dialog).** `vcs::repo_add` (staging folders in `vcs::staging`,
+`.notes.toml` edits in `vcs::notes_file`) generalises the Overleaf add
 (which is now a wrapper): `prepare` clones into a marked staging folder
 `<vault>/.yantt/staging/repo-<id>/` (the managed exclude block always lists `/.yantt/`, the
 watcher ignores `.yantt`), `Prepared::select` applies the folder selection and checks
@@ -427,7 +430,10 @@ address plus a token goes to a credential helper scoped to that repository URL
 (`cred::Target`, `credential.<url>.helper` and `useHttpPath`), on stdin only; ssh uses the
 user's agent (BatchMode: no passphrase prompts; failures say `ssh-add` or "connect once").
 Only https, http, ssh, git, file, `user@host:path` and absolute paths are accepted as
-addresses (never `ext::`). In the app the two steps are cancellable runner tasks
+addresses (never `ext::`), and a `user:password@` in an address is refused (use the token
+field). A folder change that is cancelled or fails half-way is undone: the killed git's
+lock files are removed, the old selection is applied again (`sparse-checkout reapply`)
+without the cancel flag, and `.notes.toml` is brought in line with what git has. In the app the two steps are cancellable runner tasks
 (`Runner::submit_task`, kill of the git process group via `Git::cancel_on`); results
 arrive as the events `repoPrepared` and `repoAdded`; only the placement holds the git
 operation lock; `repoSetFolders` runs gated like a pull.

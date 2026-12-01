@@ -34,14 +34,9 @@ want, nothing else.
   mine or theirs, mark resolved); unsaved text and the text you wrote while
   resolving survive an abort. Explorer badges and dots, a Git view, and `yantt git`
   / `yantt overleaf` for agents.
-  "Git: Add Repository…" clones any git repository into the notes folder from a
-  dialog: address (https with an optional token, or ssh with the keys in your ssh
-  agent), destination, and which top-level folders to check out (sparse checkout:
-  only those are downloaded, so one folder of a big repository is cheap).
-  "Git: Edit Folder Selection…" (also in the Explorer menu of the repository folder
-  and in Settings) changes the selection later; a folder with modified, untracked
-  or ignored files is never dropped. Needs git 2.35 or newer for folder selection;
-  adding folders later downloads them, so it needs the network.
+  "Git: Add Repository…" clones any git repository into the notes folder and lets
+  you check out only some of its top-level folders; "Git: Edit Folder Selection…"
+  changes that later and never drops a folder that holds local files.
 - Every change says who made it: a note an agent, git or another program changed
   is marked in the editor and listed in the Changes panel with the first changed
   line, so you see what happened while you were away.
