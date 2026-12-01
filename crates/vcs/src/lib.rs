@@ -13,6 +13,7 @@ pub mod overleaf;
 pub mod repo;
 pub mod repo_add;
 pub mod run;
+pub mod sparse;
 pub mod status;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
@@ -60,6 +61,10 @@ pub enum VcsError {
     /// Overleaf refused access (plan without git integration, or no permission).
     #[error("{0}")]
     PremiumRequired(String),
+    /// Dropping folders would leave local work (modified, untracked or ignored
+    /// files) outside the work tree; the paths are listed.
+    #[error("{}", blocked_message(.0))]
+    Blocked(Vec<String>),
     /// The operation was cancelled by the user.
     #[error("cancelled")]
     Cancelled,
@@ -72,4 +77,22 @@ impl From<std::io::Error> for VcsError {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e.to_string())
     }
+}
+
+fn blocked_message(paths: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let mut m = format!(
+        "cannot drop folders that contain local files: {}",
+        paths
+            .iter()
+            .take(SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if paths.len() > SHOWN {
+        m.push_str(&format!(" and {} more", paths.len() - SHOWN));
+    }
+    m.push_str(" (commit, move or delete them first)");
+    m
 }

@@ -98,6 +98,7 @@ pub fn ops_error(e: &VcsError) -> OpsError {
         | VcsError::Unresolved(_)
         | VcsError::PremiumRequired(_)
         | VcsError::Pick(_)
+        | VcsError::Blocked(_)
         | VcsError::Config(_) => OpsError::Invalid { msg },
         _ => OpsError::Io { msg },
     }

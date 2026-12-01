@@ -13,6 +13,7 @@
 use crate::cred::{self, Helper};
 use crate::repo::RepoMap;
 use crate::run::{Git, Kind as GitKind};
+use crate::sparse::{apply_selection, list_folders};
 use crate::{Kind, Mode, VcsError, exclude};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -293,118 +294,6 @@ fn update_exclude(vault: &Path, extra: Option<&str>) -> Result<(), VcsError> {
 /// Flags of a clone whose folder selection comes later: no file contents until
 /// the selection is known, nothing checked out, cone-mode sparse checkout.
 const PARTIAL_FLAGS: [&str; 3] = ["--filter=blob:none", "--no-checkout", "--sparse"];
-
-/// A folder path as the user gives it, checked and normalised: relative, no
-/// `..` or `.git`, no control characters, no trailing slash.
-///
-/// # Errors
-/// [`VcsError::Config`] naming the path.
-pub fn check_folder(p: &str) -> Result<String, VcsError> {
-    let t = p.trim().trim_end_matches('/');
-    let t = t.strip_prefix("./").unwrap_or(t);
-    let ok = !t.is_empty()
-        && !t.contains(|c: char| c.is_control())
-        && Path::new(t)
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(n) if n != ".git"));
-    if !ok || t.contains("//") {
-        return Err(cfg(format!(
-            "{p:?} is not a folder path inside the repository"
-        )));
-    }
-    Ok(t.to_owned())
-}
-
-/// `folders` checked, normalised and deduplicated (order kept).
-///
-/// # Errors
-/// See [`check_folder`].
-pub fn check_folders(folders: &[String]) -> Result<Vec<String>, VcsError> {
-    let mut out: Vec<String> = Vec::new();
-    for f in folders {
-        let c = check_folder(f)?;
-        if !out.contains(&c) {
-            out.push(c);
-        }
-    }
-    Ok(out)
-}
-
-/// The same runner with git's pathspec magic off: a folder called `*` or
-/// `:(top)x` is just a folder.
-pub(crate) fn literal(git: &Git) -> Git {
-    git.clone().env("GIT_LITERAL_PATHSPECS", "1")
-}
-
-/// The sub-folders of `parent` (`""`: the top level) in `HEAD`, as paths
-/// relative to the repository root, sorted. Works in a blobless clone with
-/// nothing checked out (only trees are read).
-///
-/// # Errors
-/// The repository has no commit, or git failure.
-pub fn list_folders(git: &Git, parent: &str) -> Result<Vec<String>, VcsError> {
-    let has_head = git.exec(
-        &["rev-parse", "--verify", "-q", "HEAD"],
-        GitKind::Local,
-        None,
-    )?;
-    if has_head.code != 0 {
-        return Err(cfg(
-            "the repository has no commits yet: there is nothing to select",
-        ));
-    }
-    let g = literal(git);
-    let prefix = if parent.is_empty() {
-        String::new()
-    } else {
-        format!("{}/", check_folder(parent)?)
-    };
-    let mut args = vec!["ls-tree", "-d", "--name-only", "-z", "HEAD"];
-    if !prefix.is_empty() {
-        args.extend(["--", &prefix]);
-    }
-    let out = g.run(&args, GitKind::Local, None)?;
-    let mut v: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect();
-    v.sort();
-    Ok(v)
-}
-
-/// Checks out exactly `folders` (cone mode: also the files at the top level);
-/// no folders: everything. The work tree is updated.
-///
-/// # Errors
-/// A folder that is not in the repository (`HEAD`), or git failure.
-pub fn apply_selection(git: &Git, folders: &[String]) -> Result<(), VcsError> {
-    let folders = check_folders(folders)?;
-    let g = literal(git);
-    if folders.is_empty() {
-        g.run(&["sparse-checkout", "disable"], GitKind::Clone, None)?;
-        return Ok(());
-    }
-    for f in &folders {
-        let spec = format!("HEAD:{f}");
-        let kind = g.exec(&["cat-file", "-t", &spec], GitKind::Local, None)?;
-        if kind.code != 0 || String::from_utf8_lossy(&kind.stdout).trim() != "tree" {
-            return Err(cfg(format!("there is no folder {f:?} in the repository")));
-        }
-    }
-    let mut args = vec!["sparse-checkout", "set", "--cone"];
-    if folders
-        .iter()
-        .any(|f| f.contains(['*', '?', '[', ']', '\\']))
-    {
-        // git refuses what looks like a pattern unless told that it is a name.
-        args.push("--skip-checks");
-    }
-    args.push("--");
-    args.extend(folders.iter().map(String::as_str));
-    g.run(&args, GitKind::Clone, None)?;
-    Ok(())
-}
 
 /// A finished clone in a staging folder, not yet in the vault.
 #[derive(Debug)]
