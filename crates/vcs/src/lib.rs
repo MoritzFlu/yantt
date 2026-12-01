@@ -11,6 +11,7 @@ pub mod exclude;
 pub mod ops;
 pub mod overleaf;
 pub mod repo;
+pub mod repo_add;
 pub mod run;
 pub mod status;
 #[cfg(any(test, feature = "test-util"))]

@@ -3,11 +3,11 @@
 //! project owner. Never prompts: the token comes from the caller and goes to a
 //! credential helper through stdin (see [`crate::cred`]).
 
+use crate::VcsError;
 use crate::cred::{self, Helper};
 use crate::ops::{PullOutcome, Repo};
-use crate::repo::RepoMap;
-use crate::run::{Git, Kind};
-use crate::{VcsError, exclude};
+use crate::repo_add::{self, AddSpec, Auth};
+use crate::run::Git;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -38,13 +38,7 @@ impl Default for Opts {
 }
 
 /// What [`add`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Added {
-    /// Repo path relative to the vault (`overleaf/<name>`).
-    pub path: String,
-    /// Warning to show to the user (plaintext token store).
-    pub warning: Option<String>,
-}
+pub use crate::repo_add::Added;
 
 impl Added {
     /// The report of `overleaf add` for the user: what was added, and the warning
@@ -132,46 +126,6 @@ fn map_access(e: VcsError) -> VcsError {
     }
 }
 
-fn is_auth_error(e: &VcsError) -> bool {
-    matches!(e, VcsError::Git(g) if {
-        let s = g.stderr_tail.to_lowercase();
-        s.contains("authentication failed") || s.contains("401")
-    })
-}
-
-fn append_entry(root: &Path, rel: &str) -> Result<(), VcsError> {
-    let file = root.join(".notes.toml");
-    let old = match std::fs::read_to_string(&file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let mut new = old.clone();
-    if !new.is_empty() && !new.ends_with('\n') {
-        new.push('\n');
-    }
-    if !new.is_empty() {
-        new.push('\n');
-    }
-    // `rel` is a slug below `overleaf/`: no characters that need escaping.
-    new.push_str(&format!(
-        "[[repo]]\npath = \"{rel}\"\nmode = \"shared\"\nkind = \"overleaf\"\n"
-    ));
-    let tmp = root.join(".notes.toml.yantt-tmp");
-    std::fs::write(&tmp, &new)?;
-    std::fs::rename(&tmp, &file)?;
-    if let Err(e) = RepoMap::load(root, false) {
-        // Never leave a broken configuration behind.
-        if old.is_empty() {
-            let _ = std::fs::remove_file(&file);
-        } else {
-            std::fs::write(&file, old)?;
-        }
-        return Err(e);
-    }
-    Ok(())
-}
-
 /// Clones the Overleaf project `url` into `<vault>/overleaf/<slug(name)>` as a
 /// shared repository and registers it in `.notes.toml`.
 ///
@@ -193,65 +147,21 @@ pub fn add(
     }
     .ok_or_else(|| cfg("the name has no letters or digits"))?;
     let rel = format!("overleaf/{slug}");
-    let dest = vault.join(&rel);
-    if dest.exists() || dest.symlink_metadata().is_ok() {
-        return Err(cfg(format!("{rel} already exists")));
-    }
-    if RepoMap::load(vault, false)?
-        .repos()
-        .iter()
-        .any(|r| r.path == Path::new(&rel))
-    {
-        return Err(cfg(format!("{rel} is already a repository of this vault")));
-    }
-    let runner = (opts.git)(vault);
-    let helper = match &opts.helper {
-        Some(h) => h.clone(),
-        None => {
-            let store = cred::default_store_path()
-                .ok_or_else(|| cfg("cannot find a state directory for the token"))?;
-            cred::detect(&runner, store)
-        }
+    let spec = AddSpec {
+        url,
+        dest_rel: &rel,
+        auth: Some(Auth {
+            target: cred::Target::overleaf(),
+            token,
+        }),
+        mode: crate::Mode::Shared,
+        kind: crate::Kind::Overleaf,
     };
-    let warning = helper
-        .is_plaintext()
-        .then(|| cred::PLAINTEXT_WARNING.to_owned());
-
-    cred::approve(&runner, &helper, token)?;
-    let made_overleaf_dir = !vault.join("overleaf").exists();
-    std::fs::create_dir_all(vault.join("overleaf"))?;
-    let hargs = cred::helper_args(&helper);
-    let mut args: Vec<&str> = hargs.iter().map(String::as_str).collect();
-    let dest_s = dest.display().to_string();
-    args.extend(["clone", "-q", "--", url, &dest_s]);
-    let cloned = runner.run(&args, Kind::Network, None);
-    let cleanup = || {
-        let _ = std::fs::remove_dir_all(&dest);
-        if made_overleaf_dir {
-            let _ = std::fs::remove_dir(vault.join("overleaf"));
-        }
+    let o = repo_add::Opts {
+        git: Arc::clone(&opts.git),
+        helper: opts.helper.clone(),
     };
-    if let Err(e) = cloned {
-        cleanup();
-        if is_auth_error(&e) {
-            let _ = cred::reject(&runner, &helper);
-        }
-        return Err(map_access(e));
-    }
-    let finish = || -> Result<(), VcsError> {
-        cred::configure(&(opts.git)(&dest), &helper)?;
-        append_entry(vault, &rel)?;
-        let map = RepoMap::load(vault, vault.join(".git").is_dir())?;
-        if vault.join(".git").is_dir() {
-            exclude::update(vault, &map.nested_paths(), false)?;
-        }
-        Ok(())
-    };
-    if let Err(e) = finish() {
-        cleanup();
-        return Err(e);
-    }
-    Ok(Added { path: rel, warning })
+    repo_add::add(vault, &spec, &o).map_err(map_access)
 }
 
 fn checked_rel(p: &Path) -> Result<(), VcsError> {
@@ -305,6 +215,8 @@ pub fn push_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RepoMap;
+    use crate::run::Kind;
 
     #[test]
     fn messages_are_assembled_here() {

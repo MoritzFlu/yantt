@@ -1,11 +1,12 @@
-//! Credentials for Overleaf's git bridge.
+//! Credentials for https remotes (Overleaf's git bridge, or any https URL).
 //!
 //! Overleaf accepts the user name `git` and an authentication token as the
 //! password. The token goes to a credential helper through `git credential
 //! approve` on stdin: never into argv, config files, the environment or logs.
-//! The helper is scoped to `https://git.overleaf.com` so that no other remote
-//! sees it; it is the libsecret helper if that works, else a `store` file of
-//! mode 0600 in the state directory (plaintext: callers show the warning).
+//! The helper is scoped to one [`Target`] (the Overleaf host, or one repository
+//! URL) so that no other remote sees it; it is the libsecret helper if that
+//! works, else a `store` file of mode 0600 in the state directory (plaintext:
+//! callers show the warning).
 
 use crate::VcsError;
 use crate::run::{Git, Kind, Output};
@@ -15,10 +16,82 @@ use std::path::{Path, PathBuf};
 pub const HOST: &str = "git.overleaf.com";
 /// The user name Overleaf expects.
 pub const USERNAME: &str = "git";
-/// The scoped helper key.
-pub const HELPER_KEY: &str = "credential.https://git.overleaf.com.helper";
 /// Warning for the plaintext fallback.
-pub const PLAINTEXT_WARNING: &str = "no keyring helper (git-credential-libsecret) found: the Overleaf token is stored as plain text in a file readable only by you";
+pub const PLAINTEXT_WARNING: &str = "no keyring helper (git-credential-libsecret) found: the token is stored as plain text in a file readable only by you";
+
+/// What a token is valid for: the scope of the credential helper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// `https://host` or `https://host/path` (no user name): the config scope.
+    scope: String,
+    host: String,
+    /// Repository path without leading slash; sent to the helper if not empty.
+    path: String,
+    username: String,
+}
+
+impl Target {
+    /// Overleaf: the whole host, user name `git`.
+    pub fn overleaf() -> Self {
+        Self {
+            scope: format!("https://{HOST}"),
+            host: HOST.to_owned(),
+            path: String::new(),
+            username: USERNAME.to_owned(),
+        }
+    }
+
+    /// One repository on an https host. The user name is the one in the URL
+    /// (`https://user@host/...`), else `git`; the scope includes the path, so a
+    /// token for one repository is never offered for another.
+    ///
+    /// # Errors
+    /// Not an `https://host/path` URL, or a URL with a port, query or fragment
+    /// or characters that would break the credential protocol.
+    pub fn https(url: &str) -> Result<Self, VcsError> {
+        let bad = || {
+            VcsError::Config("a token needs an https:// URL of the form https://host/path".into())
+        };
+        let rest = url.strip_prefix("https://").ok_or_else(bad)?;
+        if rest.contains(['?', '#', ' ', '\n', '\r', '\0', '\t']) {
+            return Err(bad());
+        }
+        let (auth, rest) = match rest.split_once('/') {
+            Some((a, r)) => (a, r),
+            None => (rest, ""),
+        };
+        let (user, host) = match auth.rsplit_once('@') {
+            Some((u, h)) => (u, h),
+            None => ("", auth),
+        };
+        let user = user.split(':').next().unwrap_or("");
+        if host.is_empty() || host.contains([':', '@']) {
+            return Err(bad());
+        }
+        let path = rest.trim_end_matches('/').to_owned();
+        let host = host.to_ascii_lowercase();
+        let scope = if path.is_empty() {
+            format!("https://{host}")
+        } else {
+            format!("https://{host}/{path}")
+        };
+        Ok(Self {
+            scope,
+            host,
+            path,
+            username: if user.is_empty() { USERNAME } else { user }.to_owned(),
+        })
+    }
+
+    /// The config key of the scoped helper.
+    pub fn helper_key(&self) -> String {
+        format!("credential.{}.helper", self.scope)
+    }
+
+    fn path_key(&self) -> String {
+        format!("credential.{}.useHttpPath", self.scope)
+    }
+}
 
 /// Anything that can run `git` with stdin; [`Git`] does, tests use a fake.
 pub trait GitRun {
@@ -123,15 +196,20 @@ pub fn prepare(helper: &Helper) -> Result<(), VcsError> {
 
 /// `-c` pairs that make one command use `helper` for Overleaf and no other
 /// helper (the empty value resets the list). They hold no secret.
-pub fn helper_args(helper: &Helper) -> Vec<String> {
-    vec![
+pub fn helper_args(helper: &Helper, target: &Target) -> Vec<String> {
+    let key = target.helper_key();
+    let mut a = vec![
         "-c".into(),
         "credential.helper=".into(),
         "-c".into(),
-        format!("{HELPER_KEY}="),
+        format!("{key}="),
         "-c".into(),
-        format!("{HELPER_KEY}={}", helper.config_value()),
-    ]
+        format!("{key}={}", helper.config_value()),
+    ];
+    if !target.path.is_empty() {
+        a.extend(["-c".into(), format!("{}=true", target.path_key())]);
+    }
+    a
 }
 
 /// Overwrites the buffer of `s` (best effort, no new dependency).
@@ -141,8 +219,12 @@ pub fn wipe(s: String) {
     std::hint::black_box(&b);
 }
 
-fn payload(token: Option<&str>) -> String {
-    let mut s = format!("protocol=https\nhost={HOST}\nusername={USERNAME}\n");
+fn payload(target: &Target, token: Option<&str>) -> String {
+    let mut s = format!("protocol=https\nhost={}\n", target.host);
+    if !target.path.is_empty() {
+        s.push_str(&format!("path={}\n", target.path));
+    }
+    s.push_str(&format!("username={}\n", target.username));
     if let Some(t) = token {
         s.push_str("password=");
         s.push_str(t);
@@ -155,13 +237,14 @@ fn payload(token: Option<&str>) -> String {
 fn run_cred(
     git: &dyn GitRun,
     helper: &Helper,
+    target: &Target,
     action: &str,
     token: Option<&str>,
 ) -> Result<(), VcsError> {
-    let mut args = helper_args(helper);
+    let mut args = helper_args(helper, target);
     args.extend(["credential".to_owned(), action.to_owned()]);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let body = payload(token);
+    let body = payload(target, token);
     let r = git.exec(&argv, Kind::Local, Some(body.as_bytes()));
     wipe(body);
     let o = r?;
@@ -172,45 +255,56 @@ fn run_cred(
     }
 }
 
-/// Stores the token for Overleaf through `helper`; the token travels on stdin only.
+/// Stores the token for `target` through `helper`; the token travels on stdin only.
 ///
 /// # Errors
 /// A token with line breaks or NUL, or git failure.
-pub fn approve(git: &dyn GitRun, helper: &Helper, token: &str) -> Result<(), VcsError> {
+pub fn approve(
+    git: &dyn GitRun,
+    helper: &Helper,
+    target: &Target,
+    token: &str,
+) -> Result<(), VcsError> {
     if token.is_empty() || token.contains(['\n', '\r', '\0']) {
         return Err(VcsError::Config(
             "the token is empty or has line breaks".into(),
         ));
     }
     prepare(helper)?;
-    run_cred(git, helper, "approve", Some(token))
+    run_cred(git, helper, target, "approve", Some(token))
 }
 
-/// Forgets the stored Overleaf credential (after a failed authentication).
+/// Forgets the stored credential of `target` (after a failed authentication).
 ///
 /// # Errors
 /// git failure.
-pub fn reject(git: &dyn GitRun, helper: &Helper) -> Result<(), VcsError> {
-    run_cred(git, helper, "reject", None)
+pub fn reject(git: &dyn GitRun, helper: &Helper, target: &Target) -> Result<(), VcsError> {
+    run_cred(git, helper, target, "reject", None)
 }
 
-/// Makes the repository `git` use `helper` for Overleaf: repo-local, scoped,
+/// Makes the repository `git` use `helper` for `target`: repo-local, scoped,
 /// idempotent. Writes no secret.
 ///
 /// # Errors
 /// git failure.
-pub fn configure(git: &dyn GitRun, helper: &Helper) -> Result<(), VcsError> {
+pub fn configure(git: &dyn GitRun, helper: &Helper, target: &Target) -> Result<(), VcsError> {
+    let key = target.helper_key();
+    let key = key.as_str();
     // Exit code 5 (nothing to unset) is fine.
     git.exec(
-        &["config", "--local", "--unset-all", HELPER_KEY],
+        &["config", "--local", "--unset-all", key],
         Kind::Local,
         None,
     )?;
     let value = helper.config_value();
-    let steps: [Vec<&str>; 2] = [
-        vec!["config", "--local", HELPER_KEY, ""],
-        vec!["config", "--local", "--add", HELPER_KEY, &value],
+    let mut steps: Vec<Vec<&str>> = vec![
+        vec!["config", "--local", key, ""],
+        vec!["config", "--local", "--add", key, &value],
     ];
+    let path_key = target.path_key();
+    if !target.path.is_empty() {
+        steps.push(vec!["config", "--local", &path_key, "true"]);
+    }
     for args in &steps {
         let o = git.exec(args, Kind::Local, None)?;
         if o.code != 0 {
@@ -252,13 +346,15 @@ mod tests {
     #[test]
     fn approve_sends_token_on_stdin_only() {
         let f = Fake::default();
-        approve(&f, &Helper::Libsecret, "s3cret-token").unwrap();
+        approve(&f, &Helper::Libsecret, &Target::overleaf(), "s3cret-token").unwrap();
         let calls = f.calls.borrow();
         let (argv, stdin) = &calls[0];
         assert!(!argv.join(" ").contains("s3cret-token"));
         assert_eq!(argv[argv.len() - 2..], ["credential", "approve"]);
-        assert!(argv.contains(&format!("{HELPER_KEY}=libsecret")));
-        assert!(argv.contains(&format!("{HELPER_KEY}=")));
+        let key = Target::overleaf().helper_key();
+        assert_eq!(key, "credential.https://git.overleaf.com.helper");
+        assert!(argv.contains(&format!("{key}=libsecret")));
+        assert!(argv.contains(&format!("{key}=")));
         assert_eq!(
             String::from_utf8(stdin.clone().unwrap()).unwrap(),
             "protocol=https\nhost=git.overleaf.com\nusername=git\npassword=s3cret-token\n\n"
@@ -269,7 +365,7 @@ mod tests {
     fn bad_tokens_are_refused() {
         let f = Fake::default();
         for t in ["", "a\nhost=evil", "a\rb", "a\0b"] {
-            assert!(approve(&f, &Helper::Libsecret, t).is_err());
+            assert!(approve(&f, &Helper::Libsecret, &Target::overleaf(), t).is_err());
         }
         assert!(f.calls.borrow().is_empty());
     }
@@ -277,14 +373,54 @@ mod tests {
     #[test]
     fn configure_resets_then_sets() {
         let f = Fake::default();
-        configure(&f, &Helper::Store(PathBuf::from("/s/it's"))).unwrap();
+        configure(
+            &f,
+            &Helper::Store(PathBuf::from("/s/it's")),
+            &Target::overleaf(),
+        )
+        .unwrap();
+        let key = Target::overleaf().helper_key();
+        let key = key.as_str();
         let calls = f.calls.borrow();
         let c: Vec<_> = calls.iter().map(|(a, _)| a.clone()).collect();
-        assert_eq!(c[0], ["config", "--local", "--unset-all", HELPER_KEY]);
-        assert_eq!(c[1], ["config", "--local", HELPER_KEY, ""]);
-        assert_eq!(c[2][..4], ["config", "--local", "--add", HELPER_KEY]);
+        assert_eq!(c[0], ["config", "--local", "--unset-all", key]);
+        assert_eq!(c[1], ["config", "--local", key, ""]);
+        assert_eq!(c[2][..4], ["config", "--local", "--add", key]);
         assert_eq!(c[2][4], "store --file '/s/it'\\''s'");
         assert!(calls.iter().all(|(_, s)| s.is_none()));
+    }
+
+    #[test]
+    fn https_targets_are_scoped_to_the_repository() {
+        let t = Target::https("https://alice@Example.org/team/repo.git").unwrap();
+        assert_eq!(
+            t.helper_key(),
+            "credential.https://example.org/team/repo.git.helper"
+        );
+        let f = Fake::default();
+        approve(&f, &Helper::Libsecret, &t, "tok").unwrap();
+        let calls = f.calls.borrow();
+        let (argv, stdin) = &calls[0];
+        assert!(
+            argv.contains(
+                &"credential.https://example.org/team/repo.git.useHttpPath=true".to_owned()
+            )
+        );
+        assert_eq!(
+            String::from_utf8(stdin.clone().unwrap()).unwrap(),
+            "protocol=https\nhost=example.org\npath=team/repo.git\nusername=alice\npassword=tok\n\n"
+        );
+        assert_eq!(Target::https("https://h/x").unwrap().username, "git");
+        for bad in [
+            "http://h/x",
+            "ssh://h/x",
+            "file:///x",
+            "https://",
+            "https://h:1/x",
+            "https://h/x?y",
+        ] {
+            assert!(Target::https(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
