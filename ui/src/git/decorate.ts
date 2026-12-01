@@ -1,7 +1,8 @@
 import type { GitFlag } from "../gen/GitFlag";
+import type { GitRepoState } from "../gen/GitRepoState";
 import { icon } from "../shell/icons";
-import { aheadBehind, flagLetter, vaultPath, type GitStore } from "./store";
-import { explainFlag, explainRepo, modeIcon, modeName, repoName, summary } from "./text";
+import { flagLetter, vaultPath, type GitStore } from "./store";
+import { explainFlag, modeIcon } from "./text";
 
 /** A folder holding a changed file gets a muted dot ("child") so changes are visible in collapsed folders. */
 function changedPaths(store: GitStore): { files: Map<string, { flag: GitFlag; why: string }>; dirs: Set<string> } {
@@ -22,10 +23,12 @@ function changedPaths(store: GitStore): { files: Map<string, { flag: GitFlag; wh
  * Dots on the rows of `root` (elements with `data-path`): M / A / ? / U for files, a muted dot for
  * folders that contain changes. Idempotent: an up-to-date row is not touched (safe from a mutation observer).
  */
-export function decorateGit(root: HTMLElement, store: GitStore): void {
+export function decorateGit(root: HTMLElement, store: GitStore, open: () => void = () => {}): void {
   const { files, dirs } = changedPaths(store);
+  const repos = new Map(store.repos().filter((r) => r.root !== "").map((r) => [r.root, r]));
   for (const row of root.querySelectorAll<HTMLElement>("[data-path]")) {
     const path = row.dataset.path!;
+    markRepoRoot(row, row.dataset.dir ? repos.get(path) : undefined, open);
     const f = row.dataset.dir ? undefined : files.get(path);
     const child = !f && (row.dataset.dir ? dirs.has(path) : false);
     const flag = f ? f.flag : child ? "child" : "";
@@ -49,38 +52,37 @@ export function decorateGit(root: HTMLElement, store: GitStore): void {
 }
 
 /**
- * One line per repository above the tree: mode icon, name, branch, ahead/behind and a conflict
- * marker. A click or Enter opens the Git view (`open`). Rebuilt only when the text changes.
+ * A small icon after the folder name of a repository root: the people icon for a shared repository,
+ * a branch for a backup. It names the branch and opens the Git view. Idempotent.
  */
-export function renderRoots(el: HTMLElement, store: GitStore, open: () => void): void {
-  const repos = store.repos();
-  const key = JSON.stringify(repos.map((r) => [r.root, r.mode, r.kind, r.branch, r.ahead, r.behind, r.conflicts.length, r.merging, r.error, r.files.length]));
-  if (el.dataset.key === key) return;
-  el.dataset.key = key;
-  el.replaceChildren(
-    ...repos.map((r) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "y-git-badge";
-      b.dataset.root = r.root;
-      const conflict = r.conflicts.length > 0 || r.merging;
-      b.dataset.state = conflict ? "conflict" : r.error ? "error" : "ok";
-      const parts = [repoName(r), r.branch ?? "", aheadBehind(r)].filter(Boolean);
-      const mode = document.createElement("span");
-      mode.innerHTML = icon(modeIcon(r), 14);
-      const label = document.createElement("span");
-      label.textContent = parts.join(" · ");
-      b.append(mode, label);
-      if (conflict) {
-        const w = document.createElement("span");
-        w.innerHTML = icon("alert", 14);
-        b.append(w);
-      }
-      const tip = [`${modeName(r)} repository ${repoName(r)}: ${summary(r)}`, explainRepo(r), conflict ? "A merge has conflicts: resolve them in the notes." : "", r.error ?? ""].filter(Boolean).join("\n");
-      b.title = `${tip}\nClick to open the Git view`;
-      b.setAttribute("aria-label", tip.replace(/\n/g, ". "));
-      b.addEventListener("click", open);
-      return b;
-    }),
-  );
+function markRepoRoot(row: HTMLElement, repo: GitRepoState | undefined, open: () => void): void {
+  const old = row.querySelector<HTMLButtonElement>(":scope > .y-git-repo-icon");
+  if (!repo) {
+    old?.remove();
+    return;
+  }
+  const kind = repo.kind === "overleaf" ? "Overleaf project" : repo.mode === "shared" ? "shared" : "backup";
+  const name = icon(repo.kind === "plain" && repo.mode === "backup" ? "gitBranch" : modeIcon(repo), 13);
+  const conflict = repo.conflicts.length > 0 || repo.merging;
+  const tip = ["Git repository", repo.branch ?? "", kind, conflict ? "merge conflicts" : ""].filter(Boolean).join(" \u00b7 ");
+  const state = conflict ? "conflict" : repo.error ? "error" : "ok";
+  if (old && old.title === tip && old.dataset.state === state && old.dataset.icon === name) return;
+  const b: HTMLButtonElement = old ?? document.createElement("button");
+  b.type = "button";
+  b.className = "y-git-repo-icon";
+  b.tabIndex = -1;
+  b.dataset.state = state;
+  b.dataset.icon = name;
+  b.dataset.mode = repo.mode;
+  b.title = tip;
+  b.setAttribute("aria-label", `${tip}. Open the Git view`);
+  b.innerHTML = name;
+  if (!old) {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      open();
+    });
+    b.addEventListener("dblclick", (e) => e.stopPropagation());
+    row.querySelector(":scope > .y-tree-name")?.after(b);
+  }
 }

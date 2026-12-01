@@ -12,7 +12,7 @@ import { validateFolderName, validateNoteName } from "../shell/newnote";
 import { badMove, deleteItem, defaultFileOps, moveInto, showFileMenu, type FileMenuHooks, type FileOps } from "./filemenu";
 import { openNewNotePopover } from "../shell/newnote";
 import { openFieldPopover } from "../shell/namefield";
-import { decorateGit, renderRoots } from "../git/decorate";
+import { decorateGit } from "../git/decorate";
 import { gitStore, type GitStore } from "../git/store";
 import { LENS_NAMES, LensPanel, errText, defaultLensDeps, type Lens, type LensDeps } from "./lenses";
 import { errorText } from "../util/error";
@@ -28,9 +28,9 @@ export interface ExplorerDeps {
   ops?: FileOps;
   /** Changes since the user looked (rows of changed notes get a dot); the app-wide store by default. */
   changes?: () => ChangesStore;
-  /** Git state for the repository badges and file dots; the app-wide store by default. */
+  /** Git state for the repository icons and file dots; the app-wide store by default. */
   git?: () => GitStore;
-  /** Opens the Git view (a click on a repository badge). */
+  /** Opens the Git view (a click on a repository icon). */
   openGit?: () => void;
 }
 
@@ -127,10 +127,7 @@ export class ExplorerTree {
     this.tree = document.createElement("div");
     this.tree.setAttribute("role", "tree");
     this.tree.className = "y-tree";
-    const roots = document.createElement("div");
-    roots.className = "y-git-roots";
-    roots.setAttribute("aria-label", "Git repositories");
-    root.append(strip, roots, this.tree);
+    root.append(strip, this.tree);
     this.lensPanel = new LensPanel(root, deps.lens ?? defaultLensDeps, (p) => deps.open(p), (row, at) => this.lensMenu(row, at));
     this.offNotes = onNotesChange(() => {
       void this.updateInboxBadge();
@@ -142,14 +139,10 @@ export class ExplorerTree {
     const openGit = deps.openGit ?? ((): void => void import("../git/commands").then((m) => m.showGit()));
     const decorate = (): void => {
       decorateChanged(root, store.byPath());
-      decorateGit(root, git);
+      decorateGit(root, git, openGit);
     };
     this.offChanges = store.subscribe(decorate);
-    this.offGit = git.subscribe(() => {
-      renderRoots(roots, git, openGit);
-      decorate();
-    });
-    renderRoots(roots, git, openGit);
+    this.offGit = git.subscribe(decorate);
     // Rows are rebuilt on expand, refresh and lens switches: dot them again (attribute changes only, no loop).
     if (typeof MutationObserver === "function") {
       let queued = false;

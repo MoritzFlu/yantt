@@ -96,20 +96,39 @@ describe("Explorer badges and dots", () => {
     expect(root.querySelector(".y-git-dot")).toBeNull();
   });
 
-  it("repository badges show mode, branch, ahead/behind and conflicts, and open the Git view", async () => {
-    const { root, tree, git, openGit } = mk([repo({ ahead: 2, behind: 1 }), repo({ root: "papers", mode: "shared", kind: "overleaf", conflicts: ["a.md"], merging: true })]);
+  it("a repository root folder gets an icon after its name that names the branch and opens the Git view", async () => {
+    const { root, tree, git, openGit } = mk([
+      repo({ root: "papers", mode: "shared", kind: "plain", branch: "master" }),
+      repo({ root: "", mode: "backup" }),
+    ]);
     await tree.load();
-    const badges = [...root.querySelectorAll<HTMLElement>(".y-git-badge")];
-    expect(badges.length).toBe(2);
-    expect(badges[0]!.textContent).toMatch(/main · ↑2 ↓1/);
-    expect(badges[0]!.title).toMatch(/Backup repository/);
-    expect(badges[1]!.dataset.state).toBe("conflict");
-    expect(badges[1]!.title).toMatch(/Overleaf project/);
-    expect(badges[1]!.querySelectorAll("svg").length).toBe(2); // mode icon + conflict warning
-    badges[0]!.click();
-    expect(openGit).toHaveBeenCalled();
+    const icons = [...root.querySelectorAll<HTMLElement>(".y-git-repo-icon")];
+    expect(icons.length).toBe(1); // the vault's own repository has no folder row
+    const i = icons[0]!;
+    expect(i.closest<HTMLElement>("[data-path]")!.dataset.path).toBe("papers");
+    expect(i.previousElementSibling!.classList.contains("y-tree-name")).toBe(true);
+    expect(i.title).toBe("Git repository \u00b7 master \u00b7 shared");
+    expect(i.querySelectorAll("svg").length).toBe(1);
+    expect(root.querySelector(".y-git-badge, .y-git-roots")).toBeNull();
+    const sharedIcon = i.dataset.icon;
+    i.click();
+    expect(openGit).toHaveBeenCalledTimes(1);
+    expect(row(root, "papers").getAttribute("aria-expanded")).toBe("false"); // the click does not toggle the folder
+    // a backup uses another icon and tooltip; the icon follows the store and goes with the repository
+    git.set([repo({ root: "papers", mode: "backup", branch: "main" })]);
+    await tick();
+    const j = root.querySelector<HTMLElement>(".y-git-repo-icon")!;
+    expect(j.title).toBe("Git repository \u00b7 main \u00b7 backup");
+    expect(j.dataset.icon).not.toBe(sharedIcon);
     git.set([]);
-    expect(root.querySelectorAll(".y-git-badge").length).toBe(0);
+    await tick();
+    expect(root.querySelector(".y-git-repo-icon")).toBeNull();
+  });
+
+  it("plain files and non-repository folders get no repository icon", async () => {
+    const { root, tree } = mk([repo({ root: "other" })]);
+    await tree.load();
+    expect(root.querySelector(".y-git-repo-icon")).toBeNull();
   });
 });
 
