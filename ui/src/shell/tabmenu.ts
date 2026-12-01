@@ -53,7 +53,10 @@ export function installTabMenu(el: HTMLElement, api: DockviewApi): void {
   el.addEventListener("contextmenu", (e) => {
     const tab = (e.target as HTMLElement | null)?.closest?.(".dv-tab");
     if (!tab) return;
-    const p = api.panels.find((x) => tabElement(x.id) === tab);
+    const p = api.panels.find((x) => {
+      const t = tabElement(x.id);
+      return t !== null && (t === tab || tab.contains(t));
+    });
     if (!p || !isMainPanel(p.id)) return;
     e.preventDefault();
     openContextMenu(menuItems(api, p.id), { x: e.clientX, y: e.clientY }, { label: "Tab actions" });
