@@ -129,6 +129,11 @@ pub enum Cmd {
     GetMetrics,
     /// The current user configuration (also pushed as `configChanged`).
     GetConfig,
+    /// The UI has flushed its notes after `flushRequested { id }`.
+    FlushDone {
+        #[ts(type = "number")]
+        id: u64,
+    },
     /// Whether closing the window hides it to the tray (also pushed as `trayChanged`).
     TrayStatus,
     /// Take the commands chosen in the tray menu that the UI has not run yet
@@ -1305,6 +1310,12 @@ pub enum CoreEvent {
     /// shown and `tray.close_to_tray` is on) changed.
     TrayChanged {
         hide_on_close: bool,
+    },
+    /// The session is ending (SIGTERM, SIGHUP): flush every open note exactly as
+    /// the close button does, then answer with `flushDone { id }` (within 6 s).
+    FlushRequested {
+        #[ts(type = "number")]
+        id: u64,
     },
     /// The tray menu chose commands: fetch them with `takeTrayCommands` and run them.
     TrayCommands,

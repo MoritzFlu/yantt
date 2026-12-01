@@ -68,6 +68,10 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             lock(&app.metrics).push((name, value_ms));
             return Ok(Reply::Ok);
         }
+        Cmd::FlushDone { id } => {
+            crate::session::flush_done(app, id);
+            return Ok(Reply::Ok);
+        }
         Cmd::TrayStatus => {
             return Ok(Reply::TrayStatus {
                 hide_on_close: app.tray.hide_on_close(),
@@ -541,6 +545,7 @@ fn execute(
         Cmd::ReportMetric { .. }
         | Cmd::GetMetrics
         | Cmd::GetConfig
+        | Cmd::FlushDone { .. }
         | Cmd::TrayStatus
         | Cmd::TakeTrayCommands
         | Cmd::ListThemes

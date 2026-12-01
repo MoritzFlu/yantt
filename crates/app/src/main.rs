@@ -211,6 +211,16 @@ fn main() {
             let host = Arc::new(yantt_app::tray::DbusHost::start(|_| {}));
             yantt_app::tray::install(app.handle(), &for_setup, &*host);
             app.manage(host);
+            // SIGTERM/SIGHUP: the UI flushes unsaved notes, then the app exits (T1).
+            let exit_app = app.handle().clone();
+            if let Err(e) = yantt_app::session::install_signals(&for_setup, move || {
+                exit_app.exit(0);
+                // Should the event loop not stop, do not hang on.
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                std::process::exit(0);
+            }) {
+                eprintln!("yantt: cannot handle SIGTERM and SIGHUP: {e}");
+            }
             Ok(())
         });
     // Dev-only automation hook for scripts/gui (never in release builds).

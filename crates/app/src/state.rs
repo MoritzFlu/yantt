@@ -182,6 +182,8 @@ pub struct AppState {
     pub terminals: crate::terminal::Terminals,
     /// Tray icon state shared with the UI.
     pub tray: crate::tray::TrayState,
+    /// Flush requests at the end of the session.
+    pub flush_gate: crate::session::FlushGate,
     /// Bibliography (Zotero) state.
     pub(crate) cite: crate::cite_cmds::CiteHost,
     /// Lint lane (runs after saves).
@@ -245,6 +247,7 @@ impl AppState {
             git: crate::git::GitHost::default(),
             terminals: crate::terminal::Terminals::default(),
             tray: crate::tray::TrayState::default(),
+            flush_gate: crate::session::FlushGate::default(),
             cite: crate::cite_cmds::CiteHost::default(),
             lint: crate::lint_host::LintHost::default(),
             runner: {

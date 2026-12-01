@@ -1,5 +1,5 @@
 import "../styles/editor.css";
-import { dispatch } from "../ipc";
+import { dispatch, onCoreEvent } from "../ipc";
 import { commands, statusItems, views, type View } from "../registry";
 import type { SaveStatus, SaveTransport } from "../editor/autosave";
 import { EditorController } from "../editor/controller";
@@ -86,6 +86,19 @@ export async function flushAll(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<vo
   }
   // Whatever could not be saved goes to the journal right away.
   await Promise.allSettled(allTracked().filter((t) => t.saver.status !== "clean").map((t) => t.journalNow?.()));
+}
+
+let flushing: Promise<void> | null = null;
+
+/**
+ * `flushAll`, but a request that arrives while one runs (close button and a
+ * SIGTERM at the same time) shares it instead of starting a second flush.
+ */
+export function flushOnce(): Promise<void> {
+  flushing ??= flushAll().finally(() => {
+    flushing = null;
+  });
+  return flushing;
 }
 
 /** Closes (disposes) all editor panels; each panel flushes before closing its document. */
@@ -175,14 +188,26 @@ export function createCloseHandler(deps: CloseDeps): () => Promise<void> {
   };
 }
 
+let unsubscribeSessionFlush: (() => void) | null = null;
+
 /** Intercepts window close so that pending edits are saved first (Tauri only). */
 export async function installCloseFlush(): Promise<void> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const win = getCurrentWindow();
   const handler = createCloseHandler({
-    flush: flushAll,
+    flush: flushOnce,
     unsaved: unsavedNotes,
     destroy: () => win.destroy(),
+  });
+  // The session is ending (SIGTERM, SIGHUP): flush like the close button, then answer.
+  unsubscribeSessionFlush?.();
+  unsubscribeSessionFlush = onCoreEvent((e) => {
+    if (e.type !== "flushRequested") return;
+    const id = e.data.id;
+    void flushOnce()
+      .catch((err) => console.warn("flush at session end failed", err))
+      .then(() => dispatch({ type: "flushDone", data: { id } }))
+      .catch((err) => console.warn("flushDone failed", err));
   });
   await win.onCloseRequested((event) => {
     event.preventDefault();
