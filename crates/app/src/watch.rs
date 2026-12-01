@@ -253,6 +253,36 @@ pub fn handle(app: &AppState, sleeper: &Arc<dyn Sleeper>, events: &[WatchEvent])
     }
     emit_dir_changes(app, &root, events, rescan);
 
+    // A renamed directory moves every open note below it (the event names only the
+    // directory): expand it to the notes' own renames.
+    let dir_renames: Vec<(VaultPath, VaultPath)> = renames
+        .iter()
+        .filter(|(_, t)| t.to_path(&root).is_dir())
+        .cloned()
+        .collect();
+    if !dir_renames.is_empty() {
+        let open: BTreeSet<VaultPath> = lock(&app.inner)
+            .vault
+            .as_ref()
+            .filter(|v| v.root() == root)
+            .map(|v| v.open_paths().into_iter().collect())
+            .unwrap_or_default();
+        for (f, t) in &dir_renames {
+            let prefix = format!("{}/", f.as_str());
+            for p in &open {
+                let Some(rest) = p.as_str().strip_prefix(&prefix) else {
+                    continue;
+                };
+                let Ok(to) = VaultPath::from_rel(&format!("{}/{rest}", t.as_str())) else {
+                    continue;
+                };
+                if to.to_path(&root).is_file() {
+                    renames.push((p.clone(), to));
+                }
+            }
+        }
+    }
+
     // Renames: follow the note, then look at the new path (content may differ).
     if !renames.is_empty() {
         let mut out = Vec::new();
@@ -395,6 +425,46 @@ fn snapshot(app: &AppState, root: &Path, p: &VaultPath) -> Vec<DocSnap> {
         .collect()
 }
 
+/// Where a vanished note `p` may have gone: the files created in the batch, and for
+/// a created directory (a renamed folder is reported as a create of its new name)
+/// the files below it that have the note's file name.
+fn candidates_for(root: &Path, p: &VaultPath, created: &[VaultPath]) -> Vec<VaultPath> {
+    const MAX_SCAN: usize = 2000;
+    let name = p.as_str().rsplit('/').next().unwrap_or_default();
+    let mut out = Vec::new();
+    let mut seen = 0usize;
+    for c in created {
+        if !c.to_path(root).is_dir() {
+            out.push(c.clone());
+            continue;
+        }
+        let mut stack = vec![c.clone()];
+        while let Some(d) = stack.pop() {
+            let Ok(list) = std::fs::read_dir(d.to_path(root)) else {
+                continue;
+            };
+            for e in list.flatten() {
+                seen += 1;
+                if seen > MAX_SCAN {
+                    return out;
+                }
+                let n = e.file_name().to_string_lossy().into_owned();
+                let Ok(v) = VaultPath::from_rel(&format!("{}/{n}", d.as_str())) else {
+                    continue;
+                };
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    if !n.starts_with('.') {
+                        stack.push(v);
+                    }
+                } else if n == name {
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Looks at the file at `p` and reports what happened to the documents open there.
 fn process(
     app: &AppState,
@@ -426,7 +496,8 @@ fn process(
         // the same content among the files created in this batch.
         let mut moved: BTreeMap<DocId, VaultPath> = BTreeMap::new();
         if settled == Settled::Gone {
-            for (tried, c) in created.iter().filter(|c| *c != p).enumerate() {
+            let candidates = candidates_for(root, p, created);
+            for (tried, c) in candidates.iter().filter(|c| *c != p).enumerate() {
                 if tried >= MAX_CANDIDATES || moved.len() == snap.len() {
                     break;
                 }
@@ -697,6 +768,27 @@ mod tests {
         assert_eq!(evs.len(), 1);
         assert!(matches!(&evs[0], CoreEvent::DocMoved { id: i, path }
             if *i == id && path.as_str() == "b.md"));
+    }
+
+    #[test]
+    fn directory_rename_moves_the_documents_below_it() {
+        let f = fx();
+        std::fs::create_dir_all(f.root.join("old/sub")).unwrap();
+        std::fs::write(f.root.join("old/sub/n.md"), "x\n").unwrap();
+        let id = f.open("old/sub/n.md", "x\n");
+        let other = f.open("keep.md", "k\n");
+        f.events();
+        std::fs::rename(f.root.join("old"), f.root.join("new")).unwrap();
+        f.run(&[WatchEvent::Renamed {
+            from: f.root.join("old"),
+            to: f.root.join("new"),
+        }]);
+        let evs = f.events();
+        assert!(
+            matches!(&evs[..], [CoreEvent::DocMoved { id: i, path }]
+                if *i == id && path.as_str() == "new/sub/n.md"),
+            "{evs:?} {other:?}"
+        );
     }
 
     #[test]

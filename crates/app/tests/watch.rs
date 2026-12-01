@@ -254,6 +254,53 @@ fn rename_to_other_name_moves_and_later_save_writes_new_path() {
 }
 
 #[test]
+fn external_directory_rename_moves_open_notes() {
+    let f = fx();
+    std::fs::create_dir_all(f.root.join("old")).unwrap();
+    write_note(&f.root, "old/a.md", "one\n");
+    let (id, base) = f.open("old/a.md");
+    std::fs::rename(f.root.join("old"), f.root.join("new")).unwrap();
+    let e = f.wait(
+        "DocMoved",
+        |e| matches!(e, CoreEvent::DocMoved { id: i, .. } if *i == id),
+    );
+    assert!(matches!(e, CoreEvent::DocMoved { path, .. } if path.as_str() == "new/a.md"));
+    let r = f.save(id, 1, base, "new\n", false);
+    assert!(matches!(r, Reply::Saved { .. }), "{r:?}");
+    assert_eq!(std::fs::read(f.root.join("new/a.md")).unwrap(), b"new\n");
+}
+
+#[test]
+fn in_app_folder_move_moves_open_notes() {
+    let f = fx();
+    std::fs::create_dir_all(f.root.join("old")).unwrap();
+    write_note(&f.root, "old/a.md", "one\n");
+    let (id, _) = f.open("old/a.md");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let r = dispatch(
+            &f.app,
+            Cmd::MoveDir {
+                from: vp("old"),
+                to: vp("new"),
+            },
+        );
+        match r {
+            Ok(Reply::FolderMoved { .. }) => break,
+            Err(e) if Instant::now() < deadline && format!("{e:?}").contains("Busy") => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => panic!("move failed: {r:?}"),
+        }
+    }
+    let e = f.wait(
+        "DocMoved",
+        |e| matches!(e, CoreEvent::DocMoved { id: i, .. } if *i == id),
+    );
+    assert!(matches!(e, CoreEvent::DocMoved { path, .. } if path.as_str() == "new/a.md"));
+}
+
+#[test]
 fn core_move_of_open_dirty_note_retargets_rekeys_journal_and_saves_new_path() {
     let f = fx();
     write_note(&f.root, "inbox/a.md", "one\n");
