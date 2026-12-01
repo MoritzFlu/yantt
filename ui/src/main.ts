@@ -15,6 +15,7 @@ import { registerQuickInputCommands } from "./commands/quickopen";
 import { commands } from "./registry";
 import { connectTauri } from "./bridge";
 import { disableInvoke, dispatch, onCoreEvent } from "./ipc";
+import { installTrayCommands } from "./tray";
 import { applyTheme, defaultThemeId, isThemePinned, onThemeUnpinned, setThemeChoice, pairedThemeId, prefersDark, setXtermTheme, toXtermTheme } from "./theme";
 import { toast } from "./shell/toast";
 import { appState } from "./app-state";
@@ -181,6 +182,7 @@ async function startBackend(): Promise<void> {
         break;
     }
   });
+  installTrayCommands();
   await followSystemTheme().catch((e) => console.warn("cannot apply default theme", e));
   window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => void followSystemTheme());
 }

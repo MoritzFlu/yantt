@@ -117,14 +117,51 @@ export interface CloseDeps {
   flush(): Promise<void>;
   unsaved(): string[];
   destroy(): Promise<void> | void;
+  /** Whether the close button hides the window to the tray (a tray icon is shown). */
+  hideOnClose?(): boolean;
+  /** Hides the window; rejects when that is not possible (then the window quits as without a tray). */
+  hide?(): Promise<void> | void;
+  /** Tells the user the window stays because notes could not be saved. */
+  stayVisible?(paths: string[]): void;
 }
 
-/** Builds a close-request handler that never drops unsaved edits without confirmation. */
-export function createCloseHandler(deps: CloseDeps): () => Promise<void> {
+/** What asked to close: the window's close button, or Quit (tray menu). Quit never hides. */
+export type CloseReason = "button" | "quit";
+
+/**
+ * Builds a close-request handler that never drops unsaved edits without confirmation.
+ * With a tray, the close button flushes and hides the window instead (T1: every real exit
+ * still flushes; T2: without a tray, or when hiding fails, it quits as before).
+ */
+export function createCloseHandler(deps: CloseDeps): (reason?: CloseReason) => Promise<void> {
   let closing = false;
-  return async () => {
+  return async (reason = "button") => {
     if (closing) return;
     closing = true;
+    if (reason === "button" && deps.hideOnClose?.() && deps.hide) {
+      let paths: string[] = [];
+      let ok = true;
+      try {
+        await deps.flush();
+        paths = deps.unsaved();
+      } catch {
+        ok = false;
+      }
+      if (!ok || paths.length > 0) {
+        // Notes that could not be saved: keep the window in front of the user.
+        closing = false;
+        deps.stayVisible?.(paths);
+        return;
+      }
+      try {
+        await deps.hide();
+        closing = false;
+        return;
+      } catch (e) {
+        console.warn("cannot hide the window; closing instead", e);
+        // Fall through to the normal close.
+      }
+    }
     let paths: string[] = [];
     let failure: string | null = null;
     try {
@@ -189,6 +226,8 @@ export function createCloseHandler(deps: CloseDeps): () => Promise<void> {
 }
 
 let unsubscribeSessionFlush: (() => void) | null = null;
+let unsubscribeTray: (() => void) | null = null;
+let hideOnClose = false;
 
 /** Intercepts window close so that pending edits are saved first (Tauri only). */
 export async function installCloseFlush(): Promise<void> {
@@ -198,7 +237,25 @@ export async function installCloseFlush(): Promise<void> {
     flush: flushOnce,
     unsaved: unsavedNotes,
     destroy: () => win.destroy(),
+    hideOnClose: () => hideOnClose,
+    hide: () => win.hide(),
+    stayVisible: (paths) =>
+      toastError(
+        paths.length ? `Not hidden: ${paths.join(", ")} could not be saved` : "Not hidden: saving failed",
+      ),
   });
+  // The tray (see ../tray.ts): whether close hides, and Quit from the tray menu.
+  hideOnClose = false;
+  unsubscribeTray?.();
+  unsubscribeTray = onCoreEvent((e) => {
+    if (e.type === "trayChanged") hideOnClose = e.data.hideOnClose;
+    else if (e.type === "quitRequested") void handler("quit");
+  });
+  void dispatch({ type: "trayStatus" })
+    .then((r) => {
+      if (r.type === "trayStatus") hideOnClose = r.data.hideOnClose;
+    })
+    .catch((err) => console.warn("trayStatus failed", err));
   // The session is ending (SIGTERM, SIGHUP): flush like the close button, then answer.
   unsubscribeSessionFlush?.();
   unsubscribeSessionFlush = onCoreEvent((e) => {
@@ -211,7 +268,7 @@ export async function installCloseFlush(): Promise<void> {
   });
   await win.onCloseRequested((event) => {
     event.preventDefault();
-    void handler();
+    void handler("button");
   });
 }
 

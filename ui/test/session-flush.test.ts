@@ -13,13 +13,14 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 
 const dispatch = vi.fn(async (_c: unknown) => ({ type: "ok" }));
-let handler: ((e: unknown) => void) | null = null;
+const handlers = new Set<(e: unknown) => void>();
+const handler = (e: unknown): void => handlers.forEach((h) => h(e));
 vi.mock("../src/ipc", () => ({
   dispatch: (c: unknown) => dispatch(c),
   onCoreEvent: (h: (e: unknown) => void) => {
-    handler = h;
+    handlers.add(h);
     return () => {
-      handler = null;
+      handlers.delete(h);
     };
   },
 }));
@@ -56,7 +57,7 @@ afterEach(() => {
 describe("flush at the end of the session", () => {
   it("flushes the open notes and answers with the request id", async () => {
     const a = add(saved, "a.md");
-    handler!({ type: "flushRequested", data: { id: 7 } });
+    handler({ type: "flushRequested", data: { id: 7 } });
     await settle();
     expect(a.calls()).toBe(1);
     expect(dispatch).toHaveBeenCalledWith({ type: "flushDone", data: { id: 7 } });
@@ -64,7 +65,7 @@ describe("flush at the end of the session", () => {
 
   it("still answers when a note cannot be saved", async () => {
     add(async () => ({ kind: "conflict", disk: "x", diskText: null }), "a.md");
-    handler!({ type: "flushRequested", data: { id: 8 } });
+    handler({ type: "flushRequested", data: { id: 8 } });
     await settle();
     expect(dispatch).toHaveBeenCalledWith({ type: "flushDone", data: { id: 8 } });
   });
@@ -72,7 +73,7 @@ describe("flush at the end of the session", () => {
   it("shares one flush with a close request that runs at the same time", async () => {
     const a = add(saved, "a.md");
     void closeCb!({ preventDefault: () => {} });
-    handler!({ type: "flushRequested", data: { id: 9 } });
+    handler({ type: "flushRequested", data: { id: 9 } });
     await settle();
     expect(a.calls()).toBe(1);
     expect(dispatch).toHaveBeenCalledWith({ type: "flushDone", data: { id: 9 } });
@@ -80,7 +81,9 @@ describe("flush at the end of the session", () => {
   });
 
   it("ignores other events", async () => {
-    handler!({ type: "toast", data: { message: "x" } });
+    await settle();
+    dispatch.mockClear();
+    handler({ type: "toast", data: { message: "x" } });
     await settle();
     expect(dispatch).not.toHaveBeenCalled();
   });
