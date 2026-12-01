@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Stop the headless app and compositor started by start.sh.
+# Usage: scripts/gui/stop.sh [--purge]
+#   Always removes this instance's copy of the app binary (~400 MB; /tmp is often in RAM).
+#   --purge also removes $GUI_DIR and the run directory (logs, notes, screenshots).
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO/scripts/gui/env.sh"
 for f in app sway; do
@@ -11,5 +14,10 @@ for f in app sway; do
 done
 # Only this instance: other harness instances (other GUI_DIR) keep running.
 pkill -f "sway -c $GUI_DIR/sway.conf" 2>/dev/null
-rm -f "$SOCK" "$RUN_DIR"/wayland-* "$RUN_DIR"/sway-ipc.* 2>/dev/null; true
+rm -f "$SOCK" "$RUN_DIR"/wayland-* "$RUN_DIR"/sway-ipc.* 2>/dev/null
+rm -f "$GUI_DIR/yantt-app"
+if [[ "${1:-}" == --purge ]]; then
+  chmod -R u+w "$GUI_DIR" 2>/dev/null   # bin/ is read-only (rule H2)
+  rm -rf "${GUI_DIR:?}" "${RUN_DIR:?}"
+fi
 echo stopped

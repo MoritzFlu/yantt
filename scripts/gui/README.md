@@ -5,6 +5,13 @@ socket, `shot.sh` takes screenshots, `stop.sh` stops only this instance. Use you
 `GUI_DIR` and `GUI_RUN_DIR` (for example `/tmp/yantt-mytest` and `/tmp/yantt-mytest-run`) so that
 parallel runs do not disturb each other. Nothing opens on the real desktop.
 
+## Rule H4: always stop, and purge when done
+
+`/tmp` is often a RAM-backed tmpfs. Every instance copies the app binary (~400 MB) into `$GUI_DIR`,
+and a forgotten instance keeps a headless sway and a webview running. Always end a run with
+`stop.sh` (removes the binary copy); use `stop.sh --purge` when the logs and screenshots are no
+longer needed (removes `$GUI_DIR` and the run directory).
+
 ## Rule H2: never start the real `claude`
 
 A test once started `/usr/bin/claude` from "Send selection to Claude". Therefore:
