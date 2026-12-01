@@ -162,9 +162,9 @@ pub fn restart(app: &AppState, root: &Path) {
 }
 
 fn ignored(rel: &VaultPath) -> bool {
-    rel.as_str()
-        .split('/')
-        .any(|c| c == ".git" || c.starts_with(TMP_PREFIX) || c.starts_with(DISPLACED_PREFIX))
+    rel.as_str().split('/').any(|c| {
+        c == ".git" || c == ".yantt" || c.starts_with(TMP_PREFIX) || c.starts_with(DISPLACED_PREFIX)
+    })
 }
 
 /// Vault-relative path of `abs`, unless it is outside `root` or internal.
@@ -842,6 +842,8 @@ mod tests {
             },
             WatchEvent::Changed(f.root.join(&tmp)),
             WatchEvent::Changed(f.root.join(".git/index")),
+            // A repository being cloned into staging is invisible.
+            WatchEvent::Changed(f.root.join(".yantt/staging/repo-1/repo/a.md")),
             WatchEvent::Changed(PathBuf::from("/elsewhere/a.md")),
         ]);
         assert_eq!(

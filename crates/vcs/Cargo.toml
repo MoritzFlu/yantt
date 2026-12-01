@@ -12,7 +12,7 @@ workspace = true
 serde = { workspace = true }
 yantt-config = { path = "../config" }
 thiserror = { workspace = true }
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "fs"] }
 tempfile = { workspace = true, optional = true }
 
 [features]

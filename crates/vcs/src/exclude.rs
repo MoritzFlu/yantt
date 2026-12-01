@@ -1,6 +1,6 @@
 //! The managed block in `<root>/.git/info/exclude`.
 //!
-//! It keeps nested repositories (and `.yantt/`) out of the parent's `add -A`.
+//! It keeps nested repositories, `.yantt/` (staging) and `.trash/` out of the parent's `add -A`.
 //! Lines outside the block belong to the user and are preserved.
 
 use crate::VcsError;
@@ -24,9 +24,9 @@ fn pattern(p: &Path) -> String {
     o
 }
 
-/// Returns `existing` with the managed block replaced by one listing `nested`
-/// (and `.yantt/` if `yantt_dir`). No lines → the block is removed.
-pub fn render(existing: &str, nested: &[PathBuf], yantt_dir: bool) -> String {
+/// Returns `existing` with the managed block replaced by one listing `nested`,
+/// `.yantt/` and `.trash/`.
+pub fn render(existing: &str, nested: &[PathBuf]) -> String {
     let mut keep: Vec<&str> = Vec::new();
     let mut inside = false;
     for l in existing.lines() {
@@ -45,9 +45,7 @@ pub fn render(existing: &str, nested: &[PathBuf], yantt_dir: bool) -> String {
     let mut lines: Vec<String> = nested.iter().map(|p| pattern(p)).collect();
     lines.sort();
     lines.dedup();
-    if yantt_dir {
-        lines.push("/.yantt/".to_owned());
-    }
+    lines.push("/.yantt/".to_owned());
     // Deleted notes go to the vault's trash (D104); never back them up.
     lines.push("/.trash/".to_owned());
     let mut out = keep.join("\n");
@@ -74,7 +72,7 @@ pub fn render(existing: &str, nested: &[PathBuf], yantt_dir: bool) -> String {
 ///
 /// # Errors
 /// `.git` is not a directory, or the file cannot be read or written.
-pub fn update(root: &Path, nested: &[PathBuf], yantt_dir: bool) -> Result<bool, VcsError> {
+pub fn update(root: &Path, nested: &[PathBuf]) -> Result<bool, VcsError> {
     let git = root.join(".git");
     if !git.is_dir() {
         return Err(VcsError::Config(format!(
@@ -88,7 +86,7 @@ pub fn update(root: &Path, nested: &[PathBuf], yantt_dir: bool) -> Result<bool, 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let new = render(&old, nested, yantt_dir);
+    let new = render(&old, nested);
     if new == old {
         return Ok(false);
     }
@@ -110,28 +108,25 @@ mod tests {
     #[test]
     fn idempotent_and_preserving() {
         let user = "# mine\n*.swp\n";
-        let a = render(user, &n(&["thesis", "sub/x"]), true);
+        let a = render(user, &n(&["thesis", "sub/x"]));
         assert!(a.starts_with(user));
         assert!(a.contains("/thesis/\n"));
         assert!(a.contains("/sub/x/\n"));
         assert!(a.contains("/.yantt/\n"));
-        assert_eq!(render(&a, &n(&["sub/x", "thesis"]), true), a);
-        let b = render(&a, &n(&["other"]), false);
+        assert_eq!(render(&a, &n(&["sub/x", "thesis"])), a);
+        let b = render(&a, &n(&["other"]));
         assert!(b.starts_with(user));
-        assert!(b.contains("/other/") && !b.contains("thesis") && !b.contains(".yantt"));
-        let c = render(&b, &[], false);
+        assert!(b.contains("/other/") && !b.contains("thesis"));
+        let c = render(&b, &[]);
         assert!(c.starts_with(user) && c.contains("/.trash/\n") && !c.contains("other"));
     }
 
     #[test]
     fn empty_stays_empty_and_escapes() {
         // The managed block always lists the vault trash (D104).
-        assert!(render("", &[], false).contains("/.trash/\n"));
-        assert_eq!(
-            render(&render("", &[], false), &[], false),
-            render("", &[], false)
-        );
-        assert!(render("", &n(&["a b", "#x"]), false).contains("/a\\ b/\n"));
+        assert!(render("", &[]).contains("/.trash/\n"));
+        assert_eq!(render(&render("", &[]), &[]), render("", &[]));
+        assert!(render("", &n(&["a b", "#x"])).contains("/a\\ b/\n"));
     }
 
     #[test]
@@ -139,10 +134,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join(".git/info")).unwrap();
         std::fs::write(d.path().join(".git/info/exclude"), "keep\n").unwrap();
-        assert!(update(d.path(), &n(&["t"]), false).unwrap());
-        assert!(!update(d.path(), &n(&["t"]), false).unwrap());
+        assert!(update(d.path(), &n(&["t"])).unwrap());
+        assert!(!update(d.path(), &n(&["t"])).unwrap());
         let t = std::fs::read_to_string(d.path().join(".git/info/exclude")).unwrap();
         assert!(t.starts_with("keep\n") && t.contains("/t/"));
-        assert!(update(tempfile::tempdir().unwrap().path(), &[], false).is_err());
+        assert!(update(tempfile::tempdir().unwrap().path(), &[]).is_err());
     }
 }

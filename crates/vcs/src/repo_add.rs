@@ -1,6 +1,12 @@
 //! Adds a git repository to a vault: clone, register in `.notes.toml`, hide it
 //! from the vault's own backup. [`crate::overleaf::add`] is a thin wrapper.
 //!
+//! The clone goes to a marked staging folder `<vault>/.yantt/staging/repo-<id>/`
+//! (never visible to the watcher, the index or the vault's backup). Only when it
+//! is complete and excluded from the vault's backup is it renamed to its
+//! destination, which is never replaced if it exists. A failure removes the
+//! staging folder and nothing else.
+//!
 //! Never prompts: a token comes from the caller and goes to a credential
 //! helper through stdin (see [`crate::cred`]).
 
@@ -8,7 +14,7 @@ use crate::cred::{self, Helper};
 use crate::repo::RepoMap;
 use crate::run::{Git, Kind as GitKind};
 use crate::{Kind, Mode, VcsError, exclude};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Options of [`add`]; the default is the production behaviour.
@@ -124,17 +130,141 @@ pub(crate) fn append_entry(root: &Path, rel: &str, mode: Mode, kind: Kind) -> Re
     Ok(())
 }
 
-/// Clones `spec.url` into `<vault>/<spec.dest_rel>` and registers it in
-/// `.notes.toml`.
-///
-/// # Errors
-/// An existing or registered path, git or file system failure. Overleaf
-/// repositories map a refused access to [`VcsError::PremiumRequired`]. A failed
-/// clone leaves nothing behind.
-pub fn add(vault: &Path, spec: &AddSpec, opts: &Opts) -> Result<Added, VcsError> {
-    let rel = spec.dest_rel;
+/// Staging folders live below `<vault>/.yantt/staging/`.
+pub const STAGING_DIR: &str = ".yantt/staging";
+const MARKER: &str = ".yantt-staging";
+const CLONE_DIR: &str = "repo";
+
+/// A staging folder of ours: `<vault>/.yantt/staging/repo-<id>/` with a marker
+/// file and the clone in `repo/`.
+#[derive(Debug)]
+pub struct Staging {
+    dir: PathBuf,
+}
+
+fn new_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{:x}{:x}{:x}",
+        t,
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+impl Staging {
+    /// Creates a fresh staging folder with its marker.
+    ///
+    /// # Errors
+    /// File system errors.
+    pub fn create(vault: &Path) -> Result<Self, VcsError> {
+        let base = vault.join(STAGING_DIR);
+        std::fs::create_dir_all(&base)?;
+        let dir = base.join(format!("repo-{}", new_id()));
+        std::fs::create_dir(&dir)?;
+        std::fs::write(dir.join(MARKER), "yantt staging folder: safe to delete\n")?;
+        Ok(Self { dir })
+    }
+
+    /// Opens the staging folder of an id from [`Staging::id`].
+    ///
+    /// # Errors
+    /// A malformed id, or no such staging folder of ours.
+    pub fn open(vault: &Path, id: &str) -> Result<Self, VcsError> {
+        if !valid_id(id) {
+            return Err(cfg("bad staging id"));
+        }
+        let dir = vault.join(STAGING_DIR).join(format!("repo-{id}"));
+        if !is_ours(&dir) {
+            return Err(cfg("no such staging folder"));
+        }
+        Ok(Self { dir })
+    }
+
+    /// The id to hand to the caller (see [`Staging::open`]).
+    pub fn id(&self) -> String {
+        self.dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("repo-"))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// Where the clone goes.
+    pub fn clone_dir(&self) -> PathBuf {
+        self.dir.join(CLONE_DIR)
+    }
+
+    /// Removes the staging folder, after checking again that it is ours.
+    pub fn remove(self) {
+        remove_ours(&self.dir);
+    }
+}
+
+/// A real directory (no symlink) that holds our marker file.
+fn is_ours(dir: &Path) -> bool {
+    let is_dir = dir
+        .symlink_metadata()
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false);
+    is_dir
+        && dir
+            .join(MARKER)
+            .symlink_metadata()
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false)
+}
+
+fn remove_ours(dir: &Path) {
+    if is_ours(dir) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Removes every staging folder of ours (those with the marker): leftovers of a
+/// crashed run. Folders without the marker are left alone.
+pub fn sweep_staging(vault: &Path) {
+    let base = vault.join(STAGING_DIR);
+    let Ok(rd) = std::fs::read_dir(&base) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let is_staging = e.file_name().to_string_lossy().starts_with("repo-");
+        if is_staging {
+            remove_ours(&e.path());
+        }
+    }
+}
+
+/// `rename(from, to)` that never replaces an existing `to`.
+fn rename_noreplace(from: &Path, to: &Path) -> Result<(), VcsError> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(rustix::io::Errno::EXIST) => Err(cfg(format!("{} already exists", to.display()))),
+        // The file system cannot do it atomically: check, then rename.
+        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => {
+            if to.symlink_metadata().is_ok() {
+                return Err(cfg(format!("{} already exists", to.display())));
+            }
+            Ok(std::fs::rename(from, to)?)
+        }
+        Err(e) => Err(std::io::Error::from(e).into()),
+    }
+}
+
+fn check_dest(vault: &Path, rel: &str) -> Result<PathBuf, VcsError> {
     let dest = vault.join(rel);
-    if dest.exists() || dest.symlink_metadata().is_ok() {
+    if dest.symlink_metadata().is_ok() {
         return Err(cfg(format!("{rel} already exists")));
     }
     if RepoMap::load(vault, false)?
@@ -144,6 +274,61 @@ pub fn add(vault: &Path, spec: &AddSpec, opts: &Opts) -> Result<Added, VcsError>
     {
         return Err(cfg(format!("{rel} is already a repository of this vault")));
     }
+    Ok(dest)
+}
+
+/// Keeps `.yantt/` and the nested repositories (and `extra`) out of the vault's
+/// own `git add -A`; a no-op if the vault has no `.git`.
+fn update_exclude(vault: &Path, extra: Option<&str>) -> Result<(), VcsError> {
+    if !vault.join(".git").is_dir() {
+        return Ok(());
+    }
+    let mut nested = RepoMap::load(vault, true)?.nested_paths();
+    if let Some(e) = extra {
+        nested.push(PathBuf::from(e));
+    }
+    exclude::update(vault, &nested)?;
+    Ok(())
+}
+
+/// A finished clone in a staging folder, not yet in the vault.
+#[derive(Debug)]
+pub struct Prepared {
+    staging: Staging,
+    helper: Option<Helper>,
+    warning: Option<String>,
+}
+
+impl Prepared {
+    /// The staging folder.
+    pub fn staging(&self) -> &Staging {
+        &self.staging
+    }
+
+    /// The git runner on the staged clone.
+    pub fn git(&self, opts: &Opts) -> Git {
+        (opts.git)(&self.staging.clone_dir())
+    }
+
+    /// Removes the staging folder.
+    pub fn discard(self) {
+        self.staging.remove();
+    }
+}
+
+/// Clones `spec.url` into a staging folder of `vault` (`clone_flags` go before
+/// the URL). Nothing outside `<vault>/.yantt/staging` changes; a failure removes
+/// the staging folder.
+///
+/// # Errors
+/// An existing or registered destination, git or file system failure.
+pub fn prepare(
+    vault: &Path,
+    spec: &AddSpec,
+    clone_flags: &[&str],
+    opts: &Opts,
+) -> Result<Prepared, VcsError> {
+    check_dest(vault, spec.dest_rel)?;
     let runner = (opts.git)(vault);
     let mut helper = None;
     let mut warning = None;
@@ -160,9 +345,65 @@ pub fn add(vault: &Path, spec: &AddSpec, opts: &Opts) -> Result<Added, VcsError>
         cred::approve(&runner, &h, &a.target, a.token)?;
         helper = Some(h);
     }
-    // Directories this call creates on the way to `dest` (outermost first).
-    let mut made: Vec<std::path::PathBuf> = Vec::new();
-    {
+    // `.yantt/` must be excluded before anything is written below it.
+    update_exclude(vault, None)?;
+    let staging = Staging::create(vault)?;
+    let hargs = match (&helper, &spec.auth) {
+        (Some(h), Some(a)) => cred::helper_args(h, &a.target),
+        _ => Vec::new(),
+    };
+    let mut args: Vec<&str> = hargs.iter().map(String::as_str).collect();
+    let dest_s = staging.clone_dir().display().to_string();
+    args.extend(["clone", "-q"]);
+    args.extend(clone_flags);
+    args.extend(["--", spec.url, &dest_s]);
+    if let Err(e) = runner.run(&args, GitKind::Network, None) {
+        staging.remove();
+        if is_auth_error(&e)
+            && let (Some(h), Some(a)) = (&helper, &spec.auth)
+        {
+            let _ = cred::reject(&runner, h, &a.target);
+        }
+        return Err(e);
+    }
+    Ok(Prepared {
+        staging,
+        helper,
+        warning,
+    })
+}
+
+/// Moves the staged clone to its destination and registers it: credential
+/// helper configured, destination excluded from the vault's backup, renamed
+/// (never replacing anything), `.notes.toml` entry appended. On failure
+/// everything is undone and the staging folder removed.
+///
+/// # Errors
+/// An existing or registered destination, git or file system failure.
+pub fn finish(
+    vault: &Path,
+    prepared: Prepared,
+    spec: &AddSpec,
+    opts: &Opts,
+) -> Result<Added, VcsError> {
+    let rel = spec.dest_rel;
+    let Prepared {
+        staging,
+        helper,
+        warning,
+    } = prepared;
+    let clone = staging.clone_dir();
+    let mut made: Vec<PathBuf> = Vec::new();
+    let mut moved = false;
+    let mut excluded = false;
+    let mut step = || -> Result<(), VcsError> {
+        let dest = check_dest(vault, rel)?;
+        if let (Some(h), Some(a)) = (&helper, &spec.auth) {
+            cred::configure(&(opts.git)(&clone), h, &a.target)?;
+        }
+        // Exclude first: the folder must never show up unexcluded in the vault.
+        excluded = true;
+        update_exclude(vault, Some(rel))?;
         let mut missing = Vec::new();
         let mut cur = dest.parent();
         while let Some(p) = cur {
@@ -173,51 +414,232 @@ pub fn add(vault: &Path, spec: &AddSpec, opts: &Opts) -> Result<Added, VcsError>
             cur = p.parent();
         }
         missing.reverse();
-        made.extend(missing);
-    }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let hargs = match (&helper, &spec.auth) {
-        (Some(h), Some(a)) => cred::helper_args(h, &a.target),
-        _ => Vec::new(),
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        made = missing;
+        rename_noreplace(&clone, &dest)?;
+        moved = true;
+        append_entry(vault, rel, spec.mode, spec.kind)?;
+        Ok(())
     };
-    let mut args: Vec<&str> = hargs.iter().map(String::as_str).collect();
-    let dest_s = dest.display().to_string();
-    args.extend(["clone", "-q", "--", spec.url, &dest_s]);
-    let cloned = runner.run(&args, GitKind::Network, None);
-    let cleanup = || {
-        let _ = std::fs::remove_dir_all(&dest);
+    let result = step();
+    if let Err(e) = result {
+        if moved {
+            // Our own clone goes back to staging; if that fails it stays where it is.
+            if std::fs::rename(vault.join(rel), &clone).is_err() {
+                return Err(e);
+            }
+        }
+        if excluded {
+            let _ = update_exclude(vault, None);
+        }
         for d in made.iter().rev() {
             let _ = std::fs::remove_dir(d);
         }
-    };
-    if let Err(e) = cloned {
-        cleanup();
-        if is_auth_error(&e)
-            && let (Some(h), Some(a)) = (&helper, &spec.auth)
-        {
-            let _ = cred::reject(&runner, h, &a.target);
-        }
+        staging.remove();
         return Err(e);
     }
-    let finish = || -> Result<(), VcsError> {
-        if let (Some(h), Some(a)) = (&helper, &spec.auth) {
-            cred::configure(&(opts.git)(&dest), h, &a.target)?;
-        }
-        append_entry(vault, rel, spec.mode, spec.kind)?;
-        let map = RepoMap::load(vault, vault.join(".git").is_dir())?;
-        if vault.join(".git").is_dir() {
-            exclude::update(vault, &map.nested_paths(), false)?;
-        }
-        Ok(())
-    };
-    if let Err(e) = finish() {
-        cleanup();
-        return Err(e);
-    }
+    staging.remove();
     Ok(Added {
         path: rel.to_owned(),
         warning,
     })
+}
+
+/// Clones `spec.url` into `<vault>/<spec.dest_rel>` and registers it in
+/// `.notes.toml` ([`prepare`], then [`finish`]).
+///
+/// # Errors
+/// An existing or registered path, git or file system failure. Overleaf
+/// repositories map a refused access to [`VcsError::PremiumRequired`]. A failed
+/// clone leaves nothing behind.
+pub fn add(vault: &Path, spec: &AddSpec, opts: &Opts) -> Result<Added, VcsError> {
+    let prepared = prepare(vault, spec, &[], opts)?;
+    finish(vault, prepared, spec, opts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::Repo;
+    use crate::test_util::Sandbox;
+
+    struct Fx {
+        sb: Arc<Sandbox>,
+        vault: PathBuf,
+        remote: String,
+        root: Repo,
+        opts: Opts,
+    }
+
+    /// A vault that is a backup repository, and a bare remote with `a/x.md`,
+    /// `b/y.md` and `top.md`.
+    fn fx() -> Fx {
+        let sb = Arc::new(Sandbox::new());
+        let remote = sb.bare("remote.git");
+        let seed = sb.clone_of(&remote, "seed");
+        for f in ["a/x.md", "b/y.md", "top.md"] {
+            let p = seed.git().path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "text\n").unwrap();
+        }
+        seed.commit_all("init", false).unwrap();
+        seed.git()
+            .run(&["push", "-u", "origin", "HEAD"], GitKind::Network, None)
+            .unwrap();
+        let vault = sb.dir.path().join("vault");
+        let root = sb.init_at(&vault);
+        std::fs::write(vault.join("note.md"), "n\n").unwrap();
+        let s2 = Arc::clone(&sb);
+        let opts = Opts {
+            git: Arc::new(move |p: &Path| s2.git(p)),
+            helper: None,
+        };
+        Fx {
+            sb,
+            vault,
+            remote,
+            root,
+            opts,
+        }
+    }
+
+    fn spec<'a>(url: &'a str, rel: &'a str) -> AddSpec<'a> {
+        AddSpec {
+            url,
+            dest_rel: rel,
+            auth: None,
+            mode: Mode::Shared,
+            kind: Kind::Plain,
+        }
+    }
+
+    fn tracked(r: &Repo) -> Vec<String> {
+        r.git()
+            .run_text(&["ls-files"], GitKind::Local)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn add_registers_and_the_backup_never_sees_it() {
+        let f = fx();
+        let added = add(&f.vault, &spec(&f.remote, "repos/proj"), &f.opts).unwrap();
+        assert_eq!(added.path, "repos/proj");
+        assert!(f.vault.join("repos/proj/a/x.md").is_file());
+        assert!(f.vault.join("repos/proj/.git").is_dir());
+        let map = RepoMap::load(&f.vault, true).unwrap();
+        assert!(
+            map.repos()
+                .iter()
+                .any(|r| r.path == Path::new("repos/proj") && r.mode == Mode::Shared)
+        );
+        // I2: the vault's own backup commits the note, not the nested repository.
+        f.root.commit_all("backup", false).unwrap();
+        assert_eq!(tracked(&f.root), [".notes.toml", "note.md"]);
+        // The staging folder is gone.
+        let left = std::fs::read_dir(f.vault.join(STAGING_DIR))
+            .unwrap()
+            .count();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_staged_clone_is_invisible_to_the_backup() {
+        let f = fx();
+        let p = prepare(&f.vault, &spec(&f.remote, "proj"), &[], &f.opts).unwrap();
+        assert!(p.staging().clone_dir().join("a/x.md").is_file());
+        f.root.commit_all("backup", false).unwrap();
+        assert_eq!(tracked(&f.root), ["note.md"]);
+        assert!(!f.vault.join("proj").exists());
+        let id = p.staging().id();
+        assert!(Staging::open(&f.vault, &id).is_ok());
+        p.discard();
+        assert!(Staging::open(&f.vault, &id).is_err());
+        assert!(!f.vault.join(".notes.toml").exists());
+    }
+
+    #[test]
+    fn an_existing_destination_is_never_touched() {
+        let f = fx();
+        std::fs::create_dir(f.vault.join("proj")).unwrap();
+        std::fs::write(f.vault.join("proj/mine.txt"), "keep\n").unwrap();
+        assert!(add(&f.vault, &spec(&f.remote, "proj"), &f.opts).is_err());
+        assert_eq!(
+            std::fs::read_to_string(f.vault.join("proj/mine.txt")).unwrap(),
+            "keep\n"
+        );
+        // The destination appears between prepare and finish: refused, intact.
+        let s = spec(&f.remote, "late");
+        let p = prepare(&f.vault, &s, &[], &f.opts).unwrap();
+        std::fs::create_dir(f.vault.join("late")).unwrap();
+        std::fs::write(f.vault.join("late/mine.txt"), "keep\n").unwrap();
+        assert!(finish(&f.vault, p, &s, &f.opts).is_err());
+        assert_eq!(
+            std::fs::read_to_string(f.vault.join("late/mine.txt")).unwrap(),
+            "keep\n"
+        );
+        assert!(!f.vault.join("late/.git").exists());
+        assert!(!f.vault.join(".notes.toml").exists());
+        assert_eq!(
+            std::fs::read_dir(f.vault.join(STAGING_DIR))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_failed_clone_leaves_nothing_behind() {
+        let f = fx();
+        let bad = format!("{}-missing", f.remote);
+        assert!(add(&f.vault, &spec(&bad, "deep/er/proj"), &f.opts).is_err());
+        assert!(!f.vault.join("deep").exists());
+        assert!(!f.vault.join(".notes.toml").exists());
+        assert_eq!(
+            std::fs::read_dir(f.vault.join(STAGING_DIR))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_failed_registration_is_undone() {
+        let f = fx();
+        // `.notes.toml.yantt-tmp` is a directory: appending the entry fails.
+        std::fs::create_dir(f.vault.join(".notes.toml.yantt-tmp")).unwrap();
+        let e = add(&f.vault, &spec(&f.remote, "deep/proj"), &f.opts);
+        assert!(e.is_err());
+        assert!(!f.vault.join("deep").exists());
+        assert_eq!(
+            std::fs::read_dir(f.vault.join(STAGING_DIR))
+                .unwrap()
+                .count(),
+            0
+        );
+        let ex = std::fs::read_to_string(f.vault.join(".git/info/exclude")).unwrap();
+        assert!(!ex.contains("/deep/proj/"), "{ex}");
+    }
+
+    #[test]
+    fn sweep_removes_only_marked_staging_folders() {
+        let f = fx();
+        let mine = Staging::create(&f.vault).unwrap();
+        let theirs = f.vault.join(STAGING_DIR).join("repo-unmarked");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("data"), "x").unwrap();
+        let other = f.vault.join(STAGING_DIR).join("notes");
+        std::fs::create_dir_all(&other).unwrap();
+        let dir = mine.clone_dir().parent().unwrap().to_path_buf();
+        sweep_staging(&f.vault);
+        assert!(!dir.exists());
+        assert!(theirs.join("data").is_file());
+        assert!(other.is_dir());
+        assert!(Staging::open(&f.vault, "../x").is_err());
+        let _ = &f.sb;
+    }
 }

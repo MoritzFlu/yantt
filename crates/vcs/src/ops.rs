@@ -833,7 +833,7 @@ mod tests {
         let nested = sb.init_at(&root.git().path().join("shared"));
         write(&nested, "n.md", "n\n");
         write(&root, "a.md", "a\n");
-        crate::exclude::update(root.git().path(), &[PathBuf::from("shared")], false).unwrap();
+        crate::exclude::update(root.git().path(), &[PathBuf::from("shared")]).unwrap();
         commit(&root, "root");
         let files = root.git().run_text(&["ls-files"], Kind::Local).unwrap();
         assert_eq!(files, "a.md");

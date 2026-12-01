@@ -197,7 +197,7 @@ pub(crate) fn reload_map(app: &AppState) {
     };
     if map.repos().iter().any(|r| r.path.as_os_str().is_empty()) {
         let nested = map.nested_paths();
-        if let Err(e) = yantt_vcs::exclude::update(&root, &nested, false) {
+        if let Err(e) = yantt_vcs::exclude::update(&root, &nested) {
             eprintln!("yantt: cannot update .git/info/exclude: {e}");
         }
     }
