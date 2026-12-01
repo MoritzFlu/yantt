@@ -2,6 +2,8 @@
 
 **Yet Another (vibecoded) Note Taking Tool.**
 
+> There are many note-taking tools like it, but this one is mine.
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-1.100-orange?logo=rust)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri)
