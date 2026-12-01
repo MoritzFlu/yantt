@@ -56,13 +56,9 @@ want, nothing else.
 - Tasks, kept apart from notes: a Tasks tab (Today / Open / All, groups, statuses with names and
   colours you define in `.notes.toml`), `Ctrl+Alt+K` quick add (`@group #status !today ^fri`),
   "3 today" in the status pill, `[status:: …]` chips in the todo files, `yantt todo` for agents.
-- Tray icon (KDE and other StatusNotifier trays): closing the window saves your notes and hides
-  YANTT to the tray; the menu has Show, Quick Note, New Task and Quit, and you can list your own
-  commands as `[[tray.items]]` in `config.toml` (`command` is a palette command id such as
-  `notes.capture`, `tasks.add` or `notes.newDaily`). A second launch shows the running window.
-  Without a tray (or with `tray.enabled = false`) closing quits as usual; `tray.close_to_tray =
-  false` keeps the icon but closing quits. Quit, logout (SIGTERM/SIGHUP) and a tray that goes away
-  never leave unsaved notes behind. On Linux left click opens the menu, so use "Show YANTT".
+- Tray icon (StatusNotifier trays such as KDE): closing the window saves your notes and hides it
+  to the tray; the menu runs palette commands listed as `[[tray.items]]` in `config.toml`. Without
+  a tray, or with `tray.close_to_tray = false`, closing quits; a second launch shows the window.
 - Text colour: "Format: Text Colour…" wraps the selection in `<span style="color:red">…</span>`
   (red, orange, yellow, green, blue, purple, gray; plain HTML, readable in any Markdown tool);
   "Format: Highlight" wraps in `==…==`.
