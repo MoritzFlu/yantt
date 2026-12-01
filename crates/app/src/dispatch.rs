@@ -154,6 +154,11 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         | Cmd::GitAbortMerge { .. }
         | Cmd::OverleafAdd { .. }
         | Cmd::OverleafPush { .. }
+        | Cmd::RepoPrepare { .. }
+        | Cmd::RepoFinish { .. }
+        | Cmd::RepoDiscard { .. }
+        | Cmd::RepoFolders { .. }
+        | Cmd::RepoSetFolders { .. }
         | Cmd::GitFlushDone { .. } => {
             ensure_open(app);
             return crate::git::handle_cmd(app, cmd);
@@ -574,6 +579,11 @@ fn execute(
         | Cmd::GitAbortMerge { .. }
         | Cmd::OverleafAdd { .. }
         | Cmd::OverleafPush { .. }
+        | Cmd::RepoPrepare { .. }
+        | Cmd::RepoFinish { .. }
+        | Cmd::RepoDiscard { .. }
+        | Cmd::RepoFolders { .. }
+        | Cmd::RepoSetFolders { .. }
         | Cmd::GitFlushDone { .. }
         | Cmd::CiteSearch { .. }
         | Cmd::CiteInfo { .. }

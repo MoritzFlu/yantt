@@ -18,6 +18,7 @@
 mod conflict;
 mod ops;
 mod queue;
+mod repo_cmds;
 mod state;
 
 #[allow(unused_imports)]
@@ -129,6 +130,9 @@ pub(crate) fn handle_cmd(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         return Err(err(UiErrorKind::NoVault, "no notes folder is open"));
     }
     ensure_map(app);
+    if repo_cmds::is_repo_cmd(&cmd) {
+        return repo_cmds::handle(app, cmd);
+    }
     match cmd {
         Cmd::GitStatus => {
             reload_map(app);

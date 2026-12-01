@@ -28,6 +28,7 @@ export const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
   ahead: 0,
   behind: 0,
   files: [{ path: "n.md", flag: "conflicted" }],
+  folders: null,
   busy: false,
   error: null,
   conflicts: ["n.md"],

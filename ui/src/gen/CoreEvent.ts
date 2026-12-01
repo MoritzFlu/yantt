@@ -14,7 +14,7 @@ import type { VaultPath } from "./VaultPath";
 /**
  * Events pushed from the core to the UI.
  */
-export type CoreEvent = { "type": "themeChanged", "data": { theme: ThemePayload, } } | { "type": "toast", "data": { message: string, } } | { "type": "docChanged", "data": { id: DocId, hash: ContentHash, text: string | null, 
+export type CoreEvent = { "type": "themeChanged", "data": { theme: ThemePayload, } } | { "type": "repoPrepared", "data": { job: number, prepare: string, folders: Array<string>, warning: string | null, } } | { "type": "repoAdded", "data": { job: number, path: string, } } | { "type": "toast", "data": { message: string, } } | { "type": "docChanged", "data": { id: DocId, hash: ContentHash, text: string | null, 
 /**
  * Who or what changed the file (never guessed: unknown is `external`).
  */

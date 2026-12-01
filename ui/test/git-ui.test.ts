@@ -22,6 +22,7 @@ const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
   ahead: 0,
   behind: 0,
   files: [],
+  folders: null,
   busy: false,
   error: null,
   conflicts: [],

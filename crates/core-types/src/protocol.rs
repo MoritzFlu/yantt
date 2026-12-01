@@ -352,6 +352,35 @@ pub enum Cmd {
     /// Export to Overleaf: pull, commit all changes of the Overleaf repo `root`
     /// with `message` and push. Replies `gitStatus`.
     OverleafPush { root: String, message: String },
+    /// Step 1 of adding a plain git repository: clone `url` without file contents
+    /// into a staging folder (nothing appears in the vault) and list its top-level
+    /// folders. `dest` is the vault-relative folder it will get; `token` is an
+    /// optional https access token (kept in the keyring or a private file, never
+    /// echoed). Starts a job and replies `jobStarted`; the folders arrive as the
+    /// event `repoPrepared`, a failure or cancellation as the job's state.
+    RepoPrepare {
+        url: String,
+        dest: String,
+        token: Option<Secret>,
+    },
+    /// Step 2: download the files of `folders` (none: everything), move the
+    /// clone to its `dest` and register it with `mode` in `.notes.toml`.
+    /// `prepare` is the id of `repoPrepared`. Starts a job and replies
+    /// `jobStarted`; the end arrives as the event `repoAdded`.
+    RepoFinish {
+        prepare: String,
+        mode: GitMode,
+        folders: Vec<String>,
+    },
+    /// Throw away a prepared clone (the dialog was closed). Replies `ok`.
+    RepoDiscard { prepare: String },
+    /// The top-level folders of the repository `root` and the ones it checks out
+    /// (`None`: everything). Replies `repoFolders`.
+    RepoFolders { root: String },
+    /// Change the folders repository `root` checks out (none: everything). A
+    /// folder with modified, untracked or ignored files is not dropped. Starts a
+    /// job and replies `jobStarted`.
+    RepoSetFolders { root: String, folders: Vec<String> },
     /// Answer to a `gitFlushRequest`: all dirty documents of that repo are saved.
     GitFlushDone {
         #[ts(type = "number")]
@@ -554,6 +583,9 @@ pub struct GitRepoState {
     pub ahead: u32,
     pub behind: u32,
     pub files: Vec<GitFile>,
+    /// The folders a sparse clone checks out, as recorded in `.notes.toml`
+    /// (`None`: everything).
+    pub folders: Option<Vec<String>>,
     /// A git operation is running.
     pub busy: bool,
     /// The last failure (a failed pull, push, fetch or missing identity).
@@ -1034,6 +1066,11 @@ pub enum Reply {
     GitStatus {
         repos: Vec<GitRepoState>,
     },
+    /// Result of `repoFolders`.
+    RepoFolders {
+        folders: Vec<String>,
+        selected: Option<Vec<String>>,
+    },
     /// The save was put in a queue because a git operation holds the repository; the
     /// text is journaled and is written when the operation ends (`saveReplayed`).
     SaveQueued {
@@ -1139,6 +1176,20 @@ pub struct ChangedNote {
 pub enum CoreEvent {
     ThemeChanged {
         theme: ThemePayload,
+    },
+    /// A `repoPrepare` job is done: the clone waits in a staging folder (`prepare`
+    /// is its id for `repoFinish` and `repoDiscard`) and these are its top-level
+    /// folders. `warning` is shown to the user (a token stored as plain text).
+    RepoPrepared {
+        job: u32,
+        prepare: String,
+        folders: Vec<String>,
+        warning: Option<String>,
+    },
+    /// A `repoFinish` job is done: the repository is in the vault at `path`.
+    RepoAdded {
+        job: u32,
+        path: String,
     },
     Toast {
         message: String,

@@ -16,6 +16,11 @@ root: string, mode: GitMode, kind: GitKind, branch: string | null,
  */
 upstream: string | null, ahead: number, behind: number, files: Array<GitFile>, 
 /**
+ * The folders a sparse clone checks out, as recorded in `.notes.toml`
+ * (`None`: everything).
+ */
+folders: Array<string> | null, 
+/**
  * A git operation is running.
  */
 busy: boolean, 

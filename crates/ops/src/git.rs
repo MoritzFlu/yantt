@@ -55,6 +55,7 @@ pub fn repo_state(
                 flag: flag(f),
             })
             .collect(),
+        folders: spec.folders.clone(),
         busy,
         error,
         conflicts,
