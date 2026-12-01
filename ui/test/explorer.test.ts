@@ -35,6 +35,13 @@ describe("ExplorerTree", () => {
     expect(rows(root)[3]!.querySelector(".y-tree-other")).not.toBeNull();
   });
 
+  it("overlapping reloads (a delete plus the watcher's event) render the tree once", async () => {
+    const { root, tree } = mk();
+    await tree.load();
+    await Promise.all([tree.refresh(), tree.refreshDir(null), tree.load()]);
+    expect(names(root)).toEqual(["a", "b", "n", "img.png"]);
+  });
+
   it("expands once and caches", async () => {
     const { root, tree, list } = mk();
     await tree.load();

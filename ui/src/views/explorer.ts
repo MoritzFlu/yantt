@@ -451,10 +451,21 @@ export class ExplorerTree {
     field.input.select();
   }
 
+  /** Reloads of the tree, one after another: two overlapping reloads (an in-app delete and the
+   * watcher's event for it) would each clear the tree before their listing arrives and then both
+   * render into it, showing every row twice. */
+  private reloads: Promise<void> = Promise.resolve();
+
+  private serial(task: () => Promise<void>): Promise<void> {
+    const run = this.reloads.then(task, task);
+    this.reloads = run.catch(() => {});
+    return run;
+  }
+
   async load(): Promise<void> {
     const path = this.selected?.dataset.path;
     const focused = this.tree.contains(document.activeElement);
-    await this.loadRaw();
+    await this.serial(() => this.loadRaw());
     const row = path ? this.visible().find((r) => r.dataset.path === path) : undefined;
     if (row) this.select(row, focused);
   }
@@ -488,7 +499,7 @@ export class ExplorerTree {
     // A re-render replaces the rows: the selection (and the focus in the tree) goes to the same path again.
     const path = this.selected?.dataset.path;
     const focused = this.tree.contains(document.activeElement);
-    await this.refreshDirRaw(dir);
+    await this.serial(() => this.refreshDirRaw(dir));
     if (!path) return;
     const row = this.visible().find((r) => r.dataset.path === path);
     if (row && row !== this.selected) this.select(row, focused);
@@ -504,7 +515,7 @@ export class ExplorerTree {
         return;
       }
       if (before !== null && sameEntries(before, entries)) return;
-      await this.load();
+      await this.loadRaw(); // already inside serial(): load() would wait for itself
       return;
     }
     const row = this.visible().find((r) => r.dataset.path === dir && r.dataset.dir);
