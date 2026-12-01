@@ -24,7 +24,8 @@ devhook = []
 tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "2.12.7", features = ["protocol-asset"] }
+tauri = { version = "2.12.7", features = ["protocol-asset", "tray-icon"] }
+dbus = "0.9.12"
 tauri-plugin-dialog = "2.8.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -56,4 +57,4 @@ yantt-vcs = { path = "../vcs", features = ["test-util"] }
 yantt-zotero = { path = "../zotero", features = ["test-util"] }
 yantt-ops = { path = "../ops" }
 # Real asset-protocol scope in the symlink test.
-tauri = { version = "2.12.7", features = ["protocol-asset", "test"] }
+tauri = { version = "2.12.7", features = ["protocol-asset", "tray-icon", "test"] }

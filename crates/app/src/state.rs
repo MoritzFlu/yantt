@@ -180,6 +180,8 @@ pub struct AppState {
     pub(crate) git: crate::git::GitHost,
     /// Integrated terminals.
     pub terminals: crate::terminal::Terminals,
+    /// Tray icon state shared with the UI.
+    pub tray: crate::tray::TrayState,
     /// Bibliography (Zotero) state.
     pub(crate) cite: crate::cite_cmds::CiteHost,
     /// Lint lane (runs after saves).
@@ -242,6 +244,7 @@ impl AppState {
             session: crate::journal::now_nanos(),
             git: crate::git::GitHost::default(),
             terminals: crate::terminal::Terminals::default(),
+            tray: crate::tray::TrayState::default(),
             cite: crate::cite_cmds::CiteHost::default(),
             lint: crate::lint_host::LintHost::default(),
             runner: {

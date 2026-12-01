@@ -207,6 +207,10 @@ fn main() {
                     }
                 }),
             );
+            // The tray icon exists only when the desktop has a tray host (T2).
+            let host = Arc::new(yantt_app::tray::DbusHost::start(|_| {}));
+            yantt_app::tray::install(app.handle(), &for_setup, &*host);
+            app.manage(host);
             Ok(())
         });
     // Dev-only automation hook for scripts/gui (never in release builds).

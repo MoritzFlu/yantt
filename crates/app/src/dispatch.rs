@@ -68,6 +68,16 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             lock(&app.metrics).push((name, value_ms));
             return Ok(Reply::Ok);
         }
+        Cmd::TrayStatus => {
+            return Ok(Reply::TrayStatus {
+                hide_on_close: app.tray.hide_on_close(),
+            });
+        }
+        Cmd::TakeTrayCommands => {
+            return Ok(Reply::TrayCommands {
+                ids: app.tray.take_commands(),
+            });
+        }
         Cmd::GetConfig => {
             return Ok(Reply::Config {
                 config: lock(&app.config).to_payload(),
@@ -531,6 +541,8 @@ fn execute(
         Cmd::ReportMetric { .. }
         | Cmd::GetMetrics
         | Cmd::GetConfig
+        | Cmd::TrayStatus
+        | Cmd::TakeTrayCommands
         | Cmd::ListThemes
         | Cmd::OpenConfigFile { .. }
         | Cmd::GetSettings

@@ -5811,6 +5811,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "blake3",
+ "dbus",
  "dirs",
  "jiff 1.0.3",
  "notify",

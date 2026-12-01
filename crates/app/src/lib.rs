@@ -31,5 +31,6 @@ pub mod socket;
 pub mod state;
 pub mod terminal;
 mod todo_cmds;
+pub mod tray;
 pub mod usercmd;
 pub mod watch;

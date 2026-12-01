@@ -120,4 +120,4 @@ bbtMissing: boolean, } } | { "type": "settings", "data": { settings: SettingsSna
 /**
  * Local date the Today flags were computed for.
  */
-today: string, indexing: boolean, } } | { "type": "todoGroups", "data": { groups: Array<TodoGroup>, settings: TodoSettings, today: string, indexing: boolean, } } | { "type": "todoDate", "data": { date: string | null, today: string, } } | { "type": "todoWritten", "data": { write: TodoWrite, } } | { "type": "ok" };
+today: string, indexing: boolean, } } | { "type": "todoGroups", "data": { groups: Array<TodoGroup>, settings: TodoSettings, today: string, indexing: boolean, } } | { "type": "todoDate", "data": { date: string | null, today: string, } } | { "type": "todoWritten", "data": { write: TodoWrite, } } | { "type": "trayStatus", "data": { hideOnClose: boolean, } } | { "type": "trayCommands", "data": { ids: Array<string>, } } | { "type": "ok" };

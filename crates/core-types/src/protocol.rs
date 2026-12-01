@@ -129,6 +129,11 @@ pub enum Cmd {
     GetMetrics,
     /// The current user configuration (also pushed as `configChanged`).
     GetConfig,
+    /// Whether closing the window hides it to the tray (also pushed as `trayChanged`).
+    TrayStatus,
+    /// Take the commands chosen in the tray menu that the UI has not run yet
+    /// (announced by `trayCommands`).
+    TakeTrayCommands,
     /// Builtin and user themes.
     ListThemes,
     /// Make sure a configuration file exists (writing a commented default) and
@@ -1106,6 +1111,14 @@ pub enum Reply {
     TodoWritten {
         write: TodoWrite,
     },
+    /// Result of `trayStatus`.
+    TrayStatus {
+        hide_on_close: bool,
+    },
+    /// Result of `takeTrayCommands`: palette command ids, oldest first.
+    TrayCommands {
+        ids: Vec<String>,
+    },
     Ok,
 }
 
@@ -1288,6 +1301,16 @@ pub enum CoreEvent {
         id: u32,
         code: Option<i32>,
     },
+    /// Whether closing the window now hides it to the tray (a tray icon is
+    /// shown and `tray.close_to_tray` is on) changed.
+    TrayChanged {
+        hide_on_close: bool,
+    },
+    /// The tray menu chose commands: fetch them with `takeTrayCommands` and run them.
+    TrayCommands,
+    /// "Quit" in the tray menu: close the window the way the close button does
+    /// when there is no tray (flush, unsaved-changes dialog, exit).
+    QuitRequested,
 }
 
 /// What became of a save queued during a git operation.
