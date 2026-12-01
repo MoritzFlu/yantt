@@ -40,6 +40,8 @@ fn schema_defaults_match_the_loader() {
         get("appearance.corners"),
         json!(c.appearance.corners.as_str())
     );
+    assert_eq!(get("tray.enabled"), json!(c.tray.enabled));
+    assert_eq!(get("tray.close_to_tray"), json!(c.tray.close_to_tray));
     assert_eq!(get("zotero.url"), json!(c.zotero.url));
     assert_eq!(get("zotero.allow_remote"), json!(c.zotero.allow_remote));
     assert_eq!(get("zotero.literature_dir"), json!(c.zotero.literature_dir));

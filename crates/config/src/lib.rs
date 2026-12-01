@@ -212,6 +212,46 @@ pub struct TerminalConfig {
     pub claude: Option<String>,
 }
 
+/// One entry of the tray menu (`[[tray.items]]`): a command shown under `label`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TrayItem {
+    /// Id of a palette command, e.g. `notes.capture`.
+    pub command: String,
+    /// Menu text.
+    pub label: String,
+}
+
+/// Tray section of `config.toml` (`[tray]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TrayConfig {
+    /// Show a tray icon (only when the desktop has a tray host).
+    pub enabled: bool,
+    /// Closing the window hides it to the tray (only while the tray icon is shown).
+    pub close_to_tray: bool,
+    /// Commands in the tray menu, between "Show" and "Quit".
+    pub items: Vec<TrayItem>,
+}
+
+impl Default for TrayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            close_to_tray: true,
+            items: vec![
+                TrayItem {
+                    command: "notes.capture".to_owned(),
+                    label: "Quick Note".to_owned(),
+                },
+                TrayItem {
+                    command: "tasks.add".to_owned(),
+                    label: "New Task".to_owned(),
+                },
+            ],
+        }
+    }
+}
+
 /// Parsed `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Config {
@@ -245,6 +285,9 @@ pub struct Config {
     /// Integrated terminal.
     #[serde(default)]
     pub terminal: TerminalConfig,
+    /// Tray icon and its menu.
+    #[serde(default)]
+    pub tray: TrayConfig,
 }
 
 impl Default for Config {
@@ -260,6 +303,7 @@ impl Default for Config {
             plot: m6::PlotConfig::default(),
             export: m6::ExportConfig::default(),
             terminal: TerminalConfig::default(),
+            tray: TrayConfig::default(),
         }
     }
 }
@@ -404,6 +448,23 @@ const DEFAULT_CONFIG: &str = r##"# YANTT settings. Every option is shown with it
 # [terminal]
 # claude = "/usr/local/bin/claude"
 
+# Tray icon. Closing the window hides it to the tray; click the icon (or use
+# "Show") to bring it back. Only used when the desktop has a tray; without one,
+# closing the window quits as usual. The menu entries run palette commands; the
+# defaults are the two below, and listing any [[tray.items]] replaces them:
+# [tray]
+# enabled = true
+# close_to_tray = true
+#
+# [[tray.items]]
+# command = "notes.capture"
+# label = "Quick Note"
+#
+# [[tray.items]]
+# command = "tasks.add"
+# label = "New Task"
+#   (other ids: notes.newDaily, notes.newFromTemplate)
+
 # Lint runs after a note is saved (never while typing) and underlines findings;
 # F8 / Shift+F8 jump between them, Ctrl+. offers the quick fixes.
 # Regex rules (per line; "replace" adds a quick fix, $1 refers to groups):
@@ -514,6 +575,7 @@ pub fn load_with(dir: &Path, prev: Option<&ConfigSnapshot>) -> ConfigSnapshot {
     };
     let (themes, user_themes) = load_themes(&dir.join(THEMES_DIR), prev, &mut warnings);
     dedupe_commands(&mut config, &mut warnings);
+    validate_tray(&mut config.tray, &mut warnings);
     lint::validate(&mut config.lint, &mut warnings);
     let z = &mut config.zotero;
     if !z.allow_remote && !is_loopback_url(&z.url) {
@@ -621,6 +683,7 @@ fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
             "plot",
             "export",
             "terminal",
+            "tray",
         ],
         "",
         name,
@@ -634,6 +697,20 @@ fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
     }
     if let Some(toml::Value::Table(e)) = t.get("terminal") {
         unknown_keys(e, &["claude"], "terminal.", name, out);
+    }
+    if let Some(toml::Value::Table(e)) = t.get("tray") {
+        unknown_keys(
+            e,
+            &["enabled", "close_to_tray", "items"],
+            "tray.",
+            name,
+            out,
+        );
+        if let Some(toml::Value::Array(items)) = e.get("items") {
+            for i in items.iter().filter_map(toml::Value::as_table) {
+                unknown_keys(i, &["command", "label"], "tray.items.", name, out);
+            }
+        }
     }
     if let Some(toml::Value::Table(z)) = t.get("zotero") {
         unknown_keys(
@@ -702,6 +779,19 @@ fn dedupe_commands(config: &mut Config, warnings: &mut Vec<String>) {
             warnings.push(format!(
                 "{CONFIG_FILE}: duplicate command {:?} (ignored)",
                 c.name
+            ));
+            return false;
+        }
+        true
+    });
+}
+
+fn validate_tray(tray: &mut TrayConfig, warnings: &mut Vec<String>) {
+    tray.items.retain(|i| {
+        if i.command.trim().is_empty() || i.label.trim().is_empty() {
+            warnings.push(format!(
+                "{CONFIG_FILE}: tray item {:?} needs a command and a label (ignored)",
+                i.label
             ));
             return false;
         }
@@ -818,6 +908,53 @@ appearance = "light"
         let s = load(d.path());
         assert!(s.warnings.is_empty(), "{:?}", s.warnings);
         assert_eq!(s.config.commands[0].output, OutputMode::Terminal);
+    }
+
+    #[test]
+    fn tray_defaults_and_parse() {
+        let d = tempfile::tempdir().unwrap();
+        let s = load(d.path());
+        assert!(s.config.tray.enabled && s.config.tray.close_to_tray);
+        let cmds: Vec<_> = s
+            .config
+            .tray
+            .items
+            .iter()
+            .map(|i| i.command.as_str())
+            .collect();
+        assert_eq!(cmds, ["notes.capture", "tasks.add"]);
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "[tray]\nclose_to_tray = false\n[[tray.items]]\ncommand = \"notes.newDaily\"\nlabel = \"Daily\"\n",
+        );
+        let s = load(d.path());
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        assert!(s.config.tray.enabled && !s.config.tray.close_to_tray);
+        assert_eq!(s.config.tray.items.len(), 1);
+        assert_eq!(s.config.tray.items[0].label, "Daily");
+        write(d.path(), CONFIG_FILE, "[tray]\nitems = []\n");
+        assert!(load(d.path()).config.tray.items.is_empty());
+    }
+
+    #[test]
+    fn tray_rejects_bad_entries() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            CONFIG_FILE,
+            "[tray]\nbogus = 1\n[[tray.items]]\ncommand = \"\"\nlabel = \"X\"\n[[tray.items]]\ncommand = \"a\"\nlabel = \"A\"\nargs = 1\n",
+        );
+        let s = load(d.path());
+        assert_eq!(s.config.tray.items.len(), 1);
+        let w = s.warnings.join("\n");
+        assert!(w.contains("unknown key tray.bogus"), "{w}");
+        assert!(w.contains("unknown key tray.items.args"), "{w}");
+        assert!(w.contains("needs a command and a label"), "{w}");
+        write(d.path(), CONFIG_FILE, "[tray]\nenabled = \"yes\"\n");
+        let s = load(d.path());
+        assert!(!s.warnings.is_empty());
+        assert!(s.config.tray.enabled);
     }
 
     #[test]
