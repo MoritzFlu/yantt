@@ -263,6 +263,13 @@ pub fn parse(id: &str, toml_src: &str, fallback: Option<&Theme>) -> Result<Theme
             }
         }
     }
+    // The editor draws the selection behind the text: an opaque current-line
+    // colour would hide it on the line being edited.
+    if let Some(c) = colours.get_mut("editor.lineHl")
+        && c.a == 255
+    {
+        c.a = LINE_HL_ALPHA;
+    }
     Ok(Theme {
         id: id.to_owned(),
         name: raw.name,
@@ -270,6 +277,9 @@ pub fn parse(id: &str, toml_src: &str, fallback: Option<&Theme>) -> Result<Theme
         colours,
     })
 }
+
+/// Alpha given to an opaque `editor.lineHl`, so the selection stays visible.
+const LINE_HL_ALPHA: u8 = 0x80;
 
 fn parse_default() -> Result<Theme, ThemeError> {
     // The built-in default defines every role, so no fallback is needed
@@ -445,6 +455,18 @@ mod tests {
 
     fn with_roles(roles: &str) -> String {
         format!("{MINIMAL}[roles]\n{roles}\n")
+    }
+
+    #[test]
+    fn line_highlight_lets_the_selection_show_through() {
+        for id in BUILTIN_IDS {
+            let t = builtin(id).unwrap();
+            let c = t.colour("editor.lineHl").unwrap();
+            assert!(c.a < 255, "{id}: opaque editor.lineHl hides the selection");
+        }
+        // A user theme with an opaque value is made translucent too.
+        let t = parse("u", &with_roles("\"editor.lineHl\" = \"#ccd0da\""), None).unwrap();
+        assert_eq!(t.colour("editor.lineHl").unwrap().a, LINE_HL_ALPHA);
     }
 
     #[test]
