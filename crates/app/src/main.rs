@@ -213,9 +213,25 @@ fn main() {
                     }
                 }),
             );
-            // The tray icon exists only when the desktop has a tray host (T2).
-            let host = Arc::new(yantt_app::tray::DbusHost::start(|_| {}));
-            yantt_app::tray::install(app.handle(), &for_setup, &*host);
+            // The tray icon exists only when the desktop has a tray host (T2). The
+            // host appearing or going away, and a changed config, update it.
+            let (tray_app, tray_state) = (app.handle().clone(), Arc::clone(&for_setup));
+            let host = Arc::new(yantt_app::tray::DbusHost::start(move |now| {
+                let probe = Arc::new(yantt_app::tray::Fixed(now));
+                yantt_app::tray::sync_later(&tray_app, &tray_state, probe);
+            }));
+            yantt_app::tray::sync(app.handle(), &for_setup, &*host);
+            let (tray_app, tray_state, tray_host) = (
+                app.handle().clone(),
+                Arc::clone(&for_setup),
+                Arc::clone(&host),
+            );
+            yantt_app::tray::set_config_hook(
+                &for_setup,
+                Arc::new(move || {
+                    yantt_app::tray::sync_later(&tray_app, &tray_state, tray_host.clone());
+                }),
+            );
             app.manage(host);
             // SIGTERM/SIGHUP: the UI flushes unsaved notes, then the app exits (T1).
             let exit_app = app.handle().clone();

@@ -26,6 +26,7 @@ pub fn config_changed(app: &AppState) {
         });
     }
     emit(CoreEvent::ConfigChanged { config });
+    crate::tray::config_reloaded(app);
     // A quick-toggle override of this session wins over `theme` in config.toml.
     let active = lock(&app.inner)
         .persisted

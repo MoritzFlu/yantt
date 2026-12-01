@@ -114,6 +114,23 @@ pub fn hides_on_close(cfg: &TrayConfig, tray_shown: bool) -> bool {
 pub struct TrayState {
     hide_on_close: AtomicBool,
     pending: Mutex<Vec<String>>,
+    on_config: Mutex<Option<ConfigHook>>,
+}
+
+/// Called after the config was reloaded.
+pub type ConfigHook = Arc<dyn Fn() + Send + Sync>;
+
+/// Installs the function that [`config_reloaded`] calls (the tauri side).
+pub fn set_config_hook(app: &AppState, hook: ConfigHook) {
+    *lock(&app.tray.on_config) = Some(hook);
+}
+
+/// The config was reloaded: update the tray icon.
+pub fn config_reloaded(app: &AppState) {
+    let hook = lock(&app.tray.on_config).clone();
+    if let Some(h) = hook {
+        h();
+    }
 }
 
 impl TrayState {
@@ -145,6 +162,15 @@ impl TrayState {
 pub trait HostProbe: Send + Sync {
     /// A StatusNotifier watcher is on the session bus.
     fn present(&self) -> bool;
+}
+
+/// A host answer known by the caller (the new answer of a change notification).
+pub struct Fixed(pub bool);
+
+impl HostProbe for Fixed {
+    fn present(&self) -> bool {
+        self.0
+    }
 }
 
 /// Cached ownership of [`WATCHER_NAME`] on the session bus, kept current by a
@@ -269,14 +295,17 @@ pub fn perform<R: Runtime>(app: &AppHandle<R>, state: &AppState, action: Action)
     }
 }
 
-fn build_menu<R: Runtime>(app: &AppHandle<R>, cfg: &TrayConfig) -> tauri::Result<Menu<R>> {
+fn menu_items<R: Runtime>(
+    app: &AppHandle<R>,
+    entries: &[MenuEntry],
+) -> tauri::Result<Vec<Box<dyn IsMenuItem<R>>>> {
     let mut items: Vec<Box<dyn IsMenuItem<R>>> = Vec::new();
-    for e in menu_entries(cfg) {
+    for e in entries {
         match e {
             MenuEntry::Item { id, label } => {
                 items.push(Box::new(MenuItem::with_id(
                     app,
-                    id,
+                    id.as_str(),
                     label,
                     true,
                     None::<&str>,
@@ -285,62 +314,140 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, cfg: &TrayConfig) -> tauri::Result
             MenuEntry::Separator => items.push(Box::new(PredefinedMenuItem::separator(app)?)),
         }
     }
+    Ok(items)
+}
+
+fn build_menu<R: Runtime>(app: &AppHandle<R>, entries: &[MenuEntry]) -> tauri::Result<Menu<R>> {
+    let items = menu_items(app, entries)?;
     let refs: Vec<&dyn IsMenuItem<R>> = items.iter().map(|b| &**b).collect();
     Menu::with_items(app, &refs)
 }
 
-/// Creates the tray icon when the config wants one and the desktop has a host.
-/// Returns whether an icon exists afterwards. Failure to create it is not an error:
-/// the app then behaves as without a tray (T2).
-pub fn install<R: Runtime>(
-    app: &AppHandle<R>,
-    state: &Arc<AppState>,
-    host: &dyn HostProbe,
-) -> bool {
-    if app.tray_by_id(TRAY_ID).is_some() {
-        return true;
+/// What [`sync`] does about the icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plan {
+    /// No icon wanted and none shown.
+    Nothing,
+    /// Wanted, not shown yet.
+    Create,
+    /// Shown but no longer wanted (disabled, or the host is gone).
+    Remove,
+    /// Shown and wanted: bring the menu up to date.
+    Refresh,
+}
+
+/// What to do about the icon, given the config, the host and whether it exists.
+#[must_use]
+pub fn plan(cfg: &TrayConfig, host_present: bool, exists: bool) -> Plan {
+    match (wanted(cfg, host_present), exists) {
+        (true, false) => Plan::Create,
+        (true, true) => Plan::Refresh,
+        (false, true) => Plan::Remove,
+        (false, false) => Plan::Nothing,
     }
-    let cfg = lock(&state.config).config.tray.clone();
-    if !wanted(&cfg, host.present()) {
-        return false;
-    }
-    match create(app, state, &cfg) {
-        Ok(()) => {
-            let hide = hides_on_close(&cfg, true);
-            if state.tray.set_hide_on_close(hide) {
-                (state.emitter())(CoreEvent::TrayChanged {
-                    hide_on_close: hide,
-                });
-            }
-            true
-        }
-        Err(e) => {
-            eprintln!("yantt: cannot create the tray icon: {e}");
-            false
+}
+
+/// Whether the window must be shown after `plan`: without an icon a hidden
+/// window could never be brought back (T2).
+#[must_use]
+pub fn must_reveal(plan: Plan, window_visible: bool) -> bool {
+    plan == Plan::Remove && !window_visible
+}
+
+/// The menu of the icon, kept to change its items in place (the Linux backend
+/// cannot replace a menu once set) and to register the menu handler only once.
+struct TrayMenu<R: Runtime> {
+    built: Mutex<Option<(Menu<R>, Vec<MenuEntry>)>>,
+}
+
+impl<R: Runtime> Default for TrayMenu<R> {
+    fn default() -> Self {
+        Self {
+            built: Mutex::new(None),
         }
     }
 }
 
-fn create<R: Runtime>(
-    app: &AppHandle<R>,
-    state: &Arc<AppState>,
-    cfg: &TrayConfig,
-) -> tauri::Result<()> {
-    let menu = build_menu(app, cfg)?;
+/// Registers the menu handler (once per app: handlers of menu events cannot be removed,
+/// and the icon may be created again later).
+fn ensure_handler<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>) {
+    if !app.manage(TrayMenu::<R>::default()) {
+        return;
+    }
     let weak = Arc::downgrade(state);
+    app.on_menu_event(move |app: &AppHandle<R>, ev: MenuEvent| {
+        let Some(state) = weak.upgrade() else { return };
+        let cfg = lock(&state.config).config.tray.clone();
+        if let Some(a) = action_for(ev.id().as_ref(), &cfg) {
+            perform(app, &state, a);
+        }
+    });
+}
+
+fn window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window(MAIN_WINDOW)
+        .is_none_or(|w| w.is_visible().unwrap_or(true))
+}
+
+/// Brings the icon in line with the config and the host: creates it, removes it
+/// (showing a hidden window first) or updates its menu, and tells the UI whether
+/// closing hides. Call it on the main thread (see [`sync_later`]). Failing to create
+/// the icon is not an error: the app then behaves as without a tray (T2).
+pub fn sync<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, host: &dyn HostProbe) -> Plan {
+    ensure_handler(app, state);
+    let cfg = lock(&state.config).config.tray.clone();
+    let exists = app.tray_by_id(TRAY_ID).is_some();
+    let plan = plan(&cfg, host.present(), exists);
+    let mut shown = exists;
+    match plan {
+        Plan::Nothing => {}
+        Plan::Create => match create(app, &cfg) {
+            Ok(()) => shown = true,
+            Err(e) => eprintln!("yantt: cannot create the tray icon: {e}"),
+        },
+        Plan::Remove => {
+            // Show the window before the icon goes: nothing else could bring it back.
+            if must_reveal(plan, window_visible(app)) {
+                show_main(app);
+            }
+            app.remove_tray_by_id(TRAY_ID);
+            shown = false;
+        }
+        Plan::Refresh => {
+            if let Err(e) = refresh(app, &cfg) {
+                eprintln!("yantt: cannot update the tray menu: {e}");
+            }
+        }
+    }
+    let hide = hides_on_close(&cfg, shown);
+    if state.tray.set_hide_on_close(hide) {
+        (state.emitter())(CoreEvent::TrayChanged {
+            hide_on_close: hide,
+        });
+    }
+    plan
+}
+
+/// [`sync`] on the main thread, without waiting. Every `sync` runs there, so two
+/// of them (host change and config change at once) never interleave.
+pub fn sync_later<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, host: Arc<dyn HostProbe>) {
+    let (a, s) = (app.clone(), Arc::clone(state));
+    if let Err(e) = app.run_on_main_thread(move || {
+        sync(&a, &s, &*host);
+    }) {
+        eprintln!("yantt: cannot update the tray icon: {e}");
+    }
+}
+
+fn create<R: Runtime>(app: &AppHandle<R>, cfg: &TrayConfig) -> tauri::Result<()> {
+    let entries = menu_entries(cfg);
+    let menu = build_menu(app, &entries)?;
     let mut b = TrayIconBuilder::<R>::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("YANTT")
         // Where the platform supports it, a left click shows the window and the
         // menu is for the right click. The Linux backend ignores both.
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app: &AppHandle<R>, ev: MenuEvent| {
-            let Some(state) = weak.upgrade() else { return };
-            let cfg = lock(&state.config).config.tray.clone();
-            if let Some(a) = action_for(ev.id().as_ref(), &cfg) {
-                perform(app, &state, a);
-            }
-        })
         .on_tray_icon_event(|tray, ev| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -355,6 +462,32 @@ fn create<R: Runtime>(
         b = b.icon(icon.clone());
     }
     b.build(app)?;
+    if let Some(m) = app.try_state::<TrayMenu<R>>() {
+        *lock(&m.built) = Some((menu, entries));
+    }
+    Ok(())
+}
+
+/// Changes the items of the shown menu when the config's entries differ.
+fn refresh<R: Runtime>(app: &AppHandle<R>, cfg: &TrayConfig) -> tauri::Result<()> {
+    let Some(m) = app.try_state::<TrayMenu<R>>() else {
+        return Ok(());
+    };
+    let mut g = lock(&m.built);
+    let Some((menu, shown)) = g.as_mut() else {
+        return Ok(());
+    };
+    let entries = menu_entries(cfg);
+    if *shown == entries {
+        return Ok(());
+    }
+    while !menu.items()?.is_empty() {
+        menu.remove_at(0)?;
+    }
+    let items = menu_items(app, &entries)?;
+    let refs: Vec<&dyn IsMenuItem<R>> = items.iter().map(|b| &**b).collect();
+    menu.append_items(&refs)?;
+    *shown = entries;
     Ok(())
 }
 
@@ -446,6 +579,31 @@ mod tests {
     }
 
     #[test]
+    fn plan_follows_config_and_host() {
+        let on = TrayConfig::default();
+        let off = TrayConfig {
+            enabled: false,
+            ..TrayConfig::default()
+        };
+        assert_eq!(plan(&on, true, false), Plan::Create);
+        assert_eq!(plan(&on, true, true), Plan::Refresh);
+        assert_eq!(plan(&on, false, false), Plan::Nothing);
+        // The host goes away, or the tray is switched off: the icon goes.
+        assert_eq!(plan(&on, false, true), Plan::Remove);
+        assert_eq!(plan(&off, true, true), Plan::Remove);
+        assert_eq!(plan(&off, true, false), Plan::Nothing);
+    }
+
+    #[test]
+    fn a_hidden_window_is_shown_when_the_icon_goes() {
+        assert!(must_reveal(Plan::Remove, false));
+        assert!(!must_reveal(Plan::Remove, true));
+        for p in [Plan::Nothing, Plan::Create, Plan::Refresh] {
+            assert!(!must_reveal(p, false), "{p:?}");
+        }
+    }
+
+    #[test]
     fn close_hides_only_with_a_tray_and_the_option() {
         let on = TrayConfig::default();
         let no_close = TrayConfig {
@@ -496,7 +654,7 @@ mod tests {
     fn no_host_means_no_tray_and_close_quits() {
         let (_d, st) = app_state();
         let app = tauri::test::mock_app();
-        assert!(!install(app.handle(), &st, &Fake(false)));
+        assert_eq!(sync(app.handle(), &st, &Fake(false)), Plan::Nothing);
         assert!(app.handle().tray_by_id(TRAY_ID).is_none());
         assert!(!st.tray.hide_on_close());
     }
@@ -516,6 +674,22 @@ mod tests {
             .build()
             .unwrap();
         assert!(on_second_launch(app.handle()));
+    }
+
+    #[test]
+    fn a_reloaded_config_calls_the_hook() {
+        let (_d, st) = app_state();
+        config_reloaded(&st); // no hook: nothing happens
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = Arc::clone(&n);
+        set_config_hook(
+            &st,
+            Arc::new(move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        crate::config_watch::config_changed(&st);
+        assert_eq!(n.load(Ordering::SeqCst), 1);
     }
 
     #[test]
