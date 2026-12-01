@@ -24,6 +24,7 @@ export const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
   mode: "backup",
   kind: "plain",
   branch: "main",
+  upstream: "origin/main",
   ahead: 0,
   behind: 0,
   files: [{ path: "n.md", flag: "conflicted" }],

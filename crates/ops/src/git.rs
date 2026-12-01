@@ -43,6 +43,7 @@ pub fn repo_state(
             yantt_vcs::Kind::Overleaf => GitKind::Overleaf,
         },
         branch: st.branch.clone(),
+        upstream: st.upstream.clone(),
         ahead: st.ahead,
         behind: st.behind,
         files: st

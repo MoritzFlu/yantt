@@ -161,9 +161,9 @@ export function setGitStore(s: GitStore | null): void {
   shared = s;
 }
 
-/** Name of the upstream the repo merges (`origin/<branch>`); the remote name is not reported by the core. */
+/** Name of the upstream the repo merges, as git reports it (`origin/main`). */
 export function upstreamName(repo: GitRepoState): string {
-  return repo.branch ? `origin/${repo.branch}` : "the upstream";
+  return repo.upstream ?? (repo.branch ? `origin/${repo.branch}` : "the upstream");
 }
 
 /** "↑2 ↓1" (empty when level). */

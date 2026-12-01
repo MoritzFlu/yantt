@@ -549,6 +549,8 @@ pub struct GitRepoState {
     pub mode: GitMode,
     pub kind: GitKind,
     pub branch: Option<String>,
+    /// The branch it merges (`origin/main`), if it tracks one.
+    pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
     pub files: Vec<GitFile>,

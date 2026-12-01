@@ -5,7 +5,7 @@ import type { GitRepoState } from "../src/gen/GitRepoState";
 import { ExplorerTree } from "../src/views/explorer";
 import { ChangesStore } from "../src/notes/changes";
 import { GitView, type GitViewDeps } from "../src/views/git";
-import { GitStore, setGitStore } from "../src/git/store";
+import { GitStore, setGitStore, upstreamName } from "../src/git/store";
 import { pillSummary } from "../src/git/text";
 import { registerGitStatusItem } from "../src/git/status";
 import { registerGitCommands, completeMerge, promptMessage } from "../src/git/commands";
@@ -18,6 +18,7 @@ const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
   mode: "backup",
   kind: "plain",
   branch: "main",
+  upstream: "origin/main",
   ahead: 0,
   behind: 0,
   files: [],
@@ -254,6 +255,10 @@ describe("Git view", () => {
 });
 
 describe("status pill", () => {
+  it("names the upstream as git reports it", () => {
+    expect(upstreamName(repo({ upstream: "overleaf/master" }))).toBe("overleaf/master");
+    expect(upstreamName(repo({ upstream: null }))).toBe("origin/main");
+  });
   it("summarises", () => {
     expect(pillSummary([])).toBeNull();
     expect(pillSummary([repo()])!.text).toBe("✓");

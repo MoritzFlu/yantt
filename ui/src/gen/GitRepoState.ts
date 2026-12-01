@@ -10,7 +10,11 @@ export type GitRepoState = {
 /**
  * Path relative to the vault root; empty for the vault root itself.
  */
-root: string, mode: GitMode, kind: GitKind, branch: string | null, ahead: number, behind: number, files: Array<GitFile>, 
+root: string, mode: GitMode, kind: GitKind, branch: string | null, 
+/**
+ * The branch it merges (`origin/main`), if it tracks one.
+ */
+upstream: string | null, ahead: number, behind: number, files: Array<GitFile>, 
 /**
  * A git operation is running.
  */
