@@ -1,7 +1,9 @@
 //! The managed block in `<root>/.git/info/exclude`.
 //!
-//! It keeps nested repositories, `.yantt/` (staging) and `.trash/` out of the parent's `add -A`.
-//! Lines outside the block belong to the user and are preserved.
+//! It keeps nested repositories, `.yantt/` (staging) and `.trash/` out of the
+//! parent's `add -A`. `/.yantt/` and `/.trash/` are always listed, whatever the
+//! nested repositories are (D147). Lines outside the block belong to the user and
+//! are preserved.
 
 use crate::VcsError;
 use std::path::{Path, PathBuf};
@@ -91,9 +93,15 @@ pub fn update(root: &Path, nested: &[PathBuf]) -> Result<bool, VcsError> {
         return Ok(false);
     }
     std::fs::create_dir_all(git.join("info"))?;
-    let tmp = git.join("info/exclude.yantt-tmp");
-    std::fs::write(&tmp, new)?;
-    std::fs::rename(&tmp, &file)?;
+    // Unique: updates run without the operation lock, possibly at the same time.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp = git.join(format!("info/exclude.yantt-tmp-{}-{n}", std::process::id()));
+    let written = std::fs::write(&tmp, new).and_then(|()| std::fs::rename(&tmp, &file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
     Ok(true)
 }
 
@@ -127,6 +135,43 @@ mod tests {
         assert!(render("", &[]).contains("/.trash/\n"));
         assert_eq!(render(&render("", &[]), &[]), render("", &[]));
         assert!(render("", &n(&["a b", "#x"])).contains("/a\\ b/\n"));
+    }
+
+    #[test]
+    fn yantt_dir_is_always_excluded() {
+        for nested in [n(&[]), n(&["t"])] {
+            let t = render("", &nested);
+            assert!(t.lines().any(|l| l == "/.yantt/"), "{t}");
+        }
+    }
+
+    #[test]
+    fn concurrent_updates_do_not_clash() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".git/info")).unwrap();
+        let root = d.path();
+        std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8)
+                .map(|i| {
+                    s.spawn(move || {
+                        for j in 0..25 {
+                            update(root, &[PathBuf::from(format!("r{i}-{j}"))]).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            for h in hs {
+                h.join().unwrap();
+            }
+        });
+        let t = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+        assert_eq!(t.matches(BEGIN).count(), 1, "{t}");
+        let left: Vec<_> = std::fs::read_dir(root.join(".git/info"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["exclude"]);
     }
 
     #[test]
