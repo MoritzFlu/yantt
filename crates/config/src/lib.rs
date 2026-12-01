@@ -611,7 +611,15 @@ fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
     unknown_keys(
         t,
         &[
-            "version", "editor", "theme", "zotero", "commands", "lint", "plot", "export",
+            "version",
+            "editor",
+            "theme",
+            "appearance",
+            "zotero",
+            "commands",
+            "lint",
+            "plot",
+            "export",
             "terminal",
         ],
         "",
@@ -620,6 +628,9 @@ fn check_config(t: &toml::Table, out: &mut Vec<String>, name: &str) {
     );
     if let Some(toml::Value::Table(e)) = t.get("editor") {
         unknown_keys(e, &["font_size", "line_width_ch"], "editor.", name, out);
+    }
+    if let Some(toml::Value::Table(a)) = t.get("appearance") {
+        unknown_keys(a, &["corners"], "appearance.", name, out);
     }
     if let Some(toml::Value::Table(e)) = t.get("terminal") {
         unknown_keys(e, &["claude"], "terminal.", name, out);

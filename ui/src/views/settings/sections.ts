@@ -102,6 +102,7 @@ function appearance(host: SettingsHost): HTMLElement {
   root.append(err);
   if (chosen === null) root.append(note("No theme chosen: Paper in light mode and Ink in dark mode, following the system."));
   if (chosen !== null) root.append(button("Follow the system again", () => void host.save("config", [{ type: "reset", key: "theme" }]).then(() => host.clearThemeOverride())));
+  root.append(...rowsOf(host, "appearance"));
   const css = h("div", "y-set-actions");
   css.append(h("span", "y-set-label", "User CSS"), button("Edit user.css as text", () => host.openText("userCss")));
   root.append(h("h3", "y-set-subtitle", "Your own styles"), note("user.css is applied after the theme and reloaded when saved."), css);

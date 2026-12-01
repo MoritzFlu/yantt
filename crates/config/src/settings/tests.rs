@@ -36,7 +36,10 @@ fn schema_defaults_match_the_loader() {
     let get = |k: &str| find(k).unwrap().default;
     assert_eq!(get("editor.font_size"), json!(c.editor.font_size));
     assert_eq!(get("editor.line_width_ch"), json!(c.editor.line_width_ch));
-    assert_eq!(get("appearance.corners"), json!(c.appearance.corners.as_str()));
+    assert_eq!(
+        get("appearance.corners"),
+        json!(c.appearance.corners.as_str())
+    );
     assert_eq!(get("zotero.url"), json!(c.zotero.url));
     assert_eq!(get("zotero.allow_remote"), json!(c.zotero.allow_remote));
     assert_eq!(get("zotero.literature_dir"), json!(c.zotero.literature_dir));
@@ -585,8 +588,12 @@ fn corners_round_trip_and_validate() {
     std::fs::write(d.path().join("config.toml"), &text).unwrap();
     let snap = crate::load(d.path());
     assert_eq!(snap.config.appearance.corners, crate::Corners::Square);
+    assert!(snap.warnings.is_empty(), "{:?}", snap.warnings);
     assert_eq!(snap.to_payload().corners, "square");
-    assert_eq!(crate::Config::default().appearance.corners, crate::Corners::Rounded);
+    assert_eq!(
+        crate::Config::default().appearance.corners,
+        crate::Corners::Rounded
+    );
     let errs = edit(
         SettingsFile::Config,
         None,
