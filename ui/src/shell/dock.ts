@@ -19,6 +19,7 @@ import { createNewNoteAction, createNewNoteField, runNewNote } from "./newnote";
 import { setDockApi } from "./api";
 import { registerGroupCommands } from "./editor-groups";
 import { registerLayoutCommands } from "./layouts";
+import { installTabMenu, registerTabCommands } from "./tabmenu";
 
 type Side = keyof StoredLayout["hidden"];
 
@@ -309,6 +310,7 @@ export function createDock(
   });
 
   setDockApi(api);
+  installTabMenu(el, api);
   watchDockActivation(api);
   // The active editor group is marked only when there is more than one (see styles/context.css).
   // It follows the active editor, not the focused group (a click in the Context bar keeps it).
@@ -447,5 +449,6 @@ export function registerShellCommands(dock: Dock): void {
   commands.register("note.new", { id: "note.new", title: "Note: New Note…", keybinding: "Ctrl+N", run: runNewNote });
   commands.register("layout.reset", { id: "layout.reset", title: "View: Reset Layout", run: () => dock.reset() });
   registerGroupCommands();
+  registerTabCommands();
   registerLayoutCommands(dock);
 }
