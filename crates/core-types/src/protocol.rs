@@ -1312,7 +1312,7 @@ pub enum CoreEvent {
         hide_on_close: bool,
     },
     /// The session is ending (SIGTERM, SIGHUP): flush every open note exactly as
-    /// the close button does, then answer with `flushDone { id }` (within 6 s).
+    /// the close button does, then answer with `flushDone { id }` (within `session::FLUSH_TIMEOUT` of the app).
     FlushRequested {
         #[ts(type = "number")]
         id: u64,

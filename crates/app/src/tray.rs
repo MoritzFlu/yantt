@@ -1,7 +1,7 @@
 //! Tray icon: a menu with "Show", the commands of `[[tray.items]]` and "Quit".
 //!
-//! The icon exists only when the desktop has a StatusNotifier host (T2: without
-//! one, closing the window quits as before). Everything that decides something is
+//! The icon exists only when the desktop has a StatusNotifier host: without one,
+//! closing the window quits as before. Everything that decides something is
 //! a pure function; the tauri and D-Bus parts are thin.
 
 use crate::state::{AppState, lock};
@@ -14,7 +14,7 @@ use yantt_config::TrayConfig;
 use yantt_core_types::CoreEvent;
 
 /// Id of the tray icon.
-pub const TRAY_ID: &str = "main";
+const TRAY_ID: &str = "main";
 /// Label of the main window.
 const MAIN_WINDOW: &str = "main";
 /// Menu id of "Show".
@@ -25,13 +25,13 @@ const ID_QUIT: &str = "quit";
 const ID_ITEM: &str = "item:";
 
 /// D-Bus name of the StatusNotifier watcher (the tray host announces itself there).
-pub const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
+const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 
 // ---- pure decisions -----------------------------------------------------------------
 
 /// One row of the tray menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MenuEntry {
+enum MenuEntry {
     /// A clickable entry.
     Item {
         /// Menu id (see [`action_for`]).
@@ -45,7 +45,7 @@ pub enum MenuEntry {
 
 /// What a menu entry does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action {
+enum Action {
     /// Bring the main window to the front.
     Show,
     /// Show the window and run the palette command with this id.
@@ -55,17 +55,13 @@ pub enum Action {
 }
 
 /// The menu for `cfg`: Show, the configured items in order, a separator, Quit.
-/// Items without a command or label are skipped.
-#[must_use]
-pub fn menu_entries(cfg: &TrayConfig) -> Vec<MenuEntry> {
+/// The config loader has already dropped items without a command or label.
+fn menu_entries(cfg: &TrayConfig) -> Vec<MenuEntry> {
     let mut v = vec![MenuEntry::Item {
         id: ID_SHOW.to_owned(),
         label: "Show YANTT".to_owned(),
     }];
     for (i, it) in cfg.items.iter().enumerate() {
-        if it.command.trim().is_empty() || it.label.trim().is_empty() {
-            continue;
-        }
         v.push(MenuEntry::Item {
             id: format!("{ID_ITEM}{i}"),
             label: it.label.trim().to_owned(),
@@ -81,29 +77,24 @@ pub fn menu_entries(cfg: &TrayConfig) -> Vec<MenuEntry> {
 
 /// The action of menu id `id` under `cfg`; `None` for an id that is not ours or
 /// an item that a config change has removed since the menu was built.
-#[must_use]
-pub fn action_for(id: &str, cfg: &TrayConfig) -> Option<Action> {
+fn action_for(id: &str, cfg: &TrayConfig) -> Option<Action> {
     match id {
         ID_SHOW => Some(Action::Show),
         ID_QUIT => Some(Action::Quit),
         _ => {
             let i: usize = id.strip_prefix(ID_ITEM)?.parse().ok()?;
-            let it = cfg.items.get(i)?;
-            let c = it.command.trim();
-            (!c.is_empty()).then(|| Action::Run(c.to_owned()))
+            Some(Action::Run(cfg.items.get(i)?.command.trim().to_owned()))
         }
     }
 }
 
 /// Whether a tray icon should exist.
-#[must_use]
-pub fn wanted(cfg: &TrayConfig, host_present: bool) -> bool {
+fn wanted(cfg: &TrayConfig, host_present: bool) -> bool {
     cfg.enabled && host_present
 }
 
 /// Whether closing the window hides it (instead of quitting).
-#[must_use]
-pub fn hides_on_close(cfg: &TrayConfig, tray_shown: bool) -> bool {
+fn hides_on_close(cfg: &TrayConfig, tray_shown: bool) -> bool {
     cfg.close_to_tray && tray_shown
 }
 
@@ -118,10 +109,10 @@ pub struct TrayState {
 }
 
 /// Called after the config was reloaded.
-pub type ConfigHook = Arc<dyn Fn() + Send + Sync>;
+type ConfigHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Installs the function that [`config_reloaded`] calls (the tauri side).
-pub fn set_config_hook(app: &AppState, hook: ConfigHook) {
+fn set_config_hook(app: &AppState, hook: ConfigHook) {
     *lock(&app.tray.on_config) = Some(hook);
 }
 
@@ -141,12 +132,12 @@ impl TrayState {
     }
 
     /// Stores the flag; true if it changed.
-    pub fn set_hide_on_close(&self, v: bool) -> bool {
+    fn set_hide_on_close(&self, v: bool) -> bool {
         self.hide_on_close.swap(v, Ordering::SeqCst) != v
     }
 
     /// Queues a command id until the UI takes it.
-    pub fn push_command(&self, id: String) {
+    fn push_command(&self, id: String) {
         lock(&self.pending).push(id);
     }
 
@@ -159,13 +150,13 @@ impl TrayState {
 // ---- tray host detection ------------------------------------------------------------
 
 /// Answers whether the desktop has a tray host. Never blocks (the answer is cached).
-pub trait HostProbe: Send + Sync {
+trait HostProbe: Send + Sync {
     /// A StatusNotifier watcher is on the session bus.
     fn present(&self) -> bool;
 }
 
 /// A host answer known by the caller (the new answer of a change notification).
-pub struct Fixed(pub bool);
+struct Fixed(bool);
 
 impl HostProbe for Fixed {
     fn present(&self) -> bool {
@@ -175,7 +166,7 @@ impl HostProbe for Fixed {
 
 /// Cached ownership of [`WATCHER_NAME`] on the session bus, kept current by a
 /// thread that follows `NameOwnerChanged`.
-pub struct DbusHost {
+struct DbusHost {
     present: Arc<AtomicBool>,
 }
 
@@ -189,8 +180,7 @@ impl DbusHost {
     /// Connects to the session bus and starts following the watcher. `on_change`
     /// runs on the watcher thread whenever the answer changes. Without a session
     /// bus the host is reported absent.
-    #[must_use]
-    pub fn start(on_change: impl Fn(bool) + Send + Sync + 'static) -> Self {
+    fn start(on_change: impl Fn(bool) + Send + Sync + 'static) -> Self {
         let present = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&present);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -253,26 +243,19 @@ fn watch_bus(
 
 // ---- tauri side ---------------------------------------------------------------------
 
-/// Brings the main window to the front (KWin may only flash it).
-pub fn show_main<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let Some(w) = app.get_webview_window(MAIN_WINDOW) else {
-        return false;
-    };
-    let _ = w.unminimize();
-    let shown = w.show().is_ok();
-    let _ = w.set_focus();
-    shown
-}
-
-/// A second launch of the app: bring the running window back. Without a window
-/// (not created yet, or already gone) there is nothing to show.
-pub fn on_second_launch<R: Runtime>(app: &AppHandle<R>) -> bool {
-    show_main(app)
+/// Brings the main window to the front (KWin may only flash it). Does nothing
+/// without a window (not created yet, or already gone).
+pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
 }
 
 /// Runs a menu action: Show raises the window, Run queues the command for the UI,
 /// Quit asks the UI to close the way the close button does.
-pub fn perform<R: Runtime>(app: &AppHandle<R>, state: &AppState, action: Action) {
+fn perform<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, action: Action) {
     let emit = state.emitter();
     match action {
         Action::Show => {
@@ -284,12 +267,18 @@ pub fn perform<R: Runtime>(app: &AppHandle<R>, state: &AppState, action: Action)
             emit(CoreEvent::TrayCommands);
         }
         Action::Quit => {
-            // The unsaved-changes dialog needs a visible window. Without a
-            // window there is nothing to flush.
-            if show_main(app) {
+            // Whenever the window exists, the UI quits: only it can flush and ask
+            // about unsaved notes, even if showing the window failed.
+            if app.get_webview_window(MAIN_WINDOW).is_some() {
+                show_main(app);
                 emit(CoreEvent::QuitRequested);
             } else {
-                app.exit(0);
+                // Off the main thread: the flush waits for an answer.
+                let (app, state) = (app.clone(), Arc::clone(state));
+                std::thread::spawn(move || {
+                    crate::session::end_session_flush(&state, crate::session::FLUSH_TIMEOUT);
+                    app.exit(0);
+                });
             }
         }
     }
@@ -325,7 +314,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, entries: &[MenuEntry]) -> tauri::R
 
 /// What [`sync`] does about the icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Plan {
+enum Plan {
     /// No icon wanted and none shown.
     Nothing,
     /// Wanted, not shown yet.
@@ -337,21 +326,13 @@ pub enum Plan {
 }
 
 /// What to do about the icon, given the config, the host and whether it exists.
-#[must_use]
-pub fn plan(cfg: &TrayConfig, host_present: bool, exists: bool) -> Plan {
+fn plan(cfg: &TrayConfig, host_present: bool, exists: bool) -> Plan {
     match (wanted(cfg, host_present), exists) {
         (true, false) => Plan::Create,
         (true, true) => Plan::Refresh,
         (false, true) => Plan::Remove,
         (false, false) => Plan::Nothing,
     }
-}
-
-/// Whether the window must be shown after `plan`: without an icon a hidden
-/// window could never be brought back (T2).
-#[must_use]
-pub fn must_reveal(plan: Plan, window_visible: bool) -> bool {
-    plan == Plan::Remove && !window_visible
 }
 
 /// The menu of the icon, kept to change its items in place (the Linux backend
@@ -392,8 +373,8 @@ fn window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// Brings the icon in line with the config and the host: creates it, removes it
 /// (showing a hidden window first) or updates its menu, and tells the UI whether
 /// closing hides. Call it on the main thread (see [`sync_later`]). Failing to create
-/// the icon is not an error: the app then behaves as without a tray (T2).
-pub fn sync<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, host: &dyn HostProbe) -> Plan {
+/// the icon is not an error: the app then behaves as without a tray.
+fn sync<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, host: &dyn HostProbe) -> Plan {
     ensure_handler(app, state);
     let cfg = lock(&state.config).config.tray.clone();
     let exists = app.tray_by_id(TRAY_ID).is_some();
@@ -407,7 +388,7 @@ pub fn sync<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, host: &dyn Ho
         },
         Plan::Remove => {
             // Show the window before the icon goes: nothing else could bring it back.
-            if must_reveal(plan, window_visible(app)) {
+            if !window_visible(app) {
                 show_main(app);
             }
             app.remove_tray_by_id(TRAY_ID);
@@ -430,13 +411,27 @@ pub fn sync<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, host: &dyn Ho
 
 /// [`sync`] on the main thread, without waiting. Every `sync` runs there, so two
 /// of them (host change and config change at once) never interleave.
-pub fn sync_later<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, host: Arc<dyn HostProbe>) {
+fn sync_later<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>, host: Arc<dyn HostProbe>) {
     let (a, s) = (app.clone(), Arc::clone(state));
     if let Err(e) = app.run_on_main_thread(move || {
         sync(&a, &s, &*host);
     }) {
         eprintln!("yantt: cannot update the tray icon: {e}");
     }
+}
+
+/// Creates the tray icon when the desktop has a tray host and keeps it current:
+/// the host appearing or going away and a reloaded config update it. Call once
+/// in the app's setup.
+pub fn install<R: Runtime>(app: &AppHandle<R>, state: &Arc<AppState>) {
+    let (a, s) = (app.clone(), Arc::clone(state));
+    let host = Arc::new(DbusHost::start(move |now| {
+        sync_later(&a, &s, Arc::new(Fixed(now)));
+    }));
+    sync(app, state, &*host);
+    let (a, s, h) = (app.clone(), Arc::clone(state), Arc::clone(&host));
+    set_config_hook(state, Arc::new(move || sync_later(&a, &s, h.clone())));
+    app.manage(host);
 }
 
 fn create<R: Runtime>(app: &AppHandle<R>, cfg: &TrayConfig) -> tauri::Result<()> {
@@ -530,23 +525,19 @@ mod tests {
     }
 
     #[test]
-    fn duplicates_keep_their_own_entries_and_empty_labels_are_skipped() {
+    fn duplicates_keep_their_own_entries() {
         let cfg = TrayConfig {
-            items: vec![
-                item("notes.capture", "A"),
-                item("x", "  "),
-                item("notes.capture", "A"),
-            ],
+            items: vec![item("notes.capture", "A"), item("notes.capture", "A")],
             ..TrayConfig::default()
         };
         let m = menu_entries(&cfg);
-        assert_eq!(ids(&m), ["show", "item:0", "item:2", "-", "quit"]);
+        assert_eq!(ids(&m), ["show", "item:0", "item:1", "-", "quit"]);
         assert_eq!(
             action_for("item:0", &cfg),
             Some(Action::Run("notes.capture".to_owned()))
         );
         assert_eq!(
-            action_for("item:2", &cfg),
+            action_for("item:1", &cfg),
             Some(Action::Run("notes.capture".to_owned()))
         );
     }
@@ -595,15 +586,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_window_is_shown_when_the_icon_goes() {
-        assert!(must_reveal(Plan::Remove, false));
-        assert!(!must_reveal(Plan::Remove, true));
-        for p in [Plan::Nothing, Plan::Create, Plan::Refresh] {
-            assert!(!must_reveal(p, false), "{p:?}");
-        }
-    }
-
-    #[test]
     fn close_hides_only_with_a_tray_and_the_option() {
         let on = TrayConfig::default();
         let no_close = TrayConfig {
@@ -611,7 +593,7 @@ mod tests {
             ..TrayConfig::default()
         };
         assert!(hides_on_close(&on, true));
-        assert!(!hides_on_close(&on, false), "T2: no tray, close quits");
+        assert!(!hides_on_close(&on, false), "without a tray, close quits");
         assert!(!hides_on_close(&no_close, true));
     }
 
@@ -630,16 +612,10 @@ mod tests {
     #[test]
     fn dbus_host_start_returns_with_or_without_a_bus() {
         let t = std::time::Instant::now();
-        let h = DbusHost::start(|_| {});
-        eprintln!("watcher present here: {}", h.present());
+        // Whether a tray host is present depends on the machine; only that
+        // start never hangs (a missing or stuck bus counts as no host) is checked.
+        let _ = DbusHost::start(|_| {});
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
-    }
-
-    struct Fake(bool);
-    impl HostProbe for Fake {
-        fn present(&self) -> bool {
-            self.0
-        }
     }
 
     fn app_state() -> (tempfile::TempDir, Arc<AppState>) {
@@ -654,26 +630,48 @@ mod tests {
     fn no_host_means_no_tray_and_close_quits() {
         let (_d, st) = app_state();
         let app = tauri::test::mock_app();
-        assert_eq!(sync(app.handle(), &st, &Fake(false)), Plan::Nothing);
+        assert_eq!(sync(app.handle(), &st, &Fixed(false)), Plan::Nothing);
         assert!(app.handle().tray_by_id(TRAY_ID).is_none());
         assert!(!st.tray.hide_on_close());
     }
 
-    #[test]
-    fn a_second_launch_without_a_window_does_nothing() {
-        let app = tauri::test::mock_app();
-        assert!(!on_second_launch(app.handle()));
+    fn events(st: &AppState) -> Arc<Mutex<Vec<CoreEvent>>> {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let l = Arc::clone(&log);
+        st.set_emit(Arc::new(move |e| lock(&l).push(e)));
+        log
     }
 
     #[test]
-    fn a_second_launch_shows_the_main_window() {
+    fn quit_with_a_window_lets_the_ui_quit() {
+        let (_d, st) = app_state();
         let app = tauri::test::mock_app();
-        // The mock runtime keeps no visibility state; this checks that the window
-        // is found and the calls succeed, without a real window.
         tauri::WebviewWindowBuilder::new(&app, MAIN_WINDOW, tauri::WebviewUrl::default())
             .build()
             .unwrap();
-        assert!(on_second_launch(app.handle()));
+        let log = events(&st);
+        perform(app.handle(), &st, Action::Quit);
+        assert!(matches!(lock(&log).as_slice(), [CoreEvent::QuitRequested]));
+    }
+
+    #[test]
+    fn quit_without_a_window_flushes_before_exiting() {
+        let (_d, st) = app_state();
+        let app = tauri::test::mock_app();
+        let log = events(&st);
+        perform(app.handle(), &st, Action::Quit);
+        let t = std::time::Instant::now();
+        while lock(&log).is_empty() && t.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ev = lock(&log).clone();
+        assert!(
+            matches!(ev.as_slice(), [CoreEvent::FlushRequested { .. }]),
+            "{ev:?}"
+        );
+        if let CoreEvent::FlushRequested { id } = ev[0] {
+            crate::session::flush_done(&st, id);
+        }
     }
 
     #[test]
@@ -696,9 +694,7 @@ mod tests {
     fn running_an_item_queues_it_and_tells_the_ui() {
         let (_d, st) = app_state();
         let app = tauri::test::mock_app();
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let l = Arc::clone(&log);
-        st.set_emit(Arc::new(move |e| lock(&l).push(e)));
+        let log = events(&st);
         // No window: the command is still queued for when the UI is there.
         perform(app.handle(), &st, Action::Run("tasks.add".into()));
         assert_eq!(st.tray.take_commands(), ["tasks.add"]);

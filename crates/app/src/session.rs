@@ -1,5 +1,6 @@
 //! Ending the session from outside (SIGTERM, SIGHUP): the UI flushes unsaved notes
-//! first, so a logout while the window is hidden to the tray loses nothing (T1).
+//! first, so a logout while the window is hidden to the tray loses nothing: every
+//! real exit flushes.
 //!
 //! The Rust side only asks (`flushRequested`) and waits for `flushDone`; the flush
 //! itself is the one the close button runs.
@@ -14,7 +15,8 @@ use yantt_core_types::CoreEvent;
 /// whose save is slow is journaled rather than abandoned.
 pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(6);
 
-/// The end-of-session flush of this process.
+/// The end-of-session flush of this process. `ending` is never reset: once the
+/// session ends, the process exits.
 #[derive(Default)]
 pub struct Session {
     gate: FlushGate,
@@ -47,12 +49,32 @@ pub fn end_session_flush(app: &AppState, timeout: Duration) -> Option<bool> {
     Some(true)
 }
 
+/// How long a signal exit waits for the event loop to stop before it exits the
+/// process itself: longer than the cleanup in `RunEvent::Exit`, which waits up to
+/// 2 s before it kills the terminals' processes.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
+
+/// Flushes and exits on SIGTERM and SIGHUP (see [`install_signals`]). Call once in
+/// the app's setup.
+pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &std::sync::Arc<AppState>) {
+    let app = app.clone();
+    let exit = move || {
+        app.exit(0);
+        // Should the event loop not stop, do not hang on.
+        std::thread::sleep(EXIT_GRACE);
+        std::process::exit(0);
+    };
+    if let Err(e) = install_signals(state, exit) {
+        eprintln!("yantt: cannot handle SIGTERM and SIGHUP: {e}");
+    }
+}
+
 /// Starts a thread that, on SIGTERM or SIGHUP, flushes through the UI and then
 /// calls `exit`. A second signal while the flush runs is ignored (the timeout ends it).
 ///
 /// # Errors
 /// The signal handlers could not be installed.
-pub fn install_signals(
+fn install_signals(
     app: &std::sync::Arc<AppState>,
     exit: impl Fn() + Send + 'static,
 ) -> std::io::Result<()> {

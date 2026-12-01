@@ -194,7 +194,7 @@ fn main() {
         // anything else starts: the running instance shows its window (it may be
         // hidden to the tray) and the new process exits.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            yantt_app::tray::on_second_launch(app);
+            yantt_app::tray::show_main(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
@@ -213,36 +213,8 @@ fn main() {
                     }
                 }),
             );
-            // The tray icon exists only when the desktop has a tray host (T2). The
-            // host appearing or going away, and a changed config, update it.
-            let (tray_app, tray_state) = (app.handle().clone(), Arc::clone(&for_setup));
-            let host = Arc::new(yantt_app::tray::DbusHost::start(move |now| {
-                let probe = Arc::new(yantt_app::tray::Fixed(now));
-                yantt_app::tray::sync_later(&tray_app, &tray_state, probe);
-            }));
-            yantt_app::tray::sync(app.handle(), &for_setup, &*host);
-            let (tray_app, tray_state, tray_host) = (
-                app.handle().clone(),
-                Arc::clone(&for_setup),
-                Arc::clone(&host),
-            );
-            yantt_app::tray::set_config_hook(
-                &for_setup,
-                Arc::new(move || {
-                    yantt_app::tray::sync_later(&tray_app, &tray_state, tray_host.clone());
-                }),
-            );
-            app.manage(host);
-            // SIGTERM/SIGHUP: the UI flushes unsaved notes, then the app exits (T1).
-            let exit_app = app.handle().clone();
-            if let Err(e) = yantt_app::session::install_signals(&for_setup, move || {
-                exit_app.exit(0);
-                // Should the event loop not stop, do not hang on.
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                std::process::exit(0);
-            }) {
-                eprintln!("yantt: cannot handle SIGTERM and SIGHUP: {e}");
-            }
+            yantt_app::tray::install(app.handle(), &for_setup);
+            yantt_app::session::install(app.handle(), &for_setup);
             Ok(())
         });
     // Dev-only automation hook for scripts/gui (never in release builds).
