@@ -775,6 +775,8 @@ pub struct ConfigPayload {
     pub editor: EditorSettings,
     /// `theme` of config.toml.
     pub theme: Option<String>,
+    /// `appearance.corners`: "rounded" or "square".
+    pub corners: String,
     pub keymap: Vec<KeyBind>,
     pub user_css: Option<String>,
     pub themes: Vec<ThemeSummary>,

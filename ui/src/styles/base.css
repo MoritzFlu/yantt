@@ -102,3 +102,13 @@ body {
   word-break: break-word;
   user-select: text;
 }
+
+/* Square corners (appearance.corners = "square"): everything loses its radius
+   except small pill-like items and round dots. */
+:root[data-corners="square"] .dockview-theme-yantt {
+  --dv-border-radius: 0px;
+  --dv-tab-border-radius: 0px;
+}
+:root[data-corners="square"] *:not([class*="chip"]):not([class*="pill"]):not([class*="badge"]):not([class*="tag"]):not(.y-job-spinner):not(.y-set-dot):not(.y-status-swatch):not(.y-task-dot) {
+  border-radius: 0 !important;
+}

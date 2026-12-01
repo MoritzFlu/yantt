@@ -11,4 +11,8 @@ export type ConfigPayload = { editor: EditorSettings,
 /**
  * `theme` of config.toml.
  */
-theme: string | null, keymap: Array<KeyBind>, userCss: string | null, themes: Array<ThemeSummary>, commands: Array<UserCommandInfo>, warnings: Array<string>, };
+theme: string | null, 
+/**
+ * `appearance.corners`: "rounded" or "square".
+ */
+corners: string, keymap: Array<KeyBind>, userCss: string | null, themes: Array<ThemeSummary>, commands: Array<UserCommandInfo>, warnings: Array<string>, };

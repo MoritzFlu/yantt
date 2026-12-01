@@ -24,6 +24,12 @@ export function applyUserCss(css: string | null, doc: Document = document): void
   setStyle("y-user-css", css !== null && css.trim() !== "" ? css : null, doc);
 }
 
+/** Sets `data-corners` on the root element: "square" turns the rounded corners off (base.css). */
+export function applyCorners(corners: string, doc: Document = document): void {
+  if (corners === "square") doc.documentElement.dataset.corners = "square";
+  else delete doc.documentElement.dataset.corners;
+}
+
 const themeCommandIds = new Set<string>();
 
 /** Makes the palette commands `theme.<id>` match the available themes. */
@@ -48,6 +54,7 @@ export interface ConfigHooks {
 export function applyConfig(c: ConfigPayload, hooks: ConfigHooks): void {
   setKeymap(c.keymap);
   applyEditorSettings(c.editor);
+  applyCorners(c.corners);
   applyUserCss(c.userCss);
   syncThemeCommands(c.themes, hooks.setTheme);
   hooks.configTheme?.(c.theme);

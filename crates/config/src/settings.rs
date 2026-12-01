@@ -45,7 +45,7 @@ fn def(
 /// All scalar settings. Defaults equal the loader's defaults (a test checks it).
 #[must_use]
 pub fn schema() -> Vec<SettingDef> {
-    use SettingKind::{Bool, Int, Path, Text, Theme, Url};
+    use SettingKind::{Bool, Enum, Int, Path, Text, Theme, Url};
     use SettingsFile::{Config, Notes};
     vec![
         def(
@@ -56,6 +56,17 @@ pub fn schema() -> Vec<SettingDef> {
             "Theme used at startup. The moon button switches within the pair for this session only.",
             Theme,
             Json::Null,
+        ),
+        def(
+            "appearance.corners",
+            Config,
+            "Appearance",
+            "Corners",
+            "Corner style of buttons, panels and dialogs. Square keeps small pills, chips and dots round.",
+            Enum {
+                options: vec!["rounded".to_owned(), "square".to_owned()],
+            },
+            json!("rounded"),
         ),
         def(
             "editor.font_size",

@@ -5,7 +5,7 @@ import type { ConfigPayload } from "../src/gen";
 const dispatchMock = vi.hoisted(() => vi.fn());
 vi.mock("../src/ipc", () => ({ dispatch: dispatchMock, onCoreEvent: () => () => {} }));
 
-import { applyConfig, applyEditorSettings, applyUserCss, loadConfig } from "../src/config";
+import { applyConfig, applyCorners, applyEditorSettings, applyUserCss, loadConfig } from "../src/config";
 import { applyTheme } from "../src/theme";
 import { commands } from "../src/registry";
 import { bindingFor, setKeymap } from "../src/shell/keys";
@@ -14,6 +14,7 @@ import { resetCommandOutput, handleCommandFinished, registerCommandOutputView, s
 const payload = (over: Partial<ConfigPayload> = {}): ConfigPayload => ({
   editor: { fontSize: 16, lineWidthCh: 72 },
   theme: null,
+  corners: "rounded",
   keymap: [],
   userCss: null,
   themes: [
@@ -146,5 +147,17 @@ describe("loadConfig", () => {
     await loadConfig({ setTheme: () => {} });
     expect(document.getElementById("y-user-css")?.textContent).toBe("p{}");
     expect(document.querySelector(".y-toast-error .y-toast-text")?.textContent).toMatch(/^Config: config\.toml:3:1: bad\. Fix the file/);
+  });
+});
+
+describe("corners", () => {
+  it("sets and clears data-corners on the root element with the config", () => {
+    applyConfig(payload({ corners: "square" }), { setTheme: () => {} });
+    expect(document.documentElement.dataset.corners).toBe("square");
+    applyConfig(payload({ corners: "rounded" }), { setTheme: () => {} });
+    expect(document.documentElement.dataset.corners).toBeUndefined();
+    applyCorners("square");
+    applyCorners("bogus");
+    expect(document.documentElement.hasAttribute("data-corners")).toBe(false);
   });
 });

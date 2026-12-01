@@ -85,6 +85,36 @@ impl Default for EditorConfig {
     }
 }
 
+/// Corner style of the UI (`appearance.corners`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Corners {
+    /// Rounded corners (default).
+    #[default]
+    Rounded,
+    /// Square corners; small pills, chips and dots stay round.
+    Square,
+}
+
+impl Corners {
+    /// The value as written in `config.toml`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rounded => "rounded",
+            Self::Square => "square",
+        }
+    }
+}
+
+/// Appearance section of `config.toml` (`[appearance]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    /// Corner style.
+    pub corners: Corners,
+}
+
 /// Zotero section of `config.toml` (`[zotero]`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -194,6 +224,9 @@ pub struct Config {
     /// Preferred theme id.
     #[serde(default)]
     pub theme: Option<String>,
+    /// Corner style.
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
     /// Zotero integration.
     #[serde(default)]
     pub zotero: ZoteroConfig,
@@ -220,6 +253,7 @@ impl Default for Config {
             version: 1,
             editor: EditorConfig::default(),
             theme: None,
+            appearance: AppearanceConfig::default(),
             zotero: ZoteroConfig::default(),
             commands: Vec::new(),
             lint: lint::LintConfig::default(),
@@ -276,6 +310,7 @@ impl ConfigSnapshot {
                 line_width_ch: self.config.editor.line_width_ch,
             },
             theme: self.config.theme.clone(),
+            corners: self.config.appearance.corners.as_str().to_owned(),
             keymap: self.keymap.bind.clone(),
             user_css: self.user_css.clone(),
             themes: self.themes.clone(),

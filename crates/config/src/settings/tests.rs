@@ -36,6 +36,7 @@ fn schema_defaults_match_the_loader() {
     let get = |k: &str| find(k).unwrap().default;
     assert_eq!(get("editor.font_size"), json!(c.editor.font_size));
     assert_eq!(get("editor.line_width_ch"), json!(c.editor.line_width_ch));
+    assert_eq!(get("appearance.corners"), json!(c.appearance.corners.as_str()));
     assert_eq!(get("zotero.url"), json!(c.zotero.url));
     assert_eq!(get("zotero.allow_remote"), json!(c.zotero.allow_remote));
     assert_eq!(get("zotero.literature_dir"), json!(c.zotero.literature_dir));
@@ -570,4 +571,28 @@ fn syntax_errors_are_one_line_with_a_position() {
     )
     .unwrap_err();
     assert!(errs[0].message.contains("line 1"), "{}", errs[0].message);
+}
+
+#[test]
+fn corners_round_trip_and_validate() {
+    let text = apply(
+        SettingsFile::Config,
+        None,
+        &[set("appearance.corners", json!("square"))],
+    );
+    assert!(text.contains("[appearance]") && text.contains("corners = \"square\""));
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("config.toml"), &text).unwrap();
+    let snap = crate::load(d.path());
+    assert_eq!(snap.config.appearance.corners, crate::Corners::Square);
+    assert_eq!(snap.to_payload().corners, "square");
+    assert_eq!(crate::Config::default().appearance.corners, crate::Corners::Rounded);
+    let errs = edit(
+        SettingsFile::Config,
+        None,
+        &[set("appearance.corners", json!("round"))],
+        &Ctx::default(),
+    )
+    .unwrap_err();
+    assert_eq!(errs[0].key, "appearance.corners");
 }
