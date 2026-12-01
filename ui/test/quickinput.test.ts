@@ -47,6 +47,24 @@ describe("quick input", () => {
     expect(document.querySelector(".y-qi")).toBeNull();
   });
 
+  it("Enter pressed while the items still load picks the first row once they are there", async () => {
+    const onPick = vi.fn();
+    openQuickInput({ placeholder: "p", items: () => new Promise<Item[]>((r) => setTimeout(() => r(ITEMS), 5)), onPick });
+    key("Enter");
+    expect(onPick).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onPick).toHaveBeenCalledWith(ITEMS[0], "");
+  });
+
+  it("typing after a premature Enter cancels it", async () => {
+    const onPick = vi.fn();
+    openQuickInput({ placeholder: "p", items: () => new Promise<Item[]>((r) => setTimeout(() => r(ITEMS), 5)), onPick });
+    key("Enter");
+    type("g");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
   it("ArrowDown wraps to the first row", async () => {
     const onPick = vi.fn();
     openQuickInput({ placeholder: "p", items: () => ITEMS, onPick });

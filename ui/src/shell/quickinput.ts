@@ -98,6 +98,16 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
   let loadSeq = 0;
   let searchSeq = 0;
   let appendSeq = 0;
+  /** Items or search results are on their way; Enter pressed meanwhile waits for them. */
+  let loading = false;
+  let searchPending = false;
+  let enterPending = false;
+  /** Picks the first row once nothing is pending any more, if Enter was pressed meanwhile. */
+  const settle = (): void => {
+    if (!enterPending || loading || searchPending || closed) return;
+    enterPending = false;
+    pick(0);
+  };
 
   const close = (restore = true): void => {
     if (closed) return;
@@ -157,17 +167,24 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
       appendSeq++;
       const seq = ++searchSeq;
       const m = mode;
+      searchPending = true;
       void Promise.resolve()
         .then(() => m.search!(q))
         .catch((): Item[] => [])
         .then((res) => {
           if (closed || seq !== searchSeq || m !== mode) return;
-          if (res.length === 0 && showEmpty(m, q)) return;
+          searchPending = false;
+          if (res.length === 0 && showEmpty(m, q)) {
+            enterPending = false;
+            return;
+          }
           show(res.map((item) => ({ item, score: 0, matches: [] })));
+          settle();
         });
       return;
     }
     searchSeq++;
+    searchPending = false;
     const mq = mode.matchQuery ? mode.matchQuery(q) : q;
     let base = rank(mq, items, (t) => t.key ?? t.label, mode.limit ?? 50);
     if (mode.accept) base = base.filter(mode.accept);
@@ -253,6 +270,7 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
 
   async function load(): Promise<void> {
     const seq = ++loadSeq;
+    loading = true;
     input.placeholder = mode.placeholder;
     let got: Item[];
     try {
@@ -261,8 +279,10 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
       got = [];
     }
     if (closed || seq !== loadSeq) return;
+    loading = false;
     items = got;
     render();
+    settle();
   }
 
   function modeFor(value: string): QuickInputMode {
@@ -271,6 +291,7 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
   }
 
   input.addEventListener("input", () => {
+    enterPending = false;
     const next = modeFor(input.value);
     if (next !== mode) {
       mode = next;
@@ -291,7 +312,8 @@ export function openQuickInput(opts: QuickInputOptions, root: HTMLElement = docu
         break;
       case "Enter":
         e.preventDefault();
-        pick(active);
+        if (loading || searchPending) enterPending = true;
+        else pick(active);
         break;
       case "Escape":
         e.preventDefault();
