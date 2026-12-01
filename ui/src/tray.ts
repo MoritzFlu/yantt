@@ -31,3 +31,29 @@ export function installTrayCommands(deps: TrayDeps = { run: runCommand, notify: 
   go();
   return off;
 }
+
+/** Whether the close button hides the window to the tray, as the core last said. */
+export interface HideOnClose {
+  get(): boolean;
+  dispose(): void;
+}
+
+/**
+ * Follows `trayChanged` and asks `trayStatus` once at start. A `trayStatus` reply that
+ * arrives after a `trayChanged` is older than it and is ignored.
+ */
+export function trackHideOnClose(): HideOnClose {
+  let value = false;
+  let changed = false;
+  const off = onCoreEvent((e) => {
+    if (e.type !== "trayChanged") return;
+    value = e.data.hideOnClose;
+    changed = true;
+  });
+  void dispatch({ type: "trayStatus" })
+    .then((r) => {
+      if (!changed && r.type === "trayStatus") value = r.data.hideOnClose;
+    })
+    .catch((err) => console.warn("trayStatus failed", err));
+  return { get: () => value, dispose: off };
+}

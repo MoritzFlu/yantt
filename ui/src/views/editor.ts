@@ -23,6 +23,7 @@ import { openRequests } from "./explorer";
 import { registerChangeFeatures } from "../editor/changes";
 import { registerCitationCommands } from "../editor/preview/syntax/citations";
 import { errorText } from "../util/error";
+import { trackHideOnClose, type HideOnClose } from "../tray";
 
 export const defaultTransport: SaveTransport = {
   async save(id, version, base, force, text) {
@@ -130,38 +131,26 @@ export type CloseReason = "button" | "quit";
 
 /**
  * Builds a close-request handler that never drops unsaved edits without confirmation.
- * With a tray, the close button flushes and hides the window instead (T1: every real exit
- * still flushes; T2: without a tray, or when hiding fails, it quits as before).
+ * Every close flushes first. With a tray, the close button then hides the window; without
+ * a tray, or when hiding fails, it quits as before. A Quit that arrives while a close is
+ * in progress runs after it instead of being dropped.
  */
 export function createCloseHandler(deps: CloseDeps): (reason?: CloseReason) => Promise<void> {
   let closing = false;
-  return async (reason = "button") => {
-    if (closing) return;
-    closing = true;
-    if (reason === "button" && deps.hideOnClose?.() && deps.hide) {
-      let paths: string[] = [];
-      let ok = true;
-      try {
-        await deps.flush();
-        paths = deps.unsaved();
-      } catch {
-        ok = false;
-      }
-      if (!ok || paths.length > 0) {
-        // Notes that could not be saved: keep the window in front of the user.
-        closing = false;
-        deps.stayVisible?.(paths);
-        return;
-      }
-      try {
-        await deps.hide();
-        closing = false;
-        return;
-      } catch (e) {
-        console.warn("cannot hide the window; closing instead", e);
-        // Fall through to the normal close.
-      }
+  let quitPending = false;
+  /** The close is over; a Quit that came in meanwhile runs now unless the window is gone. */
+  const finish = (destroyed: boolean): void => {
+    closing = false;
+    const quit = quitPending && !destroyed;
+    quitPending = false;
+    if (quit) void handle("quit");
+  };
+  const handle = async (reason: CloseReason = "button"): Promise<void> => {
+    if (closing) {
+      if (reason === "quit") quitPending = true;
+      return;
     }
+    closing = true;
     let paths: string[] = [];
     let failure: string | null = null;
     try {
@@ -170,11 +159,27 @@ export function createCloseHandler(deps: CloseDeps): (reason?: CloseReason) => P
     } catch {
       failure = "Saving failed";
     }
+    if (reason === "button" && deps.hideOnClose?.() && deps.hide) {
+      if (failure !== null || paths.length > 0) {
+        // Notes that could not be saved: keep the window in front of the user.
+        deps.stayVisible?.(paths);
+        finish(false);
+        return;
+      }
+      try {
+        await deps.hide();
+        finish(false);
+        return;
+      } catch (e) {
+        console.warn("cannot hide the window; closing instead", e);
+        // Fall through to the normal close.
+      }
+    }
     if (failure === null && paths.length === 0) {
       try {
         await deps.destroy();
       } finally {
-        closing = false;
+        finish(true);
       }
       return;
     }
@@ -205,7 +210,9 @@ export function createCloseHandler(deps: CloseDeps): (reason?: CloseReason) => P
           label: "Cancel",
           run: (close) => {
             close();
-            closing = false;
+            // Cancel answers the pending Quit too.
+            quitPending = false;
+            finish(false);
           },
         },
         {
@@ -216,46 +223,43 @@ export function createCloseHandler(deps: CloseDeps): (reason?: CloseReason) => P
             try {
               await deps.destroy();
             } finally {
-              closing = false;
+              finish(true);
             }
           },
         },
       ],
     });
   };
+  return handle;
 }
 
 let unsubscribeSessionFlush: (() => void) | null = null;
 let unsubscribeTray: (() => void) | null = null;
-let hideOnClose = false;
 
 /** Intercepts window close so that pending edits are saved first (Tauri only). */
-export async function installCloseFlush(): Promise<void> {
+export async function installCloseFlush(tray: HideOnClose = trackHideOnClose()): Promise<void> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const win = getCurrentWindow();
   const handler = createCloseHandler({
     flush: flushOnce,
     unsaved: unsavedNotes,
     destroy: () => win.destroy(),
-    hideOnClose: () => hideOnClose,
+    hideOnClose: tray.get,
     hide: () => win.hide(),
     stayVisible: (paths) =>
       toastError(
         paths.length ? `Not hidden: ${paths.join(", ")} could not be saved` : "Not hidden: saving failed",
       ),
   });
-  // The tray (see ../tray.ts): whether close hides, and Quit from the tray menu.
-  hideOnClose = false;
+  // Quit from the tray menu.
   unsubscribeTray?.();
-  unsubscribeTray = onCoreEvent((e) => {
-    if (e.type === "trayChanged") hideOnClose = e.data.hideOnClose;
-    else if (e.type === "quitRequested") void handler("quit");
+  const offQuit = onCoreEvent((e) => {
+    if (e.type === "quitRequested") void handler("quit");
   });
-  void dispatch({ type: "trayStatus" })
-    .then((r) => {
-      if (r.type === "trayStatus") hideOnClose = r.data.hideOnClose;
-    })
-    .catch((err) => console.warn("trayStatus failed", err));
+  unsubscribeTray = () => {
+    offQuit();
+    tray.dispose();
+  };
   // The session is ending (SIGTERM, SIGHUP): flush like the close button, then answer.
   unsubscribeSessionFlush?.();
   unsubscribeSessionFlush = onCoreEvent((e) => {

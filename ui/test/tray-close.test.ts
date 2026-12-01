@@ -15,9 +15,14 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 
 let status = false;
-const dispatch = vi.fn(async (c: { type: string }) =>
-  c.type === "trayStatus" ? { type: "trayStatus", data: { hideOnClose: status } } : { type: "ok" },
-);
+/** When set, the trayStatus reply waits for it. */
+let statusGate: Promise<void> | null = null;
+const dispatch = vi.fn(async (c: { type: string }) => {
+  if (c.type !== "trayStatus") return { type: "ok" };
+  const v = status;
+  if (statusGate) await statusGate;
+  return { type: "trayStatus", data: { hideOnClose: v } };
+});
 const handlers = new Set<(e: unknown) => void>();
 const handler = (e: unknown): void => handlers.forEach((h) => h(e));
 vi.mock("../src/ipc", () => ({
@@ -61,6 +66,7 @@ beforeEach(() => {
   hide.mockReset();
   hide.mockImplementation(async () => {});
   dispatch.mockClear();
+  statusGate = null;
 });
 afterEach(() => {
   untrack.forEach((u) => u());
@@ -78,7 +84,7 @@ describe("close with a tray", () => {
     expect(destroy).not.toHaveBeenCalled();
   });
 
-  it("quits as before when there is no tray (T2)", async () => {
+  it("quits as before when there is no tray", async () => {
     await install(false);
     add(ok, "a.md");
     request();
@@ -143,5 +149,44 @@ describe("close with a tray", () => {
     await settle();
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(hide).not.toHaveBeenCalled();
+  });
+
+  it("runs a Quit that arrives while the window is being hidden", async () => {
+    await install(true);
+    let release!: () => void;
+    const slow: SaveTransport = {
+      save: (_i, v) =>
+        new Promise((r) => {
+          release = () => r({ kind: "saved", version: v, hash: "h" });
+        }),
+    };
+    add(slow, "a.md");
+    request();
+    await settle();
+    handler({ type: "quitRequested" });
+    await settle();
+    expect(destroy).not.toHaveBeenCalled();
+    release();
+    await settle();
+    expect(hide).toHaveBeenCalledTimes(1);
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a trayStatus reply that is older than a trayChanged", async () => {
+    let open!: () => void;
+    statusGate = new Promise((r) => {
+      open = r;
+    });
+    status = false;
+    const done = installCloseFlush();
+    await settle();
+    handler({ type: "trayChanged", data: { hideOnClose: true } });
+    open();
+    await done;
+    await settle();
+    request();
+    await settle();
+    expect(hide).toHaveBeenCalledTimes(1);
+    expect(destroy).not.toHaveBeenCalled();
   });
 });
