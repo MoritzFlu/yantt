@@ -5,7 +5,8 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Minimum supported git version (merge-tree --write-tree).
@@ -14,6 +15,11 @@ pub const MIN_VERSION: (u32, u32) = (2, 38);
 pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Timeout for commands that talk to a remote.
 pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+/// Timeout for clones and checkouts that fetch objects on demand: a big
+/// repository takes minutes. The user can cancel meanwhile.
+pub const CLONE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Minimum git version for `sparse-checkout set --cone`.
+pub const SPARSE_MIN_VERSION: (u32, u32) = (2, 35);
 const STDOUT_CAP: usize = 64 * 1024 * 1024;
 const STDERR_CAP: usize = 256 * 1024;
 const TAIL_BYTES: usize = 2000;
@@ -118,6 +124,8 @@ pub struct RawOutput {
     pub stderr: Vec<u8>,
     /// The timeout expired and the process group was killed.
     pub timed_out: bool,
+    /// The cancel flag was raised and the process group was killed.
+    pub cancelled: bool,
 }
 
 fn drain<R: Read + Send + 'static>(mut r: R, cap: usize) -> mpsc::Receiver<Vec<u8>> {
@@ -150,9 +158,22 @@ fn kill_group(child: &Child) {
 /// # Errors
 /// Fails if the process cannot be started.
 pub fn run_process(
+    cmd: Command,
+    stdin: Option<Vec<u8>>,
+    timeout: Duration,
+) -> std::io::Result<RawOutput> {
+    run_process_cancel(cmd, stdin, timeout, None)
+}
+
+/// [`run_process`] that also kills the process group once `cancel` is set.
+///
+/// # Errors
+/// Fails if the process cannot be started.
+pub fn run_process_cancel(
     mut cmd: Command,
     stdin: Option<Vec<u8>>,
     timeout: Duration,
+    cancel: Option<&AtomicBool>,
 ) -> std::io::Result<RawOutput> {
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
@@ -172,7 +193,15 @@ pub fn run_process(
     let err = child.stderr.take().map(|s| drain(s, STDERR_CAP));
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
+    let mut cancelled = false;
     let code = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            cancelled = true;
+            kill_group(&child);
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
         match child.try_wait() {
             Ok(Some(s)) => break s.code(),
             Ok(None) if Instant::now() >= deadline => {
@@ -195,6 +224,7 @@ pub fn run_process(
         stdout: grab(out),
         stderr: grab(err),
         timed_out,
+        cancelled,
     })
 }
 
@@ -207,6 +237,8 @@ pub enum Kind {
     Network,
     /// `status`: local, and takes no optional locks.
     Status,
+    /// A clone or a checkout that may download a lot: [`CLONE_TIMEOUT`].
+    Clone,
 }
 
 /// Result of [`Git::exec`].
@@ -227,6 +259,8 @@ pub struct Git {
     extra_env: Vec<(String, String)>,
     local_timeout: Duration,
     network_timeout: Duration,
+    clone_timeout: Duration,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 // Deliberately no env: it may carry secrets.
@@ -266,7 +300,24 @@ impl Git {
             extra_env: Vec::new(),
             local_timeout: LOCAL_TIMEOUT,
             network_timeout: NETWORK_TIMEOUT,
+            clone_timeout: CLONE_TIMEOUT,
+            cancel: None,
         }
+    }
+
+    /// Overrides the timeout of [`Kind::Clone`] commands.
+    #[must_use]
+    pub fn clone_timeout(mut self, d: Duration) -> Self {
+        self.clone_timeout = d;
+        self
+    }
+
+    /// Kills the running command and fails with [`VcsError::Cancelled`] once
+    /// `flag` is set.
+    #[must_use]
+    pub fn cancel_on(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(flag);
+        self
     }
 
     /// Adds an environment variable (applied last; used by tests for isolation).
@@ -336,13 +387,21 @@ impl Git {
         stdin: Option<&[u8]>,
     ) -> Result<Output, VcsError> {
         let subcommand = subcommand_of(args);
-        let timeout = if kind == Kind::Network {
-            self.network_timeout
-        } else {
-            self.local_timeout
+        let timeout = match kind {
+            Kind::Network => self.network_timeout,
+            Kind::Clone => self.clone_timeout,
+            Kind::Local | Kind::Status => self.local_timeout,
         };
-        let raw = run_process(self.command(args, kind), stdin.map(<[u8]>::to_vec), timeout)
-            .map_err(|e| VcsError::Spawn(e.to_string()))?;
+        let raw = run_process_cancel(
+            self.command(args, kind),
+            stdin.map(<[u8]>::to_vec),
+            timeout,
+            self.cancel.as_deref(),
+        )
+        .map_err(|e| VcsError::Spawn(e.to_string()))?;
+        if raw.cancelled {
+            return Err(VcsError::Cancelled);
+        }
         match raw.code {
             Some(code) if !raw.timed_out => Ok(Output {
                 code,
@@ -387,6 +446,20 @@ impl Git {
         let o = self.run(args, kind, None)?;
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_owned())
     }
+}
+
+/// Checks that `version` supports sparse checkout (cone mode).
+///
+/// # Errors
+/// [`VcsError::GitTooOld`] below [`SPARSE_MIN_VERSION`].
+pub fn require_sparse(version: (u32, u32)) -> Result<(), VcsError> {
+    if version < SPARSE_MIN_VERSION {
+        return Err(VcsError::GitTooOld {
+            found: format!("{}.{}", version.0, version.1),
+            need: format!("{}.{}", SPARSE_MIN_VERSION.0, SPARSE_MIN_VERSION.1),
+        });
+    }
+    Ok(())
 }
 
 /// Parses the output of `git --version` into (major, minor).
@@ -438,6 +511,31 @@ mod tests {
         );
         assert!(parse_version("hello").is_err());
         assert!(check_version().is_ok());
+    }
+
+    #[test]
+    fn sparse_needs_2_35() {
+        assert!(require_sparse((2, 35)).is_ok());
+        assert!(require_sparse((3, 0)).is_ok());
+        let e = require_sparse((2, 34)).unwrap_err();
+        assert_eq!(e.to_string(), "git 2.34 is too old, need at least 2.35");
+    }
+
+    #[test]
+    fn cancel_kills_the_group() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let f2 = Arc::clone(&flag);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            f2.store(true, Ordering::Relaxed);
+        });
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 30 & sleep 30"]);
+        let start = Instant::now();
+        let o = run_process_cancel(c, None, Duration::from_secs(20), Some(&flag)).unwrap();
+        t.join().unwrap();
+        assert!(o.cancelled && !o.timed_out);
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

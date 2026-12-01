@@ -85,6 +85,14 @@ impl Sandbox {
                 None,
             )
             .unwrap();
+        // Blobless clones (`--filter=blob:none`) need the server to allow them.
+        self.git(&p)
+            .run(
+                &["config", "uploadpack.allowFilter", "true"],
+                Kind::Local,
+                None,
+            )
+            .unwrap();
         format!("file://{}", p.display())
     }
 

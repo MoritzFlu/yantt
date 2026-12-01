@@ -60,6 +60,9 @@ pub enum VcsError {
     /// Overleaf refused access (plan without git integration, or no permission).
     #[error("{0}")]
     PremiumRequired(String),
+    /// The operation was cancelled by the user.
+    #[error("cancelled")]
+    Cancelled,
     /// Unexpected git output.
     #[error("unexpected git output: {0}")]
     Parse(String),

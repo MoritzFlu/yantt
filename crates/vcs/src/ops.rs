@@ -123,7 +123,11 @@ impl Repo {
     /// Missing identity or git failure.
     pub fn commit_all(&self, message: &str, hooks: bool) -> Result<Option<String>, VcsError> {
         self.check_identity()?;
-        self.git.run(&["add", "-A"], Kind::Local, None)?;
+        // `--sparse`: without it `add -A` fails on an untracked file outside the
+        // sparse-checkout cone. It stages no deletion of the files that are not in
+        // the work tree (D124); in a repository that is not sparse it does nothing.
+        self.git
+            .run(&["add", "-A", "--sparse"], Kind::Local, None)?;
         let quiet = self
             .git
             .exec(&["diff", "--cached", "--quiet"], Kind::Local, None)?;
@@ -848,6 +852,55 @@ mod tests {
         );
         // the root status does not list it either
         assert!(root.status().unwrap().is_clean());
+    }
+
+    /// A clone whose work tree holds only `a/` (cone mode); `b/` is skip-worktree.
+    fn sparse_clone() -> (Sandbox, Repo) {
+        let sb = Sandbox::new();
+        let remote = sb.bare("remote.git");
+        let seed = sb.clone_of(&remote, "seed");
+        for f in ["a/x.md", "b/y.md", "top.md"] {
+            std::fs::create_dir_all(seed.git().path().join(f).parent().unwrap()).unwrap();
+            write(&seed, f, "one\n");
+        }
+        commit(&seed, "init");
+        seed.git()
+            .run(&["push", "-u", "origin", "HEAD"], Kind::Network, None)
+            .unwrap();
+        let r = sb.clone_of(&remote, "sparse");
+        r.git()
+            .run(
+                &["sparse-checkout", "set", "--cone", "--", "a"],
+                Kind::Local,
+                None,
+            )
+            .unwrap();
+        assert!(!r.git().path().join("b").exists());
+        (sb, r)
+    }
+
+    /// D124 (I3): in a sparse repository the backup commit neither fails on an
+    /// untracked file inside an excluded folder, nor stages the deletion of the
+    /// excluded folder's files that are not in the work tree.
+    #[test]
+    fn commit_all_in_a_sparse_repo_keeps_excluded_folders() {
+        let (_sb, r) = sparse_clone();
+        write(&r, "a/x.md", "edited\n");
+        std::fs::create_dir(r.git().path().join("b")).unwrap();
+        write(&r, "b/new.md", "new\n");
+        commit(&r, "backup");
+        let tree = r
+            .git()
+            .run_text(&["ls-tree", "-r", "--name-only", "HEAD"], Kind::Local)
+            .unwrap();
+        let mut files: Vec<&str> = tree.lines().collect();
+        files.sort_unstable();
+        assert_eq!(files, ["a/x.md", "b/new.md", "b/y.md", "top.md"]);
+        assert_eq!(read(&r, "b/new.md"), "new\n");
+        // Nothing is left over.
+        assert!(r.status().unwrap().is_clean());
+        // And a second backup has nothing to do.
+        assert_eq!(r.commit_all("again", false).unwrap(), None);
     }
 
     #[test]

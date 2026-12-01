@@ -290,12 +290,129 @@ fn update_exclude(vault: &Path, extra: Option<&str>) -> Result<(), VcsError> {
     Ok(())
 }
 
+/// Flags of a clone whose folder selection comes later: no file contents until
+/// the selection is known, nothing checked out, cone-mode sparse checkout.
+const PARTIAL_FLAGS: [&str; 3] = ["--filter=blob:none", "--no-checkout", "--sparse"];
+
+/// A folder path as the user gives it, checked and normalised: relative, no
+/// `..` or `.git`, no control characters, no trailing slash.
+///
+/// # Errors
+/// [`VcsError::Config`] naming the path.
+pub fn check_folder(p: &str) -> Result<String, VcsError> {
+    let t = p.trim().trim_end_matches('/');
+    let t = t.strip_prefix("./").unwrap_or(t);
+    let ok = !t.is_empty()
+        && !t.contains(|c: char| c.is_control())
+        && Path::new(t)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(n) if n != ".git"));
+    if !ok || t.contains("//") {
+        return Err(cfg(format!(
+            "{p:?} is not a folder path inside the repository"
+        )));
+    }
+    Ok(t.to_owned())
+}
+
+/// `folders` checked, normalised and deduplicated (order kept).
+///
+/// # Errors
+/// See [`check_folder`].
+pub fn check_folders(folders: &[String]) -> Result<Vec<String>, VcsError> {
+    let mut out: Vec<String> = Vec::new();
+    for f in folders {
+        let c = check_folder(f)?;
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// The same runner with git's pathspec magic off: a folder called `*` or
+/// `:(top)x` is just a folder.
+pub(crate) fn literal(git: &Git) -> Git {
+    git.clone().env("GIT_LITERAL_PATHSPECS", "1")
+}
+
+/// The sub-folders of `parent` (`""`: the top level) in `HEAD`, as paths
+/// relative to the repository root, sorted. Works in a blobless clone with
+/// nothing checked out (only trees are read).
+///
+/// # Errors
+/// The repository has no commit, or git failure.
+pub fn list_folders(git: &Git, parent: &str) -> Result<Vec<String>, VcsError> {
+    let has_head = git.exec(
+        &["rev-parse", "--verify", "-q", "HEAD"],
+        GitKind::Local,
+        None,
+    )?;
+    if has_head.code != 0 {
+        return Err(cfg(
+            "the repository has no commits yet: there is nothing to select",
+        ));
+    }
+    let g = literal(git);
+    let prefix = if parent.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", check_folder(parent)?)
+    };
+    let mut args = vec!["ls-tree", "-d", "--name-only", "-z", "HEAD"];
+    if !prefix.is_empty() {
+        args.extend(["--", &prefix]);
+    }
+    let out = g.run(&args, GitKind::Local, None)?;
+    let mut v: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+/// Checks out exactly `folders` (cone mode: also the files at the top level);
+/// no folders: everything. The work tree is updated.
+///
+/// # Errors
+/// A folder that is not in the repository (`HEAD`), or git failure.
+pub fn apply_selection(git: &Git, folders: &[String]) -> Result<(), VcsError> {
+    let folders = check_folders(folders)?;
+    let g = literal(git);
+    if folders.is_empty() {
+        g.run(&["sparse-checkout", "disable"], GitKind::Clone, None)?;
+        return Ok(());
+    }
+    for f in &folders {
+        let spec = format!("HEAD:{f}");
+        let kind = g.exec(&["cat-file", "-t", &spec], GitKind::Local, None)?;
+        if kind.code != 0 || String::from_utf8_lossy(&kind.stdout).trim() != "tree" {
+            return Err(cfg(format!("there is no folder {f:?} in the repository")));
+        }
+    }
+    let mut args = vec!["sparse-checkout", "set", "--cone"];
+    if folders
+        .iter()
+        .any(|f| f.contains(['*', '?', '[', ']', '\\']))
+    {
+        // git refuses what looks like a pattern unless told that it is a name.
+        args.push("--skip-checks");
+    }
+    args.push("--");
+    args.extend(folders.iter().map(String::as_str));
+    g.run(&args, GitKind::Clone, None)?;
+    Ok(())
+}
+
 /// A finished clone in a staging folder, not yet in the vault.
 #[derive(Debug)]
 pub struct Prepared {
     staging: Staging,
     helper: Option<Helper>,
     warning: Option<String>,
+    partial: bool,
 }
 
 impl Prepared {
@@ -309,25 +426,39 @@ impl Prepared {
         (opts.git)(&self.staging.clone_dir())
     }
 
+    /// The top-level folders of a partial clone ([`list_folders`]).
+    ///
+    /// # Errors
+    /// See [`list_folders`].
+    pub fn folders(&self, opts: &Opts) -> Result<Vec<String>, VcsError> {
+        list_folders(&self.git(opts), "")
+    }
+
     /// Removes the staging folder.
     pub fn discard(self) {
         self.staging.remove();
     }
 }
 
-/// Clones `spec.url` into a staging folder of `vault` (`clone_flags` go before
-/// the URL). Nothing outside `<vault>/.yantt/staging` changes; a failure removes
-/// the staging folder.
+/// Clones `spec.url` into a staging folder of `vault`. `partial`: a blobless
+/// clone with nothing checked out, so that its folders can be listed
+/// ([`Prepared::folders`]) and chosen in [`finish`] (`spec.folders`) before any
+/// file content is downloaded; needs git 2.35. Nothing outside
+/// `<vault>/.yantt/staging` changes; a failure removes the staging folder.
 ///
 /// # Errors
-/// An existing or registered destination, git or file system failure.
+/// An existing or registered destination, git too old, an empty repository,
+/// cancellation, git or file system failure.
 pub fn prepare(
     vault: &Path,
     spec: &AddSpec,
-    clone_flags: &[&str],
+    partial: bool,
     opts: &Opts,
 ) -> Result<Prepared, VcsError> {
     check_dest(vault, spec.dest_rel)?;
+    if partial {
+        crate::run::require_sparse(crate::run::check_version()?)?;
+    }
     let runner = (opts.git)(vault);
     let mut helper = None;
     let mut warning = None;
@@ -354,9 +485,16 @@ pub fn prepare(
     let mut args: Vec<&str> = hargs.iter().map(String::as_str).collect();
     let dest_s = staging.clone_dir().display().to_string();
     args.extend(["clone", "-q"]);
-    args.extend(clone_flags);
+    if partial {
+        args.extend(PARTIAL_FLAGS);
+    }
     args.extend(["--", spec.url, &dest_s]);
-    if let Err(e) = runner.run(&args, GitKind::Network, None) {
+    let kind = if partial {
+        GitKind::Clone
+    } else {
+        GitKind::Network
+    };
+    if let Err(e) = runner.run(&args, kind, None) {
         staging.remove();
         if is_auth_error(&e)
             && let (Some(h), Some(a)) = (&helper, &spec.auth)
@@ -365,11 +503,18 @@ pub fn prepare(
         }
         return Err(e);
     }
-    Ok(Prepared {
+    let prepared = Prepared {
         staging,
         helper,
         warning,
-    })
+        partial,
+    };
+    if partial && let Err(e) = list_folders(&prepared.git(opts), "") {
+        // An empty repository: nothing to select. Fail early, with the reason.
+        prepared.discard();
+        return Err(e);
+    }
+    Ok(prepared)
 }
 
 /// Moves the staged clone to its destination and registers it: credential
@@ -390,6 +535,7 @@ pub fn finish(
         staging,
         helper,
         warning,
+        partial,
     } = prepared;
     let clone = staging.clone_dir();
     let mut made: Vec<PathBuf> = Vec::new();
@@ -399,6 +545,12 @@ pub fn finish(
         let dest = check_dest(vault, rel)?;
         if let (Some(h), Some(a)) = (&helper, &spec.auth) {
             cred::configure(&(opts.git)(&clone), h, &a.target)?;
+        }
+        if partial {
+            // Fetches the files of the chosen folders (the credential helper is
+            // configured in the clone now); nothing is in the vault yet.
+            apply_selection(&(opts.git)(&clone), spec.folders.unwrap_or(&[]))?;
+            (opts.git)(&clone).run(&["checkout", "-q"], GitKind::Clone, None)?;
         }
         // Exclude first: the folder must never show up unexcluded in the vault.
         excluded = true;
@@ -462,7 +614,7 @@ pub fn finish(
 /// repositories map a refused access to [`VcsError::PremiumRequired`]. A failed
 /// clone leaves nothing behind.
 pub fn add(vault: &Path, spec: &AddSpec, opts: &Opts) -> Result<Added, VcsError> {
-    let prepared = prepare(vault, spec, &[], opts)?;
+    let prepared = prepare(vault, spec, false, opts)?;
     finish(vault, prepared, spec, opts)
 }
 
@@ -558,7 +710,7 @@ mod tests {
     #[test]
     fn a_staged_clone_is_invisible_to_the_backup() {
         let f = fx();
-        let p = prepare(&f.vault, &spec(&f.remote, "proj"), &[], &f.opts).unwrap();
+        let p = prepare(&f.vault, &spec(&f.remote, "proj"), false, &f.opts).unwrap();
         assert!(p.staging().clone_dir().join("a/x.md").is_file());
         f.root.commit_all("backup", false).unwrap();
         assert_eq!(tracked(&f.root), ["note.md"]);
@@ -582,7 +734,7 @@ mod tests {
         );
         // The destination appears between prepare and finish: refused, intact.
         let s = spec(&f.remote, "late");
-        let p = prepare(&f.vault, &s, &[], &f.opts).unwrap();
+        let p = prepare(&f.vault, &s, false, &f.opts).unwrap();
         std::fs::create_dir(f.vault.join("late")).unwrap();
         std::fs::write(f.vault.join("late/mine.txt"), "keep\n").unwrap();
         assert!(finish(&f.vault, p, &s, &f.opts).is_err());
@@ -671,6 +823,137 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap(),
             text
+        );
+    }
+
+    fn partial_spec<'a>(f: &'a Fx, folders: &'a [String]) -> AddSpec<'a> {
+        let mut s = spec(&f.remote, "repos/proj");
+        s.folders = Some(folders);
+        s
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_partial_clone_lists_folders_and_checks_out_only_the_chosen_ones() {
+        let f = fx();
+        let folders = strs(&["a"]);
+        let s = partial_spec(&f, &folders);
+        let p = prepare(&f.vault, &s, true, &f.opts).unwrap();
+        // Nothing checked out yet, but the folders are known.
+        assert_eq!(p.folders(&f.opts).unwrap(), ["a", "b"]);
+        assert!(!p.staging().clone_dir().join("a").exists());
+        let added = finish(&f.vault, p, &s, &f.opts).unwrap();
+        assert_eq!(added.path, "repos/proj");
+        let dest = f.vault.join("repos/proj");
+        assert!(dest.join("a/x.md").is_file() && dest.join("top.md").is_file());
+        assert!(!dest.join("b").exists());
+        let map = RepoMap::load(&f.vault, true).unwrap();
+        assert_eq!(
+            map.repos().last().unwrap().folders.as_deref(),
+            Some(&folders[..])
+        );
+        // The repository itself is clean and the vault's backup ignores it.
+        let r = Repo::new((f.opts.git)(&dest));
+        assert!(r.status().unwrap().is_clean());
+        f.root.commit_all("backup", false).unwrap();
+        assert_eq!(tracked(&f.root), [".notes.toml", "note.md"]);
+    }
+
+    #[test]
+    fn no_selection_checks_everything_out() {
+        let f = fx();
+        for folders in [Some(Vec::new()), None] {
+            let rel = if folders.is_some() { "p1" } else { "p2" };
+            let mut s = spec(&f.remote, rel);
+            s.folders = folders.as_deref();
+            let p = prepare(&f.vault, &s, true, &f.opts).unwrap();
+            finish(&f.vault, p, &s, &f.opts).unwrap();
+            assert!(f.vault.join(rel).join("b/y.md").is_file(), "{rel}");
+            assert!(f.vault.join(rel).join("a/x.md").is_file(), "{rel}");
+        }
+    }
+
+    #[test]
+    fn a_bad_selection_fails_and_leaves_nothing() {
+        let f = fx();
+        for bad in [
+            strs(&["nope"]),
+            strs(&["../x"]),
+            strs(&[".git"]),
+            strs(&["/abs"]),
+            strs(&["a//b"]),
+            strs(&["a", ""]),
+            // A file is not a folder.
+            strs(&["top.md"]),
+        ] {
+            let s = partial_spec(&f, &bad);
+            let p = prepare(&f.vault, &s, true, &f.opts).unwrap();
+            assert!(finish(&f.vault, p, &s, &f.opts).is_err(), "{bad:?}");
+            assert!(!f.vault.join("repos").exists(), "{bad:?}");
+            assert!(!f.vault.join(".notes.toml").exists(), "{bad:?}");
+            assert_eq!(
+                std::fs::read_dir(f.vault.join(STAGING_DIR))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn folder_names_are_literal() {
+        let f = fx();
+        let seed = f.sb.clone_of(&f.remote, "seed2");
+        std::fs::create_dir_all(seed.git().path().join("q*")).unwrap();
+        std::fs::write(seed.git().path().join("q*/z.md"), "z\n").unwrap();
+        std::fs::create_dir_all(seed.git().path().join("qq")).unwrap();
+        std::fs::write(seed.git().path().join("qq/w.md"), "w\n").unwrap();
+        seed.commit_all("more", false).unwrap();
+        seed.git().run(&["push"], GitKind::Network, None).unwrap();
+        let folders = strs(&["q*"]);
+        let s = partial_spec(&f, &folders);
+        let p = prepare(&f.vault, &s, true, &f.opts).unwrap();
+        finish(&f.vault, p, &s, &f.opts).unwrap();
+        assert!(f.vault.join("repos/proj/q*/z.md").is_file());
+        assert!(!f.vault.join("repos/proj/qq").exists());
+    }
+
+    #[test]
+    fn an_empty_repository_is_reported_not_cloned() {
+        let f = fx();
+        let empty = f.sb.bare("empty.git");
+        let e = prepare(&f.vault, &spec(&empty, "p"), true, &f.opts).unwrap_err();
+        assert!(e.to_string().contains("no commits"), "{e}");
+        assert_eq!(
+            std::fs::read_dir(f.vault.join(STAGING_DIR))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn cancelling_leaves_nothing() {
+        use std::sync::atomic::AtomicBool;
+        let f = fx();
+        let flag = Arc::new(AtomicBool::new(true));
+        let s2 = Arc::clone(&f.sb);
+        let opts = Opts {
+            git: Arc::new(move |p: &Path| s2.git(p).cancel_on(Arc::clone(&flag))),
+            helper: None,
+        };
+        let e = add(&f.vault, &spec(&f.remote, "deep/p"), &opts).unwrap_err();
+        assert_eq!(e, VcsError::Cancelled);
+        assert!(!f.vault.join("deep").exists());
+        assert!(!f.vault.join(".notes.toml").exists());
+        assert_eq!(
+            std::fs::read_dir(f.vault.join(STAGING_DIR))
+                .unwrap()
+                .count(),
+            0
         );
     }
 }
