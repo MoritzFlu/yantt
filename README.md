@@ -76,3 +76,5 @@ cd crates/app && npx --prefix ../../ui tauri dev
 ```
 
 Needs Rust and Node on Linux with WebKitGTK 4.1.
+
+Install for the current user (`~/.local/bin`, desktop entry): `make install`; remove with `make uninstall`.
