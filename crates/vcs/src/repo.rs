@@ -26,6 +26,8 @@ pub struct RepoSpec {
     pub mode: Mode,
     /// Kind.
     pub kind: Kind,
+    /// The sparse-checkout folders recorded in `.notes.toml` (`None`: all).
+    pub folders: Option<Vec<String>>,
 }
 
 /// All repositories of a vault.
@@ -73,6 +75,7 @@ impl RepoMap {
                 path: PathBuf::new(),
                 mode: Mode::Backup,
                 kind: Kind::Plain,
+                folders: None,
             });
         }
         for r in raw.repos {
@@ -100,6 +103,7 @@ impl RepoMap {
                 path: rel,
                 mode: r.mode,
                 kind: r.kind,
+                folders: r.folders,
             });
         }
         Ok(Self {

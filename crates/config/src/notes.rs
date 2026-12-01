@@ -102,6 +102,11 @@ pub struct RepoEntry {
     /// Kind.
     #[serde(default)]
     pub kind: RepoKind,
+    /// The folders a sparse clone checks out (cone mode); `None`: everything.
+    /// Git's own sparse-checkout file is authoritative locally; this records the
+    /// choice so that it can be rebuilt elsewhere.
+    #[serde(default)]
+    pub folders: Option<Vec<String>>,
 }
 
 /// Parsed `.notes.toml`.
@@ -124,6 +129,95 @@ struct RawFile {
 }
 
 const NOTES_ID: &str = NOTES_FILE;
+
+fn mode_str(m: RepoMode) -> &'static str {
+    match m {
+        RepoMode::Backup => "backup",
+        RepoMode::Shared => "shared",
+    }
+}
+
+fn kind_str(k: RepoKind) -> &'static str {
+    match k {
+        RepoKind::Plain => "plain",
+        RepoKind::Overleaf => "overleaf",
+    }
+}
+
+fn folders_array(f: &[String]) -> toml_edit::Array {
+    f.iter().map(String::as_str).collect()
+}
+
+fn doc_of(text: &str) -> Result<toml_edit::DocumentMut, String> {
+    text.parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())
+}
+
+/// `text` with a `[[repo]]` table for `entry` appended. Everything else
+/// (comments, `[todo]`, the order of keys) stays byte for byte; strings are
+/// escaped by the TOML writer.
+///
+/// # Errors
+/// `text` is not valid TOML, or `repo` is not an array of tables.
+pub fn append_repo(text: &str, entry: &RepoEntry) -> Result<String, String> {
+    // The new table is rendered on its own and appended as text: toml_edit would
+    // move a comment at the end of the file behind it.
+    let old = doc_of(text)?;
+    if old.get("repo").is_some_and(|r| !r.is_array_of_tables()) {
+        return Err("`repo` is not an array of [[repo]] tables".into());
+    }
+    let mut t = toml_edit::Table::new();
+    t.insert("path", toml_edit::value(entry.path.as_str()));
+    t.insert("mode", toml_edit::value(mode_str(entry.mode)));
+    t.insert("kind", toml_edit::value(kind_str(entry.kind)));
+    if let Some(f) = &entry.folders {
+        t.insert("folders", toml_edit::value(folders_array(f)));
+    }
+    let mut tables = toml_edit::ArrayOfTables::new();
+    tables.push(t);
+    let mut one = toml_edit::DocumentMut::new();
+    one.insert("repo", toml_edit::Item::ArrayOfTables(tables));
+    let mut out = text.to_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&one.to_string());
+    doc_of(&out)?;
+    Ok(out)
+}
+
+/// `text` with `folders` of the `[[repo]]` entry `path` set (`None` removes the
+/// key: everything is checked out). The rest of the file stays as it was.
+///
+/// # Errors
+/// `text` is not valid TOML, or has no such entry.
+pub fn set_repo_folders(
+    text: &str,
+    path: &str,
+    folders: Option<&[String]>,
+) -> Result<String, String> {
+    let mut doc = doc_of(text)?;
+    let tables = doc
+        .get_mut("repo")
+        .and_then(toml_edit::Item::as_array_of_tables_mut)
+        .ok_or("this .notes.toml has no [[repo]] entries")?;
+    let t = tables
+        .iter_mut()
+        .find(|t| t.get("path").and_then(toml_edit::Item::as_str) == Some(path))
+        .ok_or_else(|| format!("no [[repo]] entry for {path:?}"))?;
+    match folders {
+        Some(f) => {
+            t.insert("folders", toml_edit::value(folders_array(f)));
+        }
+        None => {
+            t.remove("folders");
+        }
+    }
+    Ok(doc.to_string())
+}
 
 /// Parses the text of `.notes.toml` (empty text is valid).
 ///
@@ -440,11 +534,13 @@ key = "a"
             f.repos,
             [
                 RepoEntry {
+                    folders: None,
                     path: "thesis".into(),
                     mode: RepoMode::Shared,
                     kind: RepoKind::Overleaf
                 },
                 RepoEntry {
+                    folders: None,
                     path: "plain".into(),
                     mode: RepoMode::Backup,
                     kind: RepoKind::Plain
@@ -502,5 +598,54 @@ key = "a"
             .map(|r| (*r).to_owned())
             .collect();
         assert_eq!(roles, theme);
+    }
+
+    fn entry(path: &str, folders: Option<&[&str]>) -> RepoEntry {
+        RepoEntry {
+            path: path.into(),
+            mode: RepoMode::Shared,
+            kind: RepoKind::Plain,
+            folders: folders.map(|f| f.iter().map(|s| (*s).to_owned()).collect()),
+        }
+    }
+
+    #[test]
+    fn append_keeps_comments_and_other_tables_and_escapes() {
+        let old = "# my notes\n[todo]\ndir = \"tasks\" # where\n\n[[repo]]\npath = \"a\"\nmode = \"backup\"\n# trailing comment\n";
+        let new = append_repo(old, &entry("we\"ird\\ dir", Some(&["x\"y", "b"]))).unwrap();
+        assert!(new.starts_with(old), "{new}");
+        let f = parse(&new).unwrap();
+        assert_eq!(f.repos.len(), 2);
+        assert_eq!(f.repos[1], entry("we\"ird\\ dir", Some(&["x\"y", "b"])));
+        assert_eq!(f.todo.dir, "tasks");
+        assert!(f.warnings.is_empty());
+        // Into an empty file, and one without a final newline.
+        let f = parse(&append_repo("", &entry("p", None)).unwrap()).unwrap();
+        assert_eq!(f.repos, [entry("p", None)]);
+        let f = parse(&append_repo("# x", &entry("p", None)).unwrap()).unwrap();
+        assert_eq!(f.repos, [entry("p", None)]);
+        assert!(append_repo("[[repo", &entry("p", None)).is_err());
+    }
+
+    #[test]
+    fn folders_are_set_replaced_and_removed_in_place() {
+        let old = "# head\n[[repo]]\npath = \"a\" # first\nmode = \"shared\"\n\n# second\n[[repo]]\npath = \"b\"\nmode = \"backup\"\nfolders = [\n  \"old\", # why\n]\n";
+        let new = set_repo_folders(old, "a", Some(&["x".to_owned(), "y z".to_owned()])).unwrap();
+        assert!(new.contains("# head") && new.contains("# first") && new.contains("# second"));
+        let f = parse(&new).unwrap();
+        assert_eq!(
+            f.repos[0].folders.as_deref(),
+            Some(&["x".to_owned(), "y z".to_owned()][..])
+        );
+        assert_eq!(f.repos[1].folders.as_deref(), Some(&["old".to_owned()][..]));
+        let new = set_repo_folders(&new, "b", Some(&["n".to_owned()])).unwrap();
+        assert_eq!(
+            parse(&new).unwrap().repos[1].folders.as_deref(),
+            Some(&["n".to_owned()][..])
+        );
+        let new = set_repo_folders(&new, "a", None).unwrap();
+        assert_eq!(parse(&new).unwrap().repos[0].folders, None);
+        assert!(set_repo_folders(&new, "zzz", None).is_err());
+        assert!(set_repo_folders("", "a", None).is_err());
     }
 }

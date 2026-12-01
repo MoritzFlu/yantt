@@ -156,6 +156,7 @@ pub fn add(
         }),
         mode: crate::Mode::Shared,
         kind: crate::Kind::Overleaf,
+        folders: None,
     };
     let o = repo_add::Opts {
         git: Arc::clone(&opts.git),

@@ -16,6 +16,7 @@ use crate::run::{Git, Kind as GitKind};
 use crate::{Kind, Mode, VcsError, exclude};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use yantt_config::notes::{self, RepoEntry};
 
 /// Options of [`add`]; the default is the production behaviour.
 #[derive(Clone)]
@@ -56,6 +57,8 @@ pub struct AddSpec<'a> {
     pub mode: Mode,
     /// Kind of the new repository.
     pub kind: Kind,
+    /// Folders recorded in `.notes.toml` (`None`: no folder selection).
+    pub folders: Option<&'a [String]>,
 }
 
 /// What [`add`] did.
@@ -79,42 +82,20 @@ pub fn is_auth_error(e: &VcsError) -> bool {
     })
 }
 
-fn mode_str(m: Mode) -> &'static str {
-    match m {
-        Mode::Backup => "backup",
-        Mode::Shared => "shared",
-    }
-}
-
-fn kind_str(k: Kind) -> &'static str {
-    match k {
-        Kind::Plain => "plain",
-        Kind::Overleaf => "overleaf",
-    }
-}
-
-/// Appends a `[[repo]]` table to `<root>/.notes.toml` and checks that the
-/// result loads; on failure the old text is restored.
-pub(crate) fn append_entry(root: &Path, rel: &str, mode: Mode, kind: Kind) -> Result<(), VcsError> {
+/// Rewrites `<root>/.notes.toml` with `edit` (old text in, new text out) through
+/// a temp file, and checks that the result loads as a repository map; on failure
+/// the old text is restored.
+pub(crate) fn edit_notes(
+    root: &Path,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), VcsError> {
     let file = root.join(".notes.toml");
     let old = match std::fs::read_to_string(&file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let mut new = old.clone();
-    if !new.is_empty() && !new.ends_with('\n') {
-        new.push('\n');
-    }
-    if !new.is_empty() {
-        new.push('\n');
-    }
-    // `rel` is a slug or a validated path: no characters that need escaping.
-    new.push_str(&format!(
-        "[[repo]]\npath = \"{rel}\"\nmode = \"{}\"\nkind = \"{}\"\n",
-        mode_str(mode),
-        kind_str(kind)
-    ));
+    let new = edit(&old).map_err(|e| cfg(format!(".notes.toml: {e}")))?;
     let tmp = root.join(".notes.toml.yantt-tmp");
     std::fs::write(&tmp, &new)?;
     std::fs::rename(&tmp, &file)?;
@@ -128,6 +109,24 @@ pub(crate) fn append_entry(root: &Path, rel: &str, mode: Mode, kind: Kind) -> Re
         return Err(e);
     }
     Ok(())
+}
+
+/// Appends a `[[repo]]` table to `<root>/.notes.toml` (see [`edit_notes`]).
+pub(crate) fn append_entry(root: &Path, entry: &RepoEntry) -> Result<(), VcsError> {
+    edit_notes(root, |t| notes::append_repo(t, entry))
+}
+
+/// Records the folder selection of the repository `rel` in `.notes.toml`
+/// (`None`: everything; see [`edit_notes`]).
+///
+/// # Errors
+/// No such entry, an unwritable file or a result that does not load.
+pub fn set_entry_folders(
+    root: &Path,
+    rel: &str,
+    folders: Option<&[String]>,
+) -> Result<(), VcsError> {
+    edit_notes(root, |t| notes::set_repo_folders(t, rel, folders))
 }
 
 /// Staging folders live below `<vault>/.yantt/staging/`.
@@ -420,7 +419,15 @@ pub fn finish(
         made = missing;
         rename_noreplace(&clone, &dest)?;
         moved = true;
-        append_entry(vault, rel, spec.mode, spec.kind)?;
+        append_entry(
+            vault,
+            &RepoEntry {
+                path: rel.to_owned(),
+                mode: spec.mode,
+                kind: spec.kind,
+                folders: spec.folders.map(<[String]>::to_vec),
+            },
+        )?;
         Ok(())
     };
     let result = step();
@@ -512,6 +519,7 @@ mod tests {
             auth: None,
             mode: Mode::Shared,
             kind: Kind::Plain,
+            folders: None,
         }
     }
 
@@ -641,5 +649,28 @@ mod tests {
         assert!(other.is_dir());
         assert!(Staging::open(&f.vault, "../x").is_err());
         let _ = &f.sb;
+    }
+
+    #[test]
+    fn folders_are_recorded_and_changed_with_comments_kept() {
+        let f = fx();
+        std::fs::write(f.vault.join(".notes.toml"), "# mine\n").unwrap();
+        let folders = vec!["a".to_owned(), "we\"ird".to_owned()];
+        let mut s = spec(&f.remote, "proj");
+        s.folders = Some(&folders);
+        add(&f.vault, &s, &f.opts).unwrap();
+        let text = std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap();
+        assert!(text.starts_with("# mine\n"), "{text}");
+        let map = RepoMap::load(&f.vault, false).unwrap();
+        assert_eq!(map.repos()[0].folders.as_deref(), Some(&folders[..]));
+        set_entry_folders(&f.vault, "proj", None).unwrap();
+        let text = std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap();
+        assert!(text.starts_with("# mine\n") && !text.contains("folders"));
+        // An unknown entry: refused, file unchanged.
+        assert!(set_entry_folders(&f.vault, "nope", Some(&folders)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(f.vault.join(".notes.toml")).unwrap(),
+            text
+        );
     }
 }
