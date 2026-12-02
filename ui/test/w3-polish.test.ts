@@ -20,7 +20,7 @@ vi.mock("../src/ipc", () => ({ dispatch: vi.fn(), onCoreEvent: () => () => {} })
 class RO { observe() {} unobserve() {} disconnect() {} }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= RO;
 
-const N = (path: string, title: string, over: Partial<NoteSummary> = {}): NoteSummary => ({ path, title, type: null, topics: [], mtime: 0, hash: "h", ...over });
+const N = (path: string, title: string, over: Partial<NoteSummary> = {}): NoteSummary => ({ path, title, type: null, topics: [], mtime: 0, hash: "h", createdEstimated: false, ...over });
 
 beforeEach(() => {
   document.body.innerHTML = "";

@@ -15,6 +15,11 @@ mtime: number,
  */
 hash: ContentHash, 
 /**
- * The `created:` date of the frontmatter (`YYYY-MM-DD`), if it has one.
+ * The day the note was created (`YYYY-MM-DD`): the `created:` of the
+ * frontmatter, else the day git first saw the file (then `created_estimated`).
  */
-created?: string, };
+created?: string, 
+/**
+ * `created` is not from the frontmatter but estimated from git history.
+ */
+createdEstimated: boolean, };

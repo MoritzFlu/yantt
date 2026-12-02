@@ -135,7 +135,7 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 indexing: true,
             },
             |i| Reply::Notes {
-                notes: list_notes(&i),
+                notes: list_notes(&i, &app.git.created_dates(host.root())),
                 indexing: false,
             },
         )),
@@ -340,19 +340,31 @@ pub(crate) fn is_index_cmd(cmd: &Cmd) -> bool {
     )
 }
 
-fn list_notes(index: &Index) -> Vec<NoteSummary> {
+/// The notes of the index. A note without a `created:` in its frontmatter gets the
+/// date from `git_created` (vault path → date), marked as estimated.
+fn list_notes(index: &Index, git_created: &HashMap<String, String>) -> Vec<NoteSummary> {
     index
         .snapshot()
         .notes
         .iter()
-        .map(|n| NoteSummary {
-            path: n.path.clone(),
-            title: n.title.clone(),
-            type_: n.meta.type_.clone(),
-            topics: n.meta.topics.clone(),
-            mtime: i64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0),
-            hash: n.hash,
-            created: n.meta.created.map(|d| d.to_string()),
+        .map(|n| {
+            let (created, created_estimated) = match n.meta.created {
+                Some(d) => (Some(d.to_string()), false),
+                None => match git_created.get(n.path.as_str()) {
+                    Some(d) => (Some(d.clone()), true),
+                    None => (None, false),
+                },
+            };
+            NoteSummary {
+                path: n.path.clone(),
+                title: n.title.clone(),
+                type_: n.meta.type_.clone(),
+                topics: n.meta.topics.clone(),
+                mtime: i64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0),
+                hash: n.hash,
+                created,
+                created_estimated,
+            }
         })
         .collect()
 }

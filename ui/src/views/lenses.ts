@@ -92,6 +92,11 @@ export function createdDay(n: NoteSummary): string {
   return n.created ?? new Date(n.mtime).toISOString().slice(0, 10);
 }
 
+/** The created day as shown: `~` marks an estimate (from git history or the last change). */
+export function createdLabel(n: NoteSummary): string {
+  return n.created && !n.createdEstimated ? n.created : `~${createdDay(n)}`;
+}
+
 /** Inbox order (D106): newest `created` day first, then by path; editing a note does not move it. */
 export function inboxOrder(a: NoteSummary, b: NoteSummary): number {
   const da = createdDay(a);
@@ -288,7 +293,7 @@ export class LensPanel {
         const n = await this.deps.notes();
         if (n.indexing) return [msg("indexing…", 0)];
         const list = n.notes.filter((x) => x.path.startsWith("inbox/") && !isInfraPath(x.path, x.type)).sort(inboxOrder);
-        return list.length ? list.map((x) => this.noteRow(x.path, x.title, 1, createdDay(x))) : [msg("Inbox is empty", 0)];
+        return list.length ? list.map((x) => this.noteRow(x.path, x.title, 1, createdLabel(x))) : [msg("Inbox is empty", 0)];
       }
       case "Recent": {
         const n = await this.deps.notes();

@@ -16,7 +16,7 @@ import { setInvoke } from "../src/ipc";
 import type { DocMeta, NoteSummary } from "../src/gen";
 
 const meta = { eol: "lf", bom: false } as unknown as DocMeta;
-const N = (path: string, title: string): NoteSummary => ({ path, title, type: null, topics: [], mtime: 0, hash: "h" });
+const N = (path: string, title: string): NoteSummary => ({ path, title, type: null, topics: [], mtime: 0, hash: "h", createdEstimated: false });
 const NOTES = [N("projects/tsn-sync.md", "TSN Sync"), N("ebpf.md", "eBPF")];
 const views: EditorView[] = [];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

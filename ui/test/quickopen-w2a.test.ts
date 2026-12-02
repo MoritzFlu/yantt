@@ -27,7 +27,7 @@ const type = async (v: string) => {
   input().dispatchEvent(new Event("input", { bubbles: true }));
   await flush();
 };
-const N = (path: string, title: string, type: string | null = null, topics: string[] = [], mtime = 0): NoteSummary => ({ path, title, type, topics, mtime, hash: "h" });
+const N = (path: string, title: string, type: string | null = null, topics: string[] = [], mtime = 0): NoteSummary => ({ path, title, type, topics, mtime, hash: "h", createdEstimated: false });
 const NOTES = [N("projects/tsn/overview.md", "TSN overview", "note", ["tsn"], 5), N("thesis/outline.md", "Thesis outline", "note", ["thesis"], 4), N("meetings/cqf.md", "CQF vs TAS", "meeting", ["tsn", "tas"], 3)];
 const FACETS = { types: [{ name: "note", count: 2 }, { name: "meeting", count: 1 }], topics: [{ name: "tsn", count: 2 }, { name: "tsn-extra", count: 1 }, { name: "thesis", count: 1 }], inbox: 0, indexing: false };
 

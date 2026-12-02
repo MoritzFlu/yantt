@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ExplorerTree } from "../src/views/explorer";
-import { type LensDeps } from "../src/views/lenses";
+import { createdLabel, type LensDeps } from "../src/views/lenses";
 import { resetNotesCache, invalidateNotes } from "../src/notes/cache";
 import type { NoteSummary } from "../src/gen";
 
@@ -85,6 +85,13 @@ describe("Explorer lenses", () => {
     await tick();
     await tick();
   };
+
+  it("created labels mark estimates", () => {
+    const n = (over: Partial<NoteSummary>): NoteSummary => ({ path: "a.md", title: "a", type: null, topics: [], mtime: Date.UTC(2026, 0, 5), hash: "h", createdEstimated: false, ...over });
+    expect(createdLabel(n({ created: "2026-01-02" }))).toBe("2026-01-02");
+    expect(createdLabel(n({ created: "2026-01-03", createdEstimated: true }))).toBe("~2026-01-03");
+    expect(createdLabel(n({}))).toBe("~2026-01-05");
+  });
 
   it("Inbox: only inbox/ notes, newest first, badge count", async () => {
     const { root, tree } = mk();

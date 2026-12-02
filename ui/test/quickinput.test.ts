@@ -177,7 +177,7 @@ describe("palette", () => {
 });
 
 describe("quick open", () => {
-  const N = (path: string, title: string, type: string | null = null, mtime = 0): NoteSummary => ({ path, title, type, topics: [], mtime, hash: "h" });
+  const N = (path: string, title: string, type: string | null = null, mtime = 0): NoteSummary => ({ path, title, type, topics: [], mtime, hash: "h", createdEstimated: false });
   const NOTES = [N("a/b/deep.md", "Deep Dive", "note", 3), N("top.md", "Top", null, 1), N("meeting-tsn.md", "TSN Sync", "meeting", 2)];
   const deps = (over: Partial<QuickOpenDeps> = {}): QuickOpenDeps => ({
     notes: vi.fn(async () => ({ notes: NOTES, indexing: false })),

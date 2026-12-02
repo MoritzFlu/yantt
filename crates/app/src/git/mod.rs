@@ -16,6 +16,7 @@
 //! the status.
 
 mod conflict;
+mod created;
 mod ops;
 mod queue;
 mod repo_cmds;

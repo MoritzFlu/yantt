@@ -113,6 +113,8 @@ pub struct GitHost {
     pub(super) activity: Mutex<Option<Instant>>,
     pub(super) epoch: AtomicU64,
     pub(super) status_pending: AtomicBool,
+    /// Creation dates from git, per repository and HEAD.
+    pub(super) created: Mutex<super::created::CreatedCache>,
 }
 
 impl Default for GitHost {
@@ -128,6 +130,7 @@ impl Default for GitHost {
             swept: Mutex::default(),
             activity: Mutex::default(),
             epoch: AtomicU64::new(0),
+            created: Mutex::default(),
             status_pending: AtomicBool::new(false),
         }
     }
