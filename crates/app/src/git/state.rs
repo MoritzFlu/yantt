@@ -199,6 +199,16 @@ pub(crate) fn reload_map(app: &AppState) {
             eprintln!("yantt: cannot update .git/info/exclude: {e}");
         }
     }
+    // Temporary and displaced files stay next to their notes; keep them out of
+    // every nested repository's commits too.
+    for rel in map.nested_paths() {
+        if let Err(e) = yantt_vcs::exclude::update_nested(&root.join(&rel)) {
+            eprintln!(
+                "yantt: cannot update .git/info/exclude of {}: {e}",
+                rel.display()
+            );
+        }
+    }
     let mut st = lock(&host.st);
     st.last_map_error = None;
     st.root = Some(root);

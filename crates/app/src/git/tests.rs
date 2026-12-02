@@ -265,8 +265,15 @@ fn shared_repo_is_never_committed_or_pushed_automatically() {
             .unwrap(),
         remote_head
     );
+    // The app's temporary and displaced files are excluded in the nested repo.
+    std::fs::write(thesis.join(".yantt-displaced-f.txt-0123456789ab"), "old\n").unwrap();
+    std::fs::write(thesis.join(".yantt-tmp-1"), "t\n").unwrap();
     refresh_status(&app);
     let st = lock(&app.git.st).states();
+    assert!(
+        st[0].files.iter().all(|f| !f.path.contains(".yantt-")),
+        "{st:?}"
+    );
     assert_eq!(st.len(), 1);
     assert_eq!(
         (st[0].mode, st[0].ahead),

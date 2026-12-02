@@ -4,6 +4,11 @@
 //! parent's `add -A`. `/.yantt/` and `/.trash/` are always listed, whatever the
 //! nested repositories are (D147). Lines outside the block belong to the user and
 //! are preserved.
+//!
+//! Every repository, the vault's and each nested one ([`update_nested`]), also
+//! excludes the app's temporary files (`.yantt-tmp-*`) and the files a save
+//! displaced (`.yantt-displaced-*`) at any depth: they stay next to their note for
+//! recovery, but must never be committed, least of all into a shared repository.
 
 use crate::VcsError;
 use std::path::{Path, PathBuf};
@@ -26,9 +31,28 @@ fn pattern(p: &Path) -> String {
     o
 }
 
+/// Patterns of the app's own files next to notes, at any depth.
+pub const TEMP_PATTERNS: [&str; 2] = [".yantt-tmp-*", ".yantt-displaced-*"];
+
 /// Returns `existing` with the managed block replaced by one listing `nested`,
-/// `.yantt/` and `.trash/`.
+/// `.yantt/`, `.trash/` and [`TEMP_PATTERNS`].
 pub fn render(existing: &str, nested: &[PathBuf]) -> String {
+    let mut lines: Vec<String> = nested.iter().map(|p| pattern(p)).collect();
+    lines.sort();
+    lines.dedup();
+    lines.push("/.yantt/".to_owned());
+    // Deleted notes go to the vault's trash (D104); never back them up.
+    lines.push("/.trash/".to_owned());
+    lines.extend(TEMP_PATTERNS.map(str::to_owned));
+    render_block(existing, &lines)
+}
+
+/// The managed block of a nested repository: [`TEMP_PATTERNS`] only.
+pub fn render_nested(existing: &str) -> String {
+    render_block(existing, &TEMP_PATTERNS.map(str::to_owned))
+}
+
+fn render_block(existing: &str, lines: &[String]) -> String {
     let mut keep: Vec<&str> = Vec::new();
     let mut inside = false;
     for l in existing.lines() {
@@ -44,12 +68,6 @@ pub fn render(existing: &str, nested: &[PathBuf]) -> String {
     if inside {
         keep = existing.lines().take_while(|l| *l != BEGIN).collect();
     }
-    let mut lines: Vec<String> = nested.iter().map(|p| pattern(p)).collect();
-    lines.sort();
-    lines.dedup();
-    lines.push("/.yantt/".to_owned());
-    // Deleted notes go to the vault's trash (D104); never back them up.
-    lines.push("/.trash/".to_owned());
     let mut out = keep.join("\n");
     if !lines.is_empty() {
         if !out.is_empty() {
@@ -57,7 +75,7 @@ pub fn render(existing: &str, nested: &[PathBuf]) -> String {
         }
         out.push_str(BEGIN);
         out.push('\n');
-        for l in &lines {
+        for l in lines {
             out.push_str(l);
             out.push('\n');
         }
@@ -75,6 +93,19 @@ pub fn render(existing: &str, nested: &[PathBuf]) -> String {
 /// # Errors
 /// `.git` is not a directory, or the file cannot be read or written.
 pub fn update(root: &Path, nested: &[PathBuf]) -> Result<bool, VcsError> {
+    write_block(root, |old| render(old, nested))
+}
+
+/// Rewrites `<repo>/.git/info/exclude` of a nested repository if its managed block
+/// ([`render_nested`]) changed. Returns whether the file was written.
+///
+/// # Errors
+/// As [`update`].
+pub fn update_nested(repo: &Path) -> Result<bool, VcsError> {
+    write_block(repo, render_nested)
+}
+
+fn write_block(root: &Path, render: impl FnOnce(&str) -> String) -> Result<bool, VcsError> {
     let git = root.join(".git");
     if !git.is_dir() {
         return Err(VcsError::Config(format!(
@@ -88,7 +119,7 @@ pub fn update(root: &Path, nested: &[PathBuf]) -> Result<bool, VcsError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let new = render(&old, nested);
+    let new = render(&old);
     if new == old {
         return Ok(false);
     }
@@ -184,5 +215,44 @@ mod tests {
         let t = std::fs::read_to_string(d.path().join(".git/info/exclude")).unwrap();
         assert!(t.starts_with("keep\n") && t.contains("/t/"));
         assert!(update(tempfile::tempdir().unwrap().path(), &[]).is_err());
+    }
+
+    #[test]
+    fn temp_and_displaced_files_are_excluded_everywhere() {
+        for t in [render("", &n(&["t"])), render_nested("")] {
+            for p in TEMP_PATTERNS {
+                assert!(t.lines().any(|l| l == p), "{t}");
+            }
+        }
+        let nested = render_nested("*.aux\n");
+        assert!(nested.starts_with("*.aux\n") && !nested.contains("/.yantt/"));
+        assert_eq!(render_nested(&nested), nested);
+    }
+
+    #[test]
+    fn git_ignores_them_in_a_nested_repository() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(r)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        std::fs::create_dir(r.join("sec")).unwrap();
+        for f in [
+            "main.tex",
+            ".yantt-tmp-abc",
+            "sec/.yantt-displaced-a.tex-0123456789ab",
+        ] {
+            std::fs::write(r.join(f), "x").unwrap();
+        }
+        assert!(update_nested(r).unwrap());
+        assert!(!update_nested(r).unwrap());
+        let out = git(&["status", "--porcelain", "--untracked-files=all"]);
+        let s = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(s.trim(), "?? main.tex", "{s}");
     }
 }

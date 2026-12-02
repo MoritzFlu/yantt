@@ -251,6 +251,9 @@ fn tex_export_into_an_overleaf_repo_only_writes_files() {
     let m = bbt();
     let f = fx(FAKE, &m.url, "");
     let repo = f.root.join("overleaf/paper");
+    // Loading the repository map writes the managed exclude block; after that the
+    // export must not touch the git directory.
+    crate::git::reload_map(&f.app);
     let git_before = snapshot(&repo.join(".git"));
     let msg = f.run("n.md", ExportFormat::Tex, "overleaf/paper/yantt");
     assert!(
