@@ -3,7 +3,8 @@
 //! nothing is ever deleted.
 
 use super::*;
-use crate::git::repo_move::{Fault, set_fault};
+use crate::git::repo_move::Fault;
+use crate::git::repo_move::fault::set_fault;
 
 fn exclude(fx: &Fx) -> String {
     read(&fx.vault.join(".git/info/exclude"))
