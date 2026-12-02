@@ -239,28 +239,32 @@ fn yaml_plain_or_quoted(s: &str) -> String {
     if plain { s.to_owned() } else { yaml_quoted(s) }
 }
 
-/// The text of a new literature note.
-fn literature_text(e: &Entry, created: &str) -> String {
+/// The text of a new literature note; the frontmatter only where the folder's
+/// metadata is full.
+fn literature_text(e: &Entry, created: &str, frontmatter: bool) -> String {
     let title = if e.title.trim().is_empty() {
         e.citekey.as_str()
     } else {
         e.title.trim()
     };
-    let mut t = String::from("---\ntype: literature\n");
-    t.push_str(&format!("citekey: {}\n", yaml_plain_or_quoted(&e.citekey)));
-    t.push_str(&format!("title: {}\n", yaml_quoted(title)));
-    if e.authors.is_empty() {
-        t.push_str("authors: []\n");
-    } else {
-        t.push_str("authors:\n");
-        for a in &e.authors {
-            t.push_str(&format!("  - {}\n", yaml_quoted(a)));
+    let mut t = String::new();
+    if frontmatter {
+        t.push_str("---\ntype: literature\n");
+        t.push_str(&format!("citekey: {}\n", yaml_plain_or_quoted(&e.citekey)));
+        t.push_str(&format!("title: {}\n", yaml_quoted(title)));
+        if e.authors.is_empty() {
+            t.push_str("authors: []\n");
+        } else {
+            t.push_str("authors:\n");
+            for a in &e.authors {
+                t.push_str(&format!("  - {}\n", yaml_quoted(a)));
+            }
         }
+        if let Some(y) = &e.year {
+            t.push_str(&format!("year: {}\n", yaml_quoted(y)));
+        }
+        t.push_str(&format!("created: {created}\ntopics: []\n---\n\n"));
     }
-    if let Some(y) = &e.year {
-        t.push_str(&format!("year: {}\n", yaml_quoted(y)));
-    }
-    t.push_str(&format!("created: {created}\ntopics: []\n---\n\n"));
     t.push_str(&format!("# {}\n\n", title.replace(['\n', '\r'], " ")));
     let by = match (e.short_authors.is_empty(), &e.year) {
         (true, None) => String::new(),
@@ -336,7 +340,8 @@ fn literature_note(app: &AppState, citekey: &str) -> Result<Reply, UiError> {
         }
         Err(e) => return Err(e),
     };
-    let text = literature_text(&entry, &today());
+    let full = yantt_ops::Policy::load(host.root()).for_path(&path) == yantt_ops::Metadata::Full;
+    let text = literature_text(&entry, &today(), full);
     let replace = Request::Replace {
         path: path.clone(),
         expect: hash,
@@ -381,7 +386,7 @@ mod tests {
 
     #[test]
     fn literature_text_is_valid_frontmatter() {
-        let t = literature_text(&entry(), "2030-01-02");
+        let t = literature_text(&entry(), "2030-01-02", true);
         assert!(t.starts_with("---\ntype: literature\ncitekey: \"smith:2020\"\n"));
         assert!(t.contains("title: \"A \\\"quoted\\\" title: with colon\"\n"));
         assert!(t.contains("authors:\n  - \"Ann Smith\"\n  - \"Bob Jones\"\n"));
@@ -390,6 +395,17 @@ mod tests {
         let parsed =
             yantt_index::note::ParsedNote::new(VaultPath::from_rel("lit/x.md").unwrap(), &t);
         assert_eq!(parsed.frontmatter.meta.type_.as_deref(), Some("literature"));
+    }
+
+    #[test]
+    fn literature_text_without_frontmatter_keeps_the_body() {
+        let full = literature_text(&entry(), "2030-01-02", true);
+        let bare = literature_text(&entry(), "2030-01-02", false);
+        assert!(
+            bare.starts_with("# A \"quoted\" title: with colon\n"),
+            "{bare}"
+        );
+        assert!(full.ends_with(&bare));
     }
 
     struct Rec(Mutex<Vec<Vec<String>>>, Result<(), String>);
@@ -722,5 +738,36 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.kind, UiErrorKind::InvalidPath);
+    }
+
+    #[test]
+    fn literature_notes_have_no_frontmatter_where_metadata_is_not_full() {
+        let m = zotero();
+        let f = fx(&m.url, "literature_dir = \"paper/lit\"\n", Ok(()));
+        std::fs::write(
+            f.root.join(".notes.toml"),
+            "[[repo]]\npath = \"paper\"\nmode = \"shared\"\nkind = \"overleaf\"\n",
+        )
+        .unwrap();
+        f.app
+            .index_host()
+            .unwrap()
+            .wait_index(Duration::from_secs(20))
+            .expect("index");
+        search(&f.app, "");
+        let r = crate::dispatch::dispatch(
+            &f.app,
+            Cmd::CiteLiteratureNote {
+                citekey: "smith2020".into(),
+            },
+        );
+        let Ok(Reply::LiteratureNote { created: true, .. }) = r else {
+            panic!("{r:?}")
+        };
+        let text = std::fs::read_to_string(f.root.join("paper/lit/smith2020.md")).unwrap();
+        assert!(
+            text.starts_with("# Time-Sensitive Networking\n") && text.contains("[@smith2020]"),
+            "{text}"
+        );
     }
 }

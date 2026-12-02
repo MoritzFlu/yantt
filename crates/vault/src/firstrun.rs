@@ -43,16 +43,26 @@ pub struct InitReport {
 ///
 /// Existing files are never overwritten; they are listed in [`InitReport::kept`].
 pub fn init_vault<F: Fs>(fs: &F, root: &Path) -> Result<InitReport, VaultError> {
+    init_vault_where(fs, root, &|_| true)
+}
+
+/// [`init_vault`], creating only the folders and files whose relative path
+/// `wanted` accepts (the others are neither created nor reported).
+pub fn init_vault_where<F: Fs>(
+    fs: &F,
+    root: &Path,
+    wanted: &dyn Fn(&str) -> bool,
+) -> Result<InitReport, VaultError> {
     let io = |p: &Path, source| VaultError::Io {
         path: p.display().to_string(),
         source,
     };
-    for d in DIRS {
+    for d in DIRS.into_iter().filter(|d| wanted(d)) {
         let p = fs.guard(root, &VaultPath::from_rel(d)?)?;
         fs.create_dir_all(&p).map_err(|e| io(&p, e))?;
     }
     let mut report = InitReport::default();
-    for (rel, content) in FILES {
+    for (rel, content) in FILES.into_iter().filter(|(rel, _)| wanted(rel)) {
         let p = fs.guard(root, &VaultPath::from_rel(rel)?)?;
         if fs
             .create_new(&p, content.as_bytes())
@@ -91,6 +101,15 @@ mod tests {
         }
         assert_eq!(r.created.len(), 5);
         assert!(r.kept.is_empty());
+    }
+
+    #[test]
+    fn only_wanted_paths_are_created() {
+        let fs = mem();
+        let r = init_vault_where(&fs, Path::new("/v"), &|p| !p.starts_with("templates")).unwrap();
+        assert!(!fs.exists(Path::new("/v/templates")));
+        assert!(fs.exists(Path::new("/v/inbox")));
+        assert_eq!(r.created, ["CLAUDE.md"]);
     }
 
     #[test]

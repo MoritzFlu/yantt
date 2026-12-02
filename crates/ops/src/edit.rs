@@ -23,6 +23,7 @@ pub(crate) fn commit<F: Fs>(
             changed: false,
         });
     }
+    crate::policy::check_frontmatter(ctx, path, Some(n.text()), new_text)?;
     let mut w = Writes::default();
     let r = w.write(ctx, path, Some(n.hash), &bytes);
     w.settle(ctx);

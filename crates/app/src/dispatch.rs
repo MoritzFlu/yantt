@@ -8,7 +8,7 @@ use yantt_core_types::{
     ChangeOrigin, Cmd, DirEntry, DocId, Reply, ThemePayload, UiError, UiErrorKind, VaultPath,
 };
 use yantt_vault::assets::{pasted_image_name, store_image};
-use yantt_vault::firstrun::init_vault;
+use yantt_vault::firstrun::init_vault_where;
 use yantt_vault::fs::{Fs, RealFs};
 use yantt_vault::{SaveOutcome, SaveRequest, Vault, VaultError};
 
@@ -276,7 +276,14 @@ fn execute(
                     format!("{path}: not an existing directory"),
                 ));
             }
-            let report = init_vault(&RealFs, dir).map_err(map_vault)?;
+            // Nothing is created inside a repository whose metadata is not full
+            // (e.g. a shared `templates` repository).
+            let policy = yantt_ops::Policy::load(dir);
+            let wanted = |rel: &str| {
+                VaultPath::from_rel(rel)
+                    .is_ok_and(|p| policy.for_path(&p) == yantt_ops::Metadata::Full)
+            };
+            let report = init_vault_where(&RealFs, dir, &wanted).map_err(map_vault)?;
             let vault = open_root(dir);
             scan_leftovers(app, &vault);
             let root = vault.root().to_path_buf();
@@ -717,6 +724,21 @@ mod tests {
         };
         assert_eq!(vault, Some(v.canonicalize().unwrap().display().to_string()));
         assert!(dispatch(&b, Cmd::ListDir { dir: None }).is_ok());
+    }
+
+    #[test]
+    fn open_vault_creates_nothing_in_a_repository_without_full_metadata() {
+        let d = tempfile::tempdir().unwrap();
+        let v = d.path().join("notes");
+        std::fs::create_dir_all(v.join("templates/.git")).unwrap();
+        std::fs::write(
+            v.join(".notes.toml"),
+            "[[repo]]\npath = \"templates\"\nmode = \"shared\"\n",
+        )
+        .unwrap();
+        open_vault(&app(d.path()), &v);
+        assert!(!v.join("templates/note.md").exists());
+        assert!(v.join("inbox").is_dir() && v.join("CLAUDE.md").is_file());
     }
 
     #[test]

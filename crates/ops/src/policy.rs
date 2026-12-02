@@ -7,9 +7,12 @@
 //! operations then write no metadata until the file is fixed, rather than risk
 //! writing it into a repository that asked for none.
 
+use crate::OpsCtx;
+use crate::error::OpsError;
 use std::path::Path;
 use yantt_config::notes::Metadata;
 use yantt_core_types::VaultPath;
+use yantt_vault::fs::Fs;
 
 /// The metadata levels of a vault (the default has no repositories: `full`
 /// everywhere).
@@ -50,7 +53,8 @@ impl Policy {
         }
     }
 
-    /// The level for the vault-relative `path`.
+    /// The level for the vault-relative `path` (a repository's own folder counts
+    /// as inside it).
     #[must_use]
     pub fn for_path(&self, path: &VaultPath) -> Metadata {
         if let Some(m) = self.all {
@@ -62,10 +66,43 @@ impl Policy {
             .filter(|(r, _)| {
                 !r.is_empty()
                     && p.strip_prefix(r.as_str())
-                        .is_some_and(|t| t.starts_with('/'))
+                        .is_some_and(|t| t.is_empty() || t.starts_with('/'))
             })
             .max_by_key(|(r, _)| r.len())
             .map_or(Metadata::Full, |(_, m)| *m)
+    }
+}
+
+/// The frontmatter block of `text`, delimiters included.
+fn frontmatter_of(text: &str) -> Option<&str> {
+    yantt_index::frontmatter::parse(text)
+        .range
+        .and_then(|r| text.get(r))
+}
+
+/// Why a write is refused in a repository whose metadata is off.
+pub(crate) fn off_error(path: &VaultPath, what: &str) -> OpsError {
+    OpsError::invalid(format!(
+        "{}: YANTT metadata is off in this repository ({what} is not written)",
+        path.as_str()
+    ))
+}
+
+/// Refuses a write of `new` over `old` (`None`: a new file) to `path` if the
+/// metadata of `path` is off and the write adds or changes a frontmatter block.
+/// Removing a block is not refused: it writes no metadata.
+pub(crate) fn check_frontmatter<F: Fs>(
+    ctx: &OpsCtx<'_, F>,
+    path: &VaultPath,
+    old: Option<&str>,
+    new: &str,
+) -> Result<(), OpsError> {
+    if ctx.metadata(path) != Metadata::Off {
+        return Ok(());
+    }
+    match frontmatter_of(new) {
+        Some(b) if old.and_then(frontmatter_of) != Some(b) => Err(off_error(path, "frontmatter")),
+        _ => Ok(()),
     }
 }
 
@@ -85,6 +122,7 @@ mod tests {
         ]);
         assert_eq!(p.for_path(&vp("a.md")), Metadata::Full);
         assert_eq!(p.for_path(&vp("shared/a.md")), Metadata::Minimal);
+        assert_eq!(p.for_path(&vp("shared")), Metadata::Minimal);
         assert_eq!(p.for_path(&vp("shared/paper/x/a.md")), Metadata::Off);
         // A sibling with the same prefix is not inside.
         assert_eq!(p.for_path(&vp("shared-old/a.md")), Metadata::Full);
@@ -107,5 +145,15 @@ mod tests {
         assert_eq!(p.for_path(&vp("inbox/a.md")), Metadata::Full);
         std::fs::write(&f, "[[repo]]\npath = 3\n").unwrap();
         assert_eq!(Policy::load(d.path()).for_path(&vp("a.md")), Metadata::Off);
+    }
+
+    #[test]
+    fn frontmatter_blocks() {
+        assert_eq!(
+            frontmatter_of("---\na: 1\n---\nx\n"),
+            Some("---\na: 1\n---\n")
+        );
+        assert_eq!(frontmatter_of("# x\n---\na: 1\n---\n"), None);
+        assert_eq!(frontmatter_of(""), None);
     }
 }

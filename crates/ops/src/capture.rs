@@ -4,7 +4,8 @@ use crate::clock::Civil;
 use crate::doc::normalize_eol;
 use crate::error::OpsError;
 use crate::meta::{MetaValue, set_meta_text};
-use crate::{OpsCtx, Response, Writes};
+use crate::policy::{check_frontmatter, off_error};
+use crate::{Metadata, OpsCtx, Response, Writes};
 use yantt_core_types::{VaultPath, detect};
 use yantt_index::note::ParsedNote;
 use yantt_vault::fs::Fs;
@@ -16,6 +17,10 @@ const DEFAULT_NOTE: &str =
 /// Used when the folder has no `templates/daily.md`.
 const DEFAULT_DAILY: &str =
     "---\ntype: daily\ncreated: {{date}}\n---\n\n# {{title}}\n\n{{cursor}}\n";
+
+/// Used instead of the default template where metadata is not `full`: no
+/// frontmatter.
+const PLAIN_NOTE: &str = "# {{title}}\n\n{{cursor}}";
 
 /// The built-in skeleton of template `name`, if there is one.
 fn builtin(name: &str) -> Option<&'static str> {
@@ -106,8 +111,12 @@ pub(crate) fn create<F: Fs>(
     if !path.as_str().to_ascii_lowercase().ends_with(".md") {
         return Err(OpsError::invalid("a note must have the .md extension"));
     }
+    // Where metadata is not full, no template means no frontmatter; a template the
+    // user chose is written as it is (and refused below where metadata is off).
+    let plain = template.is_none() && ctx.metadata(path) != Metadata::Full;
     let name = template.unwrap_or("note");
     let tpl = match read_template(ctx, name) {
+        _ if plain => PLAIN_NOTE.to_owned(),
         Ok(t) => t,
         Err(OpsError::NotFound { .. }) if builtin(name).is_some() => {
             builtin(name).unwrap_or_default().to_owned()
@@ -120,6 +129,7 @@ pub(crate) fn create<F: Fs>(
     }
     let stem = path.file_name().trim_end_matches(".md");
     let (text, _) = render(&tpl, title.unwrap_or(stem), &(ctx.now)());
+    check_frontmatter(ctx, path, None, &text)?;
     let mut w = Writes::default();
     match w.write(ctx, path, None, text.as_bytes()) {
         Ok(hash) => {
@@ -164,12 +174,19 @@ pub(crate) fn capture<F: Fs>(
         return Err(OpsError::invalid("the title must be one non-empty line"));
     }
     let now = (ctx.now)();
-    // `templates/<type>.md` if there is one, else `templates/note.md`, else built in.
+    let inbox = VaultPath::from_rel("inbox/capture.md")?;
+    let level = ctx.metadata(&inbox);
+    if level == Metadata::Off && (type_.is_some() || topics.is_some()) {
+        return Err(off_error(&inbox, "a type or topics"));
+    }
+    // `templates/<type>.md` if there is one, else `templates/note.md`, else built in;
+    // where metadata is not full, only a template of the given type is used.
     let tpl = type_
         .filter(|t| valid_template_name(t))
         .and_then(|t| read_template(ctx, t).ok())
         .map_or_else(
             || match read_template(ctx, "note") {
+                _ if level != Metadata::Full => Ok(PLAIN_NOTE.to_owned()),
                 Ok(t) => Ok(t),
                 Err(OpsError::NotFound { .. }) => Ok(DEFAULT_NOTE.to_owned()),
                 Err(e) => Err(e),
@@ -199,15 +216,17 @@ pub(crate) fn capture<F: Fs>(
     if let Some(ts) = topics {
         text = set_meta_text(&text, eol, "topics", Some(&MetaValue::List(ts.to_vec())))?;
     }
+    // Only where metadata is full: the type and the creation date nobody asked for.
     let meta = ParsedNote::new(VaultPath::from_rel("x.md")?, &text)
         .frontmatter
         .meta;
-    if meta.type_.is_none() {
+    if level == Metadata::Full && meta.type_.is_none() {
         text = set_meta_text(&text, eol, "type", Some(&MetaValue::Str("note".into())))?;
     }
-    if meta.created.is_none() {
+    if level == Metadata::Full && meta.created.is_none() {
         text = set_meta_text(&text, eol, "created", Some(&MetaValue::Str(now.date())))?;
     }
+    check_frontmatter(ctx, &inbox, None, &text)?;
     let bytes = text.into_bytes();
     let base = format!("{}-{}", now.date(), slugify(title));
     let mut w = Writes::default();
