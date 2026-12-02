@@ -471,6 +471,7 @@ pub fn finish(
                 mode: spec.mode,
                 kind: spec.kind,
                 folders: spec.folders.map(<[String]>::to_vec),
+                metadata: None,
             },
         )?;
         Ok(())

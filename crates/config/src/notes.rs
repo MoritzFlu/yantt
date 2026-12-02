@@ -6,6 +6,7 @@
 //! path = "thesis"
 //! mode = "shared"          # "backup" | "shared"
 //! kind = "overleaf"        # "plain" (default) | "overleaf"
+//! metadata = "off"         # "full" | "minimal" | "off" (default: see below)
 //!
 //! [todo]
 //! dir = "todos"            # one Markdown file per group
@@ -18,6 +19,12 @@
 //! color = "blue"           # task colour name, never hex
 //! key = "i"                # optional one-letter shortcut
 //! ```
+//!
+//! `metadata` says how much YANTT metadata (frontmatter, inline task fields, block
+//! ids) the app writes into the repository's notes on its own. Without the key it
+//! follows the repository: `full` for backup, `minimal` for shared and `off` for
+//! Overleaf ([`RepoEntry::metadata_level`]). The default is never written into the
+//! file.
 //!
 //! A broken `[[repo]]` table or invalid TOML is an error (the caller keeps its last
 //! good map). Everything in `[todo]` is validated leniently: a problem becomes a
@@ -69,6 +76,8 @@ pub const DEFAULT_FILE: &str = r##"# Vault settings. Uncomment and edit.
 # path = "thesis"
 # mode = "shared"       # "backup" | "shared"
 # kind = "overleaf"     # "plain" (default) | "overleaf"
+# metadata = "off"      # "full" | "minimal" | "off"; default: full for backup,
+#                       # minimal for shared, off for overleaf
 "##;
 
 /// How a repository is committed.
@@ -123,6 +132,42 @@ impl RepoKind {
     }
 }
 
+/// How much YANTT metadata the app writes into a repository's notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Metadata {
+    /// Frontmatter of new notes, task block ids, inline task fields.
+    Full,
+    /// Only what the user asks for: no automatic frontmatter, no silent block ids,
+    /// no automatic `done::` field.
+    Minimal,
+    /// No frontmatter and no inline task fields at all; such writes are refused.
+    Off,
+}
+
+impl Metadata {
+    /// The spelling in `.notes.toml` (what `serde` accepts).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Minimal => "minimal",
+            Self::Off => "off",
+        }
+    }
+
+    /// The level of a repository without a `metadata` key: `off` for Overleaf,
+    /// else `full` for backup and `minimal` for shared.
+    #[must_use]
+    pub fn default_for(mode: RepoMode, kind: RepoKind) -> Self {
+        match (kind, mode) {
+            (RepoKind::Overleaf, _) => Self::Off,
+            (RepoKind::Plain, RepoMode::Backup) => Self::Full,
+            (RepoKind::Plain, RepoMode::Shared) => Self::Minimal,
+        }
+    }
+}
+
 /// One `[[repo]]` entry as written.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RepoEntry {
@@ -138,6 +183,19 @@ pub struct RepoEntry {
     /// choice so that it can be rebuilt elsewhere.
     #[serde(default)]
     pub folders: Option<Vec<String>>,
+    /// The `metadata` key as written (`None`: the default of the mode and kind).
+    #[serde(default)]
+    pub metadata: Option<Metadata>,
+}
+
+impl RepoEntry {
+    /// The metadata level in effect: the `metadata` key, else the default of the
+    /// mode and kind ([`Metadata::default_for`]).
+    #[must_use]
+    pub fn metadata_level(&self) -> Metadata {
+        self.metadata
+            .unwrap_or_else(|| Metadata::default_for(self.mode, self.kind))
+    }
 }
 
 /// Parsed `.notes.toml`.
@@ -189,6 +247,9 @@ pub fn append_repo(text: &str, entry: &RepoEntry) -> Result<String, String> {
     t.insert("kind", toml_edit::value(entry.kind.as_str()));
     if let Some(f) = &entry.folders {
         t.insert("folders", toml_edit::value(folders_array(f)));
+    }
+    if let Some(m) = entry.metadata {
+        t.insert("metadata", toml_edit::value(m.as_str()));
     }
     let mut tables = toml_edit::ArrayOfTables::new();
     tables.push(t);
@@ -552,12 +613,14 @@ key = "a"
             [
                 RepoEntry {
                     folders: None,
+                    metadata: None,
                     path: "thesis".into(),
                     mode: RepoMode::Shared,
                     kind: RepoKind::Overleaf
                 },
                 RepoEntry {
                     folders: None,
+                    metadata: None,
                     path: "plain".into(),
                     mode: RepoMode::Backup,
                     kind: RepoKind::Plain
@@ -590,6 +653,7 @@ key = "a"
                 !l.contains("thesis")
                     && !l.contains("shared")
                     && !l.contains("overleaf")
+                    && !l.starts_with("metadata")
                     && *l != "[[repo]]"
             })
             .collect::<Vec<_>>()
@@ -623,6 +687,7 @@ key = "a"
             mode: RepoMode::Shared,
             kind: RepoKind::Plain,
             folders: folders.map(|f| f.iter().map(|s| (*s).to_owned()).collect()),
+            metadata: None,
         }
     }
 
@@ -686,5 +751,59 @@ key = "a"
         use yantt_core_types::GitMode;
         assert_eq!(RepoMode::from(GitMode::Backup), RepoMode::Backup);
         assert_eq!(RepoMode::from(GitMode::Shared), RepoMode::Shared);
+    }
+
+    #[test]
+    fn metadata_defaults_follow_mode_and_kind() {
+        let f = parse(
+            "[[repo]]\npath = \"b\"\nmode = \"backup\"\n\n[[repo]]\npath = \"s\"\nmode = \"shared\"\n\n[[repo]]\npath = \"o\"\nmode = \"shared\"\nkind = \"overleaf\"\n\n[[repo]]\npath = \"ob\"\nmode = \"backup\"\nkind = \"overleaf\"\n",
+        )
+        .unwrap();
+        let got: Vec<_> = f.repos.iter().map(RepoEntry::metadata_level).collect();
+        assert_eq!(
+            got,
+            [
+                Metadata::Full,
+                Metadata::Minimal,
+                Metadata::Off,
+                Metadata::Off
+            ]
+        );
+        assert!(f.repos.iter().all(|r| r.metadata.is_none()));
+    }
+
+    #[test]
+    fn metadata_key_overrides_the_default_and_is_validated() {
+        for m in [Metadata::Full, Metadata::Minimal, Metadata::Off] {
+            let text = format!(
+                "[[repo]]\npath = \"p\"\nmode = \"shared\"\nkind = \"overleaf\"\nmetadata = \"{}\"\n",
+                m.as_str()
+            );
+            let r = &parse(&text).unwrap().repos[0];
+            assert_eq!((r.metadata, r.metadata_level()), (Some(m), m));
+        }
+        assert!(parse("[[repo]]\npath = \"p\"\nmode = \"shared\"\nmetadata = \"some\"\n").is_err());
+    }
+
+    #[test]
+    fn append_writes_metadata_only_when_set() {
+        let none = append_repo("", &entry("p", None)).unwrap();
+        assert!(!none.contains("metadata"), "{none}");
+        let mut e = entry("p", None);
+        e.metadata = Some(Metadata::Off);
+        let off = append_repo("", &e).unwrap();
+        assert!(off.contains("metadata = \"off\""), "{off}");
+        assert_eq!(parse(&off).unwrap().repos, [e]);
+    }
+
+    #[test]
+    fn loading_never_writes_the_default_back() {
+        let d = tempfile::tempdir().unwrap();
+        let text = "# mine\n[[repo]]\npath = \"t\"   # thesis\nmode = \"shared\"\n";
+        std::fs::write(d.path().join(NOTES_FILE), text).unwrap();
+        let f = load(d.path()).unwrap();
+        assert_eq!(f.repos[0].metadata_level(), Metadata::Minimal);
+        let after = std::fs::read(d.path().join(NOTES_FILE)).unwrap();
+        assert_eq!(after, text.as_bytes());
     }
 }

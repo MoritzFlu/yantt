@@ -21,7 +21,7 @@ pub mod status;
 pub mod test_util;
 
 pub use ops::{MergeOutcome, PullOutcome, Repo};
-pub use repo::{Kind, Mode, RepoMap, RepoSpec};
+pub use repo::{Kind, Metadata, Mode, RepoMap, RepoSpec};
 pub use run::{Git, GitError};
 pub use status::{Flag, RepoStatus};
 

@@ -5,6 +5,7 @@
 //! path = "thesis"        # relative to the vault, no `..`
 //! mode = "shared"        # "backup" | "shared"
 //! kind = "overleaf"      # "plain" (default) | "overleaf"
+//! metadata = "off"       # "full" | "minimal" | "off" (default by mode and kind)
 //! ```
 //!
 //! The vault root is an implicit backup repo iff it has `.git` and backup is enabled.
@@ -12,6 +13,8 @@
 use crate::VcsError;
 use std::path::{Component, Path, PathBuf};
 
+/// How much YANTT metadata is written into a repo's notes.
+pub use yantt_config::notes::Metadata;
 /// Where a repo comes from.
 pub use yantt_config::notes::RepoKind as Kind;
 /// How a repo is committed.
@@ -28,6 +31,8 @@ pub struct RepoSpec {
     pub kind: Kind,
     /// The sparse-checkout folders recorded in `.notes.toml` (`None`: all).
     pub folders: Option<Vec<String>>,
+    /// The metadata level in effect (the default of mode and kind if unset).
+    pub metadata: Metadata,
 }
 
 /// All repositories of a vault.
@@ -76,6 +81,7 @@ impl RepoMap {
                 mode: Mode::Backup,
                 kind: Kind::Plain,
                 folders: None,
+                metadata: Metadata::Full,
             });
         }
         for r in raw.repos {
@@ -99,7 +105,9 @@ impl RepoMap {
             if repos.iter().any(|x: &RepoSpec| x.path == rel) {
                 return Err(cfg(format!("repo {:?} listed twice", r.path)));
             }
+            let metadata = r.metadata_level();
             repos.push(RepoSpec {
+                metadata,
                 path: rel,
                 mode: r.mode,
                 kind: r.kind,
@@ -240,6 +248,19 @@ mod tests {
         let off = RepoMap::parse(d.path(), "", false).unwrap();
         assert!(off.repos().is_empty());
         assert!(off.repo_for(Path::new("x.md")).is_none());
+    }
+
+    #[test]
+    fn metadata_levels_and_load_leaves_the_file_alone() {
+        let d = vault();
+        std::fs::create_dir(d.path().join(".git")).unwrap();
+        let text = "[[repo]]\npath = \"thesis\"\nmode = \"shared\"\nkind = \"overleaf\"\n[[repo]]\npath = \"plain\"\nmode = \"shared\"\nmetadata = \"full\"\n";
+        let file = d.path().join(yantt_config::notes::NOTES_FILE);
+        std::fs::write(&file, text).unwrap();
+        let m = RepoMap::load(d.path(), true).unwrap();
+        let got: Vec<_> = m.repos().iter().map(|r| r.metadata).collect();
+        assert_eq!(got, [Metadata::Full, Metadata::Off, Metadata::Full]);
+        assert_eq!(std::fs::read(&file).unwrap(), text.as_bytes());
     }
 
     #[test]
