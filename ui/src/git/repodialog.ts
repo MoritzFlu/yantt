@@ -13,6 +13,20 @@ export function slugFromUrl(url: string): string {
   return last.replace(/\.git$/i, "").toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|-+$/g, "");
 }
 
+/** The folder name the core makes from an Overleaf project name (like `overleaf::slugify`): "" if nothing is left. */
+export function overleafSlug(name: string): string {
+  let out = "";
+  let dash = false;
+  for (const c of name) {
+    if (/^[A-Za-z0-9]$/.test(c)) {
+      if (dash && out !== "") out += "-";
+      dash = false;
+      out += c.toLowerCase();
+    } else dash = true;
+  }
+  return out.slice(0, 64);
+}
+
 /** The folders typed in the free-text field: one path per line (or comma separated). */
 export function parseFolderText(text: string): string[] {
   return text
@@ -170,6 +184,8 @@ interface SourceForm {
   dest: string;
   token: string;
   overleaf: boolean;
+  /** Overleaf: the project name the folder is named after ("" = the project id). */
+  name: string;
   error: string | null;
 }
 
@@ -196,6 +212,9 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
     url.placeholder = "https://github.com/me/data.git  or  git@github.com:me/data.git";
     const token = textInput("Access token", prefill.token, "password");
     const dest = textInput("Folder in the notes folder", prefill.dest);
+    const name = textInput("Project name", prefill.name);
+    name.placeholder = "e.g. Thesis 2026";
+    const nameField = field("Name", name, " ");
     let destEdited = prefill.dest !== "";
     const tokenField = field("Access token", token, "Optional, for https addresses. ssh uses the keys loaded in your ssh agent (ssh-add).");
     const destField = field("Goes into the folder", dest, "Relative to the notes folder. It must not exist yet.");
@@ -210,13 +229,17 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
       everything.hidden = ol;
       if (!destEdited && !ol) dest.value = url.value.trim() ? `repos/${slugFromUrl(url.value)}` : "";
       destField.hidden = ol;
+      nameField.hidden = !ol;
+      const slug = overleafSlug(name.value);
+      nameField.querySelector(".y-git-note")!.textContent = slug ? `Goes into overleaf/${slug}.` : "Goes into overleaf/<project id> unless you name it.";
     };
+    name.addEventListener("input", sync);
     url.addEventListener("input", sync);
     dest.addEventListener("input", () => {
       destEdited = true;
     });
     kind.addEventListener("change", sync);
-    body.append(field("Kind", kind), field("Repository address", url), tokenField, destField, err);
+    body.append(field("Kind", kind), field("Repository address", url), tokenField, destField, nameField, err);
     let everything!: HTMLButtonElement;
     let choose!: HTMLButtonElement;
     const finish = (close: () => void, everythingWanted: boolean): void => {
@@ -224,9 +247,10 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
       if (!u) return showError(err, "Enter the address of the repository."), url.focus();
       const overleaf = kind.value === "overleaf";
       if (overleaf && !token.value) return showError(err, "Overleaf needs its access token."), token.focus();
+      if (overleaf && name.value.trim() !== "" && overleafSlug(name.value) === "") return showError(err, "The name needs a letter or digit."), name.focus();
       if (!overleaf && !dest.value.trim()) return showError(err, "Say which folder the repository goes into."), dest.focus();
       close();
-      resolve({ url: u, dest: dest.value.trim(), token: token.value, overleaf, everything: everythingWanted });
+      resolve({ url: u, dest: dest.value.trim(), token: token.value, overleaf, name: name.value.trim(), everything: everythingWanted });
     };
     showModal({
       wide: true,
@@ -290,13 +314,13 @@ function askFolders(url: string, dest: string, all: string[], warning: string | 
  * Nothing appears in the notes folder until the user confirms the folders; closing the dialog drops the download.
  */
 export async function addRepositoryFlow(): Promise<void> {
-  let form: SourceForm = { url: "", dest: "", token: "", overleaf: false, error: null };
+  let form: SourceForm = { url: "", dest: "", token: "", overleaf: false, name: "", error: null };
   for (;;) {
     const src = await askSource(form);
     if (!src) return;
-    form = { url: src.url, dest: src.dest, token: src.token, overleaf: src.overleaf, error: null };
+    form = { url: src.url, dest: src.dest, token: src.token, overleaf: src.overleaf, name: src.name, error: null };
     if (src.overleaf) {
-      const e = await overleafAdd(src.url, src.token);
+      const e = await overleafAdd(src.url, src.name, src.token);
       if (e === null) return;
       form.error = e;
       continue;
@@ -370,10 +394,10 @@ export async function addRepositoryFlow(): Promise<void> {
 }
 
 /** Adds an Overleaf project. Returns an error text, or null when it worked. */
-async function overleafAdd(url: string, token: string): Promise<string | null> {
+async function overleafAdd(url: string, name: string, token: string): Promise<string | null> {
   const closeProgress = showProgress("Adding Overleaf project", `Cloning ${url} …`, () => {});
   try {
-    const r = await dispatch({ type: "overleafAdd", data: { url, name: "", token } });
+    const r = await dispatch({ type: "overleafAdd", data: { url, name, token } });
     if (r.type === "gitStatus") gitStore().set(r.data.repos);
     toast("Added the Overleaf project");
     return null;

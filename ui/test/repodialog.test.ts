@@ -4,7 +4,7 @@ import type { CoreEvent, GitRepoState, JobState } from "../src/gen";
 import { emitCoreEvent, setInvoke } from "../src/ipc";
 import { GitStore, setGitStore } from "../src/git/store";
 import { chooseSparseRepo, registerGitCommands, sparseRepos } from "../src/git/commands";
-import { addRepositoryFlow, editFoldersFlow, editRepositoryFlow, parseFolderText, slugFromUrl } from "../src/git/repodialog";
+import { addRepositoryFlow, editFoldersFlow, editRepositoryFlow, overleafSlug, parseFolderText, slugFromUrl } from "../src/git/repodialog";
 import { commands } from "../src/registry";
 
 const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
@@ -181,6 +181,27 @@ describe("Git: Add Repository", () => {
     await waitFor(() => sent.find((s) => s.type === "overleafAdd"));
     expect(sent.find((s) => s.type === "overleafAdd")!.data).toEqual({ url: "https://git.overleaf.com/abc", name: "", token: "olp_x" });
     await ol;
+  });
+
+  it("an Overleaf project goes into overleaf/<name> when it is named", async () => {
+    const sent = core({});
+    const ol = addRepositoryFlow();
+    const m = await modal();
+    const kind = m.querySelector<HTMLSelectElement>("select[aria-label='Kind of repository']")!;
+    const name = m.querySelector<HTMLInputElement>("input[aria-label='Project name']")!;
+    expect(name.closest<HTMLElement>(".y-repo-field")!.hidden).toBe(true);
+    kind.value = "overleaf";
+    kind.dispatchEvent(new Event("change"));
+    expect(name.closest<HTMLElement>(".y-repo-field")!.hidden).toBe(false);
+    type(m.querySelector<HTMLInputElement>("input[aria-label='Repository address']")!, "https://git.overleaf.com/abc");
+    type(m.querySelector<HTMLInputElement>("input[aria-label='Access token']")!, "olp_x");
+    type(name, "Thesis: Ch. 2!");
+    expect(name.closest(".y-repo-field")!.textContent).toContain("overleaf/thesis-ch-2");
+    button(m, "Add project").click();
+    await waitFor(() => sent.find((s) => s.type === "overleafAdd"));
+    expect(sent.find((s) => s.type === "overleafAdd")!.data).toEqual({ url: "https://git.overleaf.com/abc", name: "Thesis: Ch. 2!", token: "olp_x" });
+    await ol;
+    expect(overleafSlug("--Ä b--")).toBe("b");
   });
 });
 
