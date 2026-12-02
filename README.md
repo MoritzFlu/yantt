@@ -37,6 +37,15 @@ want, nothing else.
   "Git: Add Repository…" clones any git repository into the notes folder and lets
   you check out only some of its top-level folders; "Git: Edit Folder Selection…"
   changes that later and never drops a folder that holds local files.
+  Each repository has a metadata level: full (frontmatter, task ids and task
+  fields), minimal (only what you write yourself) or off (none); the default is
+  full for the backup, minimal for shared repositories and off for Overleaf.
+  "Git: Edit Repository…" changes the mode, the level and the folder (the folder
+  moves with its open notes); an Overleaf project can get a name for its folder
+  `overleaf/<name>`; "Git: Strip YANTT Metadata…" previews and then removes the
+  app's own keys from a repository's notes, keeping task ids a link points at.
+  Creation dates estimated from git history show with `~`. The backup's status,
+  conflicts and actions are in Settings → Git.
 - Every change says who made it: a note an agent, git or another program changed
   is marked in the editor and listed in the Changes panel with the first changed
   line, so you see what happened while you were away.
