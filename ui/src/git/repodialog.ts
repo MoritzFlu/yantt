@@ -220,24 +220,33 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
       destField.hidden = ol;
       nameField.hidden = !ol;
     };
-    // The core names the folder (`overleaf/<slug>`); the latest answer wins.
+    // The core names the folder (`overleaf/<slug>`); the latest answer wins. A
+    // name counts as valid only once the core has accepted it.
     let asked = 0;
     let nameOk = true;
     const showFolder = async (): Promise<void> => {
       const n = ++asked;
       const typed = name.value;
       let folder: string | null = null;
+      let failed = false;
+      nameOk = !typed.trim();
       if (typed.trim()) {
         try {
           const r = await dispatch({ type: "overleafFolder", data: { name: typed } });
           if (r.type === "overleafFolder") folder = r.data.folder;
         } catch {
-          return;
+          failed = true;
         }
       }
       if (n !== asked) return;
       nameOk = !typed.trim() || folder !== null;
-      nameField.querySelector(".y-git-note")!.textContent = folder ? `Goes into ${folder}.` : typed.trim() ? "The name needs a letter or digit." : "Goes into overleaf/<project id> unless you name it.";
+      nameField.querySelector(".y-git-note")!.textContent = failed
+        ? "The name could not be checked."
+        : folder
+          ? `Goes into ${folder}.`
+          : typed.trim()
+            ? "The name needs a letter or digit."
+            : "Goes into overleaf/<project id> unless you name it.";
     };
     name.addEventListener("input", () => void showFolder());
     name.addEventListener("input", sync);
@@ -249,12 +258,16 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
     body.append(field("Kind", kind), field("Repository address", url), tokenField, destField, nameField, err);
     let everything!: HTMLButtonElement;
     let choose!: HTMLButtonElement;
-    const finish = (close: () => void, everythingWanted: boolean): void => {
+    const finish = async (close: () => void, everythingWanted: boolean): Promise<void> => {
       const u = url.value.trim();
       if (!u) return showError(err, "Enter the address of the repository."), url.focus();
       const overleaf = kind.value === "overleaf";
       if (overleaf && !token.value) return showError(err, "Overleaf needs its access token."), token.focus();
-      if (overleaf && !nameOk) return showError(err, "The name needs a letter or digit."), name.focus();
+      if (overleaf) {
+        // Checked again here: an answer may still be on its way, or have failed.
+        await showFolder();
+        if (!nameOk) return showError(err, "The name needs a letter or digit (or could not be checked)."), name.focus();
+      }
       if (!overleaf && !dest.value.trim()) return showError(err, "Say which folder the repository goes into."), dest.focus();
       close();
       resolve({ url: u, dest: dest.value.trim(), token: token.value, overleaf, name: name.value.trim(), everything: everythingWanted });
@@ -265,8 +278,8 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
       body,
       actions: [
         { label: "Cancel", run: (c) => (c(), resolve(null)) },
-        { label: "Clone everything", run: (c) => finish(c, true) },
-        { label: "Choose folders…", primary: true, run: (c) => finish(c, false) },
+        { label: "Clone everything", run: (c) => void finish(c, true) },
+        { label: "Choose folders…", primary: true, run: (c) => void finish(c, false) },
       ],
     });
     // The buttons that the Overleaf variant relabels or hides.

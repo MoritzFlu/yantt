@@ -207,6 +207,51 @@ describe("Git: Add Repository", () => {
     expect(sent.find((s) => s.type === "overleafAdd")!.data).toEqual({ url: "https://git.overleaf.com/abc", name: "Thesis: Ch. 2!", token: "olp_x" });
     await ol;
   });
+  it("an Overleaf name is checked again on Add and refused while unchecked or failed", async () => {
+    const sent = core({});
+    const ol = addRepositoryFlow();
+    const m = await modal();
+    const kind = m.querySelector<HTMLSelectElement>("select[aria-label='Kind of repository']")!;
+    kind.value = "overleaf";
+    kind.dispatchEvent(new Event("change"));
+    type(m.querySelector<HTMLInputElement>("input[aria-label='Repository address']")!, "https://git.overleaf.com/abc");
+    type(m.querySelector<HTMLInputElement>("input[aria-label='Access token']")!, "olp_x");
+    const name = m.querySelector<HTMLInputElement>("input[aria-label='Project name']")!;
+    // A name with no letter or digit, Add clicked before the answer came.
+    type(name, "!!!");
+    button(m, "Add project").click();
+    await waitFor(() => m.querySelector(".y-git-error")!.textContent!.includes("letter or digit"));
+    expect(sent.some((s) => s.type === "overleafAdd")).toBe(false);
+    type(name, "Paper");
+    button(m, "Add project").click();
+    await waitFor(() => sent.find((s) => s.type === "overleafAdd"));
+    expect(sent.find((s) => s.type === "overleafAdd")!.data).toEqual({ url: "https://git.overleaf.com/abc", name: "Paper", token: "olp_x" });
+    await ol;
+  });
+
+  it("an Overleaf name whose check fails is refused", async () => {
+    const sent = core({});
+    const ol = addRepositoryFlow();
+    const m = await modal();
+    const kind = m.querySelector<HTMLSelectElement>("select[aria-label='Kind of repository']")!;
+    kind.value = "overleaf";
+    kind.dispatchEvent(new Event("change"));
+    type(m.querySelector<HTMLInputElement>("input[aria-label='Repository address']")!, "https://git.overleaf.com/abc");
+    type(m.querySelector<HTMLInputElement>("input[aria-label='Access token']")!, "olp_x");
+    setInvoke(async (_c, args) => {
+      const cmd = (args as { cmd: Sent }).cmd;
+      sent.push(cmd);
+      if (cmd.type === "overleafFolder") throw new Error("core gone");
+      return { type: "ok" };
+    });
+    const name = m.querySelector<HTMLInputElement>("input[aria-label='Project name']")!;
+    type(name, "Paper");
+    button(m, "Add project").click();
+    await waitFor(() => m.querySelector(".y-git-error")!.textContent!.includes("could not be checked"));
+    expect(sent.some((s) => s.type === "overleafAdd")).toBe(false);
+    button(m, "Cancel").click();
+    expect(await ol).toBeUndefined();
+  });
 });
 
 describe("Git: Edit Folder Selection", () => {
