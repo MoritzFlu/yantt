@@ -255,6 +255,35 @@ describe("Git: Edit Repository", () => {
     expect(sent.find((x) => x.type === "repoEdit")!.data).toEqual({ root: "repos/d", expectMode: "shared", expectMetadata: "minimal", mode: "backup", metadata: "off" });
   });
 
+  it("a new folder moves the repository first and shows a refusal in the dialog", async () => {
+    const sent: Sent[] = [];
+    let refuse = true;
+    setInvoke(async (_c, args) => {
+      const cmd = (args as { cmd: Sent }).cmd;
+      sent.push(cmd);
+      if (cmd.type === "repoMove" && refuse) throw { kind: "invalidPath", message: "taken exists already" };
+      return { type: "gitStatus", data: { repos: [] } };
+    });
+    const s = new GitStore({ status: async () => [repo({ root: "overleaf/abc", mode: "shared", kind: "overleaf", metadata: "off" })] });
+    s.set([repo({ root: "overleaf/abc", mode: "shared", kind: "overleaf", metadata: "off" })]);
+    setGitStore(s);
+    const done = editRepositoryFlow("overleaf/abc");
+    let m = await nextModal("Edit repository");
+    type(m.querySelector<HTMLInputElement>("input[aria-label='Folder in the notes folder']")!, "taken/");
+    button(m, "Apply").click();
+    await tick();
+    m = await waitFor(() => (document.querySelector(".y-git-error")?.textContent?.includes("taken exists") ? document.querySelector<HTMLElement>(".y-modal") : null));
+    refuse = false;
+    type(m.querySelector<HTMLInputElement>("input[aria-label='Folder in the notes folder']")!, "papers/x");
+    button(m, "Apply").click();
+    await done;
+    expect(sent.filter((x) => x.type === "repoMove").map((x) => x.data)).toEqual([
+      { root: "overleaf/abc", to: "taken" },
+      { root: "overleaf/abc", to: "papers/x" },
+    ]);
+    expect(sent.some((x) => x.type === "repoEdit")).toBe(false);
+  });
+
   it("an Overleaf project keeps its mode and has no folder button", async () => {
     const s = new GitStore({ status: async () => [] });
     s.set([repo({ root: "overleaf/p", mode: "shared", kind: "overleaf", metadata: "off" })]);

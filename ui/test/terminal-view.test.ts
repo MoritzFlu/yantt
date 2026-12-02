@@ -88,6 +88,25 @@ describe("terminal panel", () => {
     expect(panel.list()).toHaveLength(0);
   });
 
+  it("a moved repository is noted in running shells, not in output tabs", async () => {
+    const f = fake();
+    setTermBackend(f.b);
+    await panel.newPty();
+    const out = panel.newOutput("wc", "x\n");
+    const writes = (t: unknown): string[] => {
+      const term = (t as { term: { write(d: string): void } }).term;
+      const seen: string[] = [];
+      const orig = term.write.bind(term);
+      term.write = (d: string) => (seen.push(d), orig(d));
+      return seen;
+    };
+    const shell = writes(panel.list().find((t) => !t.readOnly));
+    const ro = writes(out);
+    emitCoreEvent({ type: "repoMoved", data: { from: "overleaf/abc", to: "papers/x" } });
+    expect(shell.join("")).toContain("overleaf/abc was moved to papers/x");
+    expect(ro).toEqual([]);
+  });
+
   it("a read-only output tab has no PTY and takes no input", async () => {
     const f = fake();
     setTermBackend(f.b);

@@ -218,6 +218,12 @@ class Tab implements TerminalTab {
     }
   }
 
+  /** One line of information from the app (not from the process), on running shells only. */
+  notice(line: string): void {
+    if (this.ended || this.readOnly) return;
+    this.term.write(`\r\n[${line}]\r\n`);
+  }
+
   markEnded(code: number | null): void {
     this.ended = true;
     setTimeout(() => {
@@ -316,6 +322,10 @@ export class TerminalPanel implements View {
     this.root = root;
     this.offTheme = onXtermTheme((t) => this.tabs.forEach((tab) => tab.applyTheme(t)));
     this.offEvents = onCoreEvent((e) => {
+      if (e.type === "repoMoved") {
+        for (const t of this.tabs) t.notice(`yantt: ${e.data.from} was moved to ${e.data.to}; a shell inside it still sees the old path`);
+        return;
+      }
       if (e.type !== "termExited") return;
       this.tabs.find((t) => t.id === e.data.id)?.markEnded(e.data.code);
     });

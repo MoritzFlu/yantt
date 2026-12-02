@@ -446,6 +446,8 @@ export async function editFoldersFlow(root: string): Promise<void> {
 
 /** What the Edit Repository dialog answers. */
 interface EditAnswer {
+  /** The folder in the notes folder (moved if it differs). */
+  folder: string;
   mode: GitMode;
   metadata: GitMetadata;
   /** Open the folder selection next. */
@@ -463,13 +465,14 @@ function askEdit(r: GitRepoState, error: string | null): Promise<EditAnswer | nu
     mode.disabled = r.kind === "overleaf";
     const metadata = metadataSelect(false);
     metadata.value = r.metadata;
+    const folder = textInput("Folder in the notes folder", r.root);
     const err = el("div", "y-git-error");
     err.setAttribute("role", "alert");
     showError(err, error);
-    body.append(field("Commit mode", mode), field("YANTT metadata", metadata, "Existing metadata stays; use Strip YANTT Metadata to remove it."), err);
+    body.append(field("Folder", folder, "Relative to the notes folder. A new folder moves the repository there; it must not exist yet."), field("Commit mode", mode), field("YANTT metadata", metadata, "Existing metadata stays; use Strip YANTT Metadata to remove it."), err);
     const answer = (close: () => void, folders: boolean): void => {
       close();
-      resolve({ mode: mode.value as GitMode, metadata: metadata.value as GitMetadata, folders });
+      resolve({ folder: folder.value.trim().replace(/^\/+|\/+$/g, ""), mode: mode.value as GitMode, metadata: metadata.value as GitMetadata, folders });
     };
     const actions = [{ label: "Cancel", run: (c: () => void) => (c(), resolve(null)) }];
     if (r.kind === "plain") actions.push({ label: "Folders…", run: (c: () => void) => answer(c, true) });
@@ -500,13 +503,26 @@ function confirmBackup(r: GitRepoState): Promise<boolean> {
  * "Git: Edit Repository…": commit mode and metadata level of a nested repository, and (plain ones) its folder
  * selection. The core writes `.notes.toml` only if it still says what the dialog showed.
  */
-export async function editRepositoryFlow(root: string): Promise<void> {
+export async function editRepositoryFlow(start: string): Promise<void> {
+  let root = start;
   let error: string | null = null;
   for (;;) {
     const r = gitStore().repos().find((x) => x.root === root);
     if (!r || root === "") return void toastError(`${root || "The notes folder"} is not a nested repository`);
     const a = await askEdit(r, error);
     if (!a) return;
+    if (a.folder !== "" && a.folder !== root) {
+      try {
+        const res = await dispatch({ type: "repoMove", data: { root, to: a.folder } });
+        if (res.type === "gitStatus") gitStore().set(res.data.repos);
+      } catch (e) {
+        error = errorText(e);
+        await gitStore().refresh().catch(() => {});
+        continue;
+      }
+      toast(`Moved ${root} to ${a.folder}`);
+      root = a.folder;
+    }
     const changed = a.mode !== r.mode || a.metadata !== r.metadata;
     if (changed) {
       if (r.mode === "shared" && a.mode === "backup" && !(await confirmBackup(r))) continue;
