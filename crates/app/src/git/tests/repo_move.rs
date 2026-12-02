@@ -244,3 +244,63 @@ fn a_failed_move_back_keeps_everything_and_names_both_folders() {
         CoreEvent::Toast { message } if message.contains("repos/m") && message.contains("q")
     )));
 }
+
+#[test]
+fn the_repositorys_runtime_state_moves_with_it() {
+    let fx = with_repo();
+    let t = std::time::Instant::now();
+    {
+        let mut st = lock(&fx.app.git.st);
+        let rt = st.repos.get_mut("repos/m").unwrap();
+        rt.last_fetch = Some(t);
+        rt.synced_for = Some(t);
+        rt.keep.insert("kept.md".into());
+    }
+    mv(&fx, "repos/m", "work/proj").unwrap();
+    let st = lock(&fx.app.git.st);
+    assert!(!st.repos.contains_key("repos/m"));
+    let rt = &st.repos["work/proj"];
+    assert_eq!(rt.spec.path, PathBuf::from("work/proj"));
+    assert_eq!((rt.last_fetch, rt.synced_for), (Some(t), Some(t)));
+    assert!(rt.keep.contains("kept.md"));
+    assert_eq!(rt.phase, Phase::Free);
+    assert_eq!(st.key_for("work/proj/top.md").as_deref(), Some("work/proj"));
+}
+
+#[test]
+fn the_watchers_own_rename_after_a_move_changes_nothing() {
+    let fx = with_repo();
+    std::fs::write(fx.vault.join("repos/m/closed.md"), "# Closed\n").unwrap();
+    let (id, _) = fx.open("repos/m/top.md");
+    mv(&fx, "repos/m", "work/proj").unwrap();
+    let logged = fx.app.changes.since(0).len();
+    fx.log.lock().unwrap().clear();
+    // What the watcher reports for the rename the move made, late.
+    let sleeper: Arc<dyn yantt_vault::settle::Sleeper> = Arc::new(yantt_vault::settle::RealSleeper);
+    crate::watch::handle(
+        &fx.app,
+        &sleeper,
+        &[
+            WatchEvent::Renamed {
+                from: fx.vault.join("repos/m"),
+                to: fx.vault.join("work/proj"),
+            },
+            WatchEvent::Changed(fx.vault.join("work/proj/closed.md")),
+        ],
+    );
+    let ev = fx.events();
+    assert!(
+        !ev.iter().any(|e| matches!(
+            e,
+            CoreEvent::DocMoved { .. }
+                | CoreEvent::DocChanged { .. }
+                | CoreEvent::DocMissing { .. }
+                | CoreEvent::Toast { .. }
+        )),
+        "{ev:?}"
+    );
+    assert_eq!(fx.app.changes.since(0).len(), logged);
+    let doc = lock(&fx.app.inner).vault.as_ref().unwrap().doc(id).unwrap();
+    assert_eq!(doc.path.as_str(), "work/proj/top.md");
+    assert!(!fx.vault.join("repos/m").exists());
+}

@@ -152,6 +152,22 @@ fn remove_made(made: &[PathBuf]) {
     }
 }
 
+/// Moves the runtime state of repository `key` to `to` and loads the new map.
+fn rekey(app: &AppState, root: &Path, backup: bool, key: &str, to: &str) {
+    let map = RepoMap::load(root, backup);
+    let mut st = lock(&app.git.st);
+    if let Some(mut rt) = st.repos.remove(key) {
+        rt.spec.path = PathBuf::from(to);
+        // A status read of the old folder in between failed; it says nothing.
+        rt.error = None;
+        st.repos.insert(to.to_owned(), rt);
+    }
+    match map {
+        Ok(m) => st.map = Some(m),
+        Err(e) => eprintln!("yantt: cannot reload .notes.toml after the move: {e}"),
+    }
+}
+
 /// Moves repository `key` to `to` (see the module documentation).
 pub(super) fn repo_move(app: &AppState, key: &str, to: &str) -> Result<Reply, UiError> {
     let root =
@@ -353,6 +369,10 @@ pub(super) fn repo_move(app: &AppState, key: &str, to: &str) -> Result<Reply, Ui
         }
     }
     drop(g);
+    // The repository's runtime state (fetch and backup times, kept files) follows
+    // under its new key before the lock is released, so a status refresh or a git
+    // command never runs against the old key once the folder has moved.
+    rekey(app, &root, backup, key, &to);
     drop(_op);
 
     {
