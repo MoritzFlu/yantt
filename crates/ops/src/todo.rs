@@ -18,11 +18,17 @@
 //! id, or by line while the file still has the expected hash. The block id is added
 //! on the first edit. Moving between groups inserts into the target (with the id)
 //! and then deletes from the source: a failure leaves a duplicate, never a loss.
+//!
+//! Where the metadata of the task folder is not `full` (see [`crate::policy`]), no
+//! block id is added and `done::` is neither set nor removed; a move then finds the
+//! task by its text and fields, and refuses when another task has the same. Where it
+//! is `off`, an edit that would change the inline fields is refused.
 
 use crate::doc::{Loaded, normalize_eol};
 use crate::edit::load_expect;
 use crate::error::OpsError;
-use crate::{OpsCtx, Request, Response, Writes};
+use crate::policy::off_error;
+use crate::{Metadata, OpsCtx, Request, Response, Writes};
 use std::sync::atomic::{AtomicU64, Ordering};
 use yantt_core_types::{
     CivilDate, ContentHash, TodoCategory, TodoRef, TodoRemoved, TodoSettings, TodoStatus,
@@ -83,15 +89,15 @@ pub(crate) fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Respons
         } => {
             let st = status_named(&s, &status)?.clone();
             let today = today(ctx);
-            wrote(edit_task(ctx, &s, &target, expect, |tl| {
-                Ok(apply_status(tl, &s, &st, today))
+            wrote(edit_task(ctx, &s, &target, expect, |tl, level| {
+                Ok(apply_status(tl, &s, &st, today, level))
             }))
         }
         Request::TodoDone { target, expect } => {
             let st = s.default_status(true).clone();
             let today = today(ctx);
-            wrote(edit_task(ctx, &s, &target, expect, |tl| {
-                Ok(apply_status(tl, &s, &st, today))
+            wrote(edit_task(ctx, &s, &target, expect, |tl, level| {
+                Ok(apply_status(tl, &s, &st, today, level))
             }))
         }
         Request::TodoSchedule {
@@ -109,7 +115,7 @@ pub(crate) fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Respons
             if sched.is_none() && due.is_none() {
                 return Err(OpsError::invalid("give scheduled and/or due"));
             }
-            wrote(edit_task(ctx, &s, &target, expect, |tl| {
+            wrote(edit_task(ctx, &s, &target, expect, |tl, _| {
                 let mut changed = false;
                 for (key, v) in [("scheduled", sched), ("due", due)] {
                     let Some(v) = v else { continue };
@@ -128,7 +134,7 @@ pub(crate) fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Respons
             text,
         } => {
             let text = one_line(&text, "text")?;
-            wrote(edit_task(ctx, &s, &target, expect, |tl| {
+            wrote(edit_task(ctx, &s, &target, expect, |tl, _| {
                 let changed = tl.text != text;
                 tl.text = text;
                 Ok(changed)
@@ -450,16 +456,28 @@ fn with_block(n: &Loaded, lines: &[String], top: bool) -> (String, u32) {
     (out, line)
 }
 
-fn new_group_text(name: &str) -> String {
-    format!("---\ntype: todos\n---\n# {name}\n\n")
+/// A new group file; the frontmatter only where metadata is full.
+fn new_group_text(name: &str, level: Metadata) -> String {
+    if level == Metadata::Full {
+        format!("---\ntype: todos\n---\n# {name}\n\n")
+    } else {
+        format!("# {name}\n\n")
+    }
 }
 
 // ------------------------------------------------------------------ status logic
 
 /// Sets `st` on the line. The `[x]` mark follows the category; the `status` field is
 /// written only when it differs from the default of that mark; `done::` is set on
-/// entering a done status and removed on leaving it. `false` if nothing changes.
-fn apply_status(tl: &mut TaskLine, s: &TodoSettings, st: &TodoStatus, today: CivilDate) -> bool {
+/// entering a done status and removed on leaving it, both only where metadata is
+/// full. `false` if nothing changes.
+fn apply_status(
+    tl: &mut TaskLine,
+    s: &TodoSettings,
+    st: &TodoStatus,
+    today: CivilDate,
+    level: Metadata,
+) -> bool {
     let (cur, cur_cat) = view::status_of(s, tl.done, tl.field("status"));
     if cur == st.name {
         return false;
@@ -470,6 +488,9 @@ fn apply_status(tl: &mut TaskLine, s: &TodoSettings, st: &TodoStatus, today: Civ
         "status",
         (st.name != default.name).then_some(st.name.as_str()),
     );
+    if level != Metadata::Full {
+        return true;
+    }
     if tl.done {
         if cur_cat != TodoCategory::Done || tl.field("done").is_none() {
             tl.set_field("done", Some(&today.to_string()));
@@ -496,17 +517,21 @@ fn add<F: Fs>(
     let text = one_line(text, "text")?;
     let group = group.unwrap_or(&s.default_group);
     let path = group_path(s, group)?;
+    let level = ctx.metadata(&path);
     let today = today(ctx);
     let mut tl = TaskLine::parse("- [ ] x").expect("literal task line");
     tl.text = text;
     if let Some(name) = status {
         let st = status_named(s, name)?;
-        apply_status(&mut tl, s, st, today);
+        apply_status(&mut tl, s, st, today, level);
     }
     for (key, v) in [("scheduled", scheduled), ("due", due)] {
         if let Some(d) = v.map(|v| date_arg(v, today)).transpose()?.flatten() {
             tl.set_field(key, Some(&d.to_string()));
         }
+    }
+    if level == Metadata::Off && !tl.fields.is_empty() {
+        return Err(off_error(&path, "an inline task field"));
     }
     let line = tl.render();
     let mut last = OpsError::Stale { current: None };
@@ -545,7 +570,7 @@ fn append_once<F: Fs>(
             if let Some(c) = name.get_mut(..1) {
                 c.make_ascii_uppercase();
             }
-            let mut text = new_group_text(&name);
+            let mut text = new_group_text(&name, ctx.metadata(path));
             let at = u32::try_from(text.matches('\n').count()).unwrap_or(0) + 1;
             text.push_str(line);
             text.push('\n');
@@ -566,19 +591,24 @@ fn edit_task<F: Fs>(
     s: &TodoSettings,
     r: &TodoRef,
     expect: ContentHash,
-    f: impl FnOnce(&mut TaskLine) -> Result<bool, OpsError>,
+    f: impl FnOnce(&mut TaskLine, Metadata) -> Result<bool, OpsError>,
 ) -> Result<TodoWrite, OpsError> {
     let path = resolve_path(ctx, s, r)?;
+    let level = ctx.metadata(&path);
     let n = load_expect(ctx, &path, expect)?;
     let line = locate(&n, r, &Find::Exact)?;
     let (a, ce, _) = bounds(&n, line);
     let orig = &n.text()[a..ce];
     let mut tl = TaskLine::parse(orig)
         .ok_or_else(|| OpsError::invalid(format!("line {line} is not a task")))?;
-    if !f(&mut tl)? {
+    let orig_fields = tl.fields.clone();
+    if !f(&mut tl, level)? {
         return Ok(written(&path, n.hash, line, tl.id, false));
     }
-    if tl.id.is_none() {
+    if level == Metadata::Off && tl.fields != orig_fields {
+        return Err(off_error(&path, "an inline task field"));
+    }
+    if tl.id.is_none() && level == Metadata::Full {
         let taken = ids_of(&n);
         tl.id = Some(new_id(&format!("{}:{line}", path.as_str()), &|c| {
             taken.contains(&c)
@@ -722,9 +752,33 @@ fn move_task<F: Fs>(
         OpsError::NotFound { .. } => OpsError::not_found(format!("no group {group:?}")),
         e => e,
     })?;
+    // Ids are added only where both groups have full metadata; else the task is
+    // found by its text and fields, which must then be unique on both sides.
+    let use_ids =
+        ctx.metadata(&from_path) == Metadata::Full && ctx.metadata(&to_path) == Metadata::Full;
+    if head.id.is_none() && !use_ids {
+        let key = ContentHash::of(identity(&head.text, &head.fields).as_bytes());
+        let same = |n: &Loaded| {
+            n.facts
+                .tasks
+                .iter()
+                .filter(|t| t.top_level() && key_of(t) == key)
+                .count()
+        };
+        if same(&src) > 1 {
+            return Err(OpsError::Conflict {
+                msg: "another task in this group has the same text and fields".into(),
+            });
+        }
+        if same(&tgt0) > 0 {
+            return Err(OpsError::Conflict {
+                msg: format!("{group} already has a task with the same text and fields"),
+            });
+        }
+    }
     // 0. A task without an id gets one in the source first (CAS), so that every later
     // step, and a retry after a crash, finds the task by id on both sides.
-    if head.id.is_none() {
+    if head.id.is_none() && use_ids {
         let (a, b) = (ids_of(&src), ids_of(&tgt0));
         let id = new_id(&format!("{}:{line}", from_path.as_str()), &|c| {
             a.contains(&c) || b.contains(&c)
@@ -747,8 +801,7 @@ fn move_task<F: Fs>(
     }
     let orig_head = head.clone();
     let orig_rest: Vec<String> = block_lines(&src, line, end).split_off(1);
-    let id = head.id.clone().unwrap_or_default();
-    head.id = Some(id.clone());
+    let id = head.id.clone();
     let mut lines = vec![head.render()];
     lines.extend(orig_rest.iter().cloned());
 
@@ -756,9 +809,22 @@ fn move_task<F: Fs>(
     let mut inserted = None;
     for _ in 0..RETRIES {
         let t = ctx.load(&to_path)?;
-        if let Some(x) = t.facts.tasks.iter().find(|x| x.id.as_deref() == Some(&id)) {
+        if let Some(x) = t.facts.tasks.iter().find(|x| id.is_some() && x.id == id) {
             inserted = Some((t.hash, x.line));
             break;
+        }
+        if id.is_none() && t.hash != tgt0.hash {
+            // Changed since the check above: check again that the text is unique.
+            let key = ContentHash::of(identity(&head.text, &head.fields).as_bytes());
+            if t.facts
+                .tasks
+                .iter()
+                .any(|x| x.top_level() && key_of(x) == key)
+            {
+                return Err(OpsError::Conflict {
+                    msg: format!("{group} already has a task with the same text and fields"),
+                });
+            }
         }
         let (text, at) = with_block(&t, &lines, top);
         match write_text(ctx, &to_path, &t, &text) {
@@ -780,7 +846,7 @@ fn move_task<F: Fs>(
     let dup = || OpsError::Duplicate {
         group: group.to_owned(),
         path: to_path.as_str().to_owned(),
-        id: id.clone(),
+        id: id.clone().unwrap_or_default(),
     };
     for _ in 0..2 {
         let cur = ctx.load(&from_path).map_err(|_| dup())?;
@@ -809,7 +875,7 @@ fn move_task<F: Fs>(
                     path: to_path.clone(),
                     hash: to_hash,
                     line: to_line,
-                    id: Some(id),
+                    id,
                     changed: true,
                     written: vec![to_path, from_path],
                     removed: vec![],
@@ -834,7 +900,7 @@ fn group_create<F: Fs>(
     let id = slugify(&name)
         .ok_or_else(|| OpsError::invalid("the name needs at least one letter or digit"))?;
     let path = group_path(s, &id)?;
-    let text = new_group_text(&name);
+    let text = new_group_text(&name, ctx.metadata(&path));
     let mut w = Writes::default();
     let r = w.write(ctx, &path, None, text.as_bytes());
     w.settle(ctx);
