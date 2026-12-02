@@ -38,12 +38,29 @@ pub fn replace_notes(root: &Path, old: &str, new: &str) -> Result<(), VcsError> 
     std::fs::rename(&tmp, &file)?;
     if let Err(e) = RepoMap::load(root, false) {
         // Never leave a broken configuration behind.
-        if old.is_empty() {
-            let _ = std::fs::remove_file(&file);
-        } else {
-            std::fs::write(&file, old)?;
-        }
+        roll_back(root, old, new)?;
         return Err(e);
+    }
+    Ok(())
+}
+
+/// Puts `old` back in place of `new` (no file for an empty `old`), through a temp
+/// file and a rename, and only if the file still holds `new`: a change someone
+/// made meanwhile is left alone and reported.
+fn roll_back(root: &Path, old: &str, new: &str) -> Result<(), VcsError> {
+    let file = root.join(".notes.toml");
+    if read_notes(&file)? != new {
+        return Err(cfg(
+            ".notes.toml did not load after the edit and was changed by someone else \
+             meanwhile; it was left as it is",
+        ));
+    }
+    if old.is_empty() {
+        std::fs::remove_file(&file)?;
+    } else {
+        let tmp = root.join(".notes.toml.yantt-tmp");
+        std::fs::write(&tmp, old)?;
+        std::fs::rename(&tmp, &file)?;
     }
     Ok(())
 }
@@ -137,5 +154,19 @@ mod tests {
             std::fs::read_to_string(vault.join(".notes.toml")).unwrap(),
             "# new\n"
         );
+    }
+
+    #[test]
+    fn a_roll_back_leaves_a_file_changed_meanwhile_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(".notes.toml");
+        std::fs::write(&file, "theirs\n").unwrap();
+        let e = roll_back(d.path(), "old\n", "new\n").unwrap_err();
+        assert!(e.to_string().contains("left as it is"), "{e}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n");
+        std::fs::write(&file, "new\n").unwrap();
+        roll_back(d.path(), "old\n", "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
+        assert!(!d.path().join(".notes.toml.yantt-tmp").exists());
     }
 }
