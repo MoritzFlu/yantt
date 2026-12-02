@@ -40,7 +40,7 @@ Full reference: `docs/agents.md` in the yantt repo (`/home/harry/Git/yantt`).
   - `off`: writes that add frontmatter or task fields (`set-meta`, `replace` adding frontmatter, `capture --type/--topic`, task fields via `todo`) fail with exit 6 "YANTT metadata is off in this repository". Do not work around it by writing the text yourself.
 - Removing existing YANTT metadata is the app's "Git: Strip YANTT Metadata…" (no CLI command); ask the user.
 - A `[[repo]]` entry whose folder has no `.git` is skipped by `yantt git`.
-- `yantt git status [--repo PATH]` is read-only and safe; `git commit|pull|push` and `overleaf push` are writes: ask first.
+- `yantt git status` (always all repos) is read-only and safe; `git commit|pull|push` and `overleaf push` are writes: ask first.
 
 ## Reading cheaply
 
