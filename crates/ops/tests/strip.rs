@@ -229,3 +229,15 @@ fn referenced_ids_are_kept_and_named_in_the_preview() {
         "- [ ] linked ^t-aaaaaa\n- [ ] free\n- [ ] self ^t-cccccc\n\nSee [[#^t-cccccc]].\n"
     );
 }
+
+#[test]
+fn a_block_with_only_a_comment_left_stays() {
+    assert_eq!(
+        strip_one("---\ntype: note\n# mine\n---\nx\n", ALL),
+        "---\n# mine\n---\nx\n"
+    );
+    assert_eq!(
+        strip_one("---\r\ncreated: 2026-01-02\r\n---\r\n\r\nx\r\n", ALL),
+        "x\r\n"
+    );
+}

@@ -27,7 +27,7 @@
 use crate::doc::{Loaded, normalize_eol};
 use crate::edit::load_expect;
 use crate::error::OpsError;
-use crate::policy::off_error;
+use crate::policy::{keys, off_error};
 use crate::{Metadata, OpsCtx, Request, Response, Writes};
 use std::sync::atomic::{AtomicU64, Ordering};
 use yantt_core_types::{
@@ -117,7 +117,7 @@ pub(crate) fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Respons
             }
             wrote(edit_task(ctx, &s, &target, expect, |tl, _| {
                 let mut changed = false;
-                for (key, v) in [("scheduled", sched), ("due", due)] {
+                for (key, v) in [(keys::SCHEDULED, sched), (keys::DUE, due)] {
                     let Some(v) = v else { continue };
                     let new = v.map(|d| d.to_string());
                     if tl.field(key) != new.as_deref() {
@@ -276,7 +276,7 @@ fn new_id(seed: &str, taken: &dyn Fn(&str) -> bool) -> String {
         let h = ContentHash::of(format!("{seed}|{nanos}|{n}|{}", std::process::id()).as_bytes());
         let hex = h.to_hex();
         let mut bits = u32::from_str_radix(&hex[..8], 16).unwrap_or(0);
-        let mut id = String::from("t-");
+        let mut id = String::from(keys::TASK_ID_PREFIX);
         for _ in 0..6 {
             id.push(char::from(ALPHABET[(bits & 31) as usize]));
             bits >>= 5;
@@ -478,25 +478,25 @@ fn apply_status(
     today: CivilDate,
     level: Metadata,
 ) -> bool {
-    let (cur, cur_cat) = view::status_of(s, tl.done, tl.field("status"));
+    let (cur, cur_cat) = view::status_of(s, tl.done, tl.field(keys::STATUS));
     if cur == st.name {
         return false;
     }
     tl.done = st.category == TodoCategory::Done;
     let default = s.default_status(tl.done);
     tl.set_field(
-        "status",
+        keys::STATUS,
         (st.name != default.name).then_some(st.name.as_str()),
     );
     if level != Metadata::Full {
         return true;
     }
     if tl.done {
-        if cur_cat != TodoCategory::Done || tl.field("done").is_none() {
-            tl.set_field("done", Some(&today.to_string()));
+        if cur_cat != TodoCategory::Done || tl.field(keys::DONE).is_none() {
+            tl.set_field(keys::DONE, Some(&today.to_string()));
         }
     } else {
-        tl.set_field("done", None);
+        tl.set_field(keys::DONE, None);
     }
     true
 }
@@ -525,7 +525,7 @@ fn add<F: Fs>(
         let st = status_named(s, name)?;
         apply_status(&mut tl, s, st, today, level);
     }
-    for (key, v) in [("scheduled", scheduled), ("due", due)] {
+    for (key, v) in [(keys::SCHEDULED, scheduled), (keys::DUE, due)] {
         if let Some(d) = v.map(|v| date_arg(v, today)).transpose()?.flatten() {
             tl.set_field(key, Some(&d.to_string()));
         }

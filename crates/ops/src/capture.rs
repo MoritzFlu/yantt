@@ -4,7 +4,7 @@ use crate::clock::Civil;
 use crate::doc::normalize_eol;
 use crate::error::OpsError;
 use crate::meta::{MetaValue, set_meta_text};
-use crate::policy::{check_frontmatter, off_error};
+use crate::policy::{check_frontmatter, keys, off_error};
 use crate::{Metadata, OpsCtx, Response, Writes};
 use yantt_core_types::{VaultPath, detect};
 use yantt_index::note::ParsedNote;
@@ -211,20 +211,25 @@ pub(crate) fn capture<F: Fs>(
         }
     }
     if let Some(t) = type_ {
-        text = set_meta_text(&text, eol, "type", Some(&MetaValue::Str(t.to_owned())))?;
+        text = set_meta_text(&text, eol, keys::TYPE, Some(&MetaValue::Str(t.to_owned())))?;
     }
     if let Some(ts) = topics {
-        text = set_meta_text(&text, eol, "topics", Some(&MetaValue::List(ts.to_vec())))?;
+        text = set_meta_text(
+            &text,
+            eol,
+            keys::TOPICS,
+            Some(&MetaValue::List(ts.to_vec())),
+        )?;
     }
     // Only where metadata is full: the type and the creation date nobody asked for.
     let meta = ParsedNote::new(VaultPath::from_rel("x.md")?, &text)
         .frontmatter
         .meta;
     if level == Metadata::Full && meta.type_.is_none() {
-        text = set_meta_text(&text, eol, "type", Some(&MetaValue::Str("note".into())))?;
+        text = set_meta_text(&text, eol, keys::TYPE, Some(&MetaValue::Str("note".into())))?;
     }
     if level == Metadata::Full && meta.created.is_none() {
-        text = set_meta_text(&text, eol, "created", Some(&MetaValue::Str(now.date())))?;
+        text = set_meta_text(&text, eol, keys::CREATED, Some(&MetaValue::Str(now.date())))?;
     }
     check_frontmatter(ctx, &inbox, None, &text)?;
     let bytes = text.into_bytes();

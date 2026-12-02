@@ -264,6 +264,12 @@ fn locate(text: &str) -> Option<(Range<usize>, Range<usize>)> {
     None
 }
 
+/// The byte range of the YAML between the delimiters of `text`'s frontmatter.
+#[must_use]
+pub fn yaml_range(text: &str) -> Option<Range<usize>> {
+    locate(text).map(|(_, inner)| inner)
+}
+
 /// Parses the frontmatter of `text` (BOM allowed). Never panics.
 pub fn parse(text: &str) -> Frontmatter {
     let Some((range, inner)) = locate(text) else {

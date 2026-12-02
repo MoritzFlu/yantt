@@ -14,6 +14,40 @@ use yantt_config::notes::Metadata;
 use yantt_core_types::VaultPath;
 use yantt_vault::fs::Fs;
 
+/// The metadata the app writes on its own, named once for the writers and for
+/// "Strip YANTT metadata".
+pub mod keys {
+    /// Frontmatter: creation date.
+    pub const CREATED: &str = "created";
+    /// Frontmatter: note type.
+    pub const TYPE: &str = "type";
+    /// Frontmatter: topics.
+    pub const TOPICS: &str = "topics";
+    /// The frontmatter keys the app writes.
+    pub const FRONTMATTER: [&str; 3] = [CREATED, TYPE, TOPICS];
+    /// Task field: status other than the default.
+    pub const STATUS: &str = "status";
+    /// Task field: scheduled date.
+    pub const SCHEDULED: &str = "scheduled";
+    /// Task field: due date.
+    pub const DUE: &str = "due";
+    /// Task field: completion date.
+    pub const DONE: &str = "done";
+    /// The inline task fields the app writes.
+    pub const TASK_FIELDS: [&str; 4] = [STATUS, SCHEDULED, DUE, DONE];
+    /// Start of the app's task block ids (`t-` and six base32 letters).
+    pub const TASK_ID_PREFIX: &str = "t-";
+}
+
+/// Whether vault path `path` is `dir` or inside it (`""`: the root contains all).
+#[must_use]
+pub fn is_under(path: &str, dir: &str) -> bool {
+    dir.is_empty()
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|t| t.is_empty() || t.starts_with('/'))
+}
+
 /// The metadata levels of a vault (the default has no repositories: `full`
 /// everywhere).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -63,11 +97,7 @@ impl Policy {
         let p = path.as_str();
         self.repos
             .iter()
-            .filter(|(r, _)| {
-                !r.is_empty()
-                    && p.strip_prefix(r.as_str())
-                        .is_some_and(|t| t.is_empty() || t.starts_with('/'))
-            })
+            .filter(|(r, _)| !r.is_empty() && is_under(p, r))
             .max_by_key(|(r, _)| r.len())
             .map_or(Metadata::Full, |(_, m)| *m)
     }

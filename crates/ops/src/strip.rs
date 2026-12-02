@@ -10,6 +10,7 @@ use crate::doc::Loaded;
 use crate::edit::{commit, load_expect};
 use crate::error::OpsError;
 use crate::meta::set_meta_text;
+use crate::policy::{is_under, keys};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use yantt_core_types::{ContentHash, StripFile, StripKinds, StripLine, VaultPath};
@@ -17,11 +18,6 @@ use yantt_index::IndexSnap;
 use yantt_index::extract::TaskLine;
 use yantt_index::frontmatter;
 use yantt_vault::fs::Fs;
-
-/// The frontmatter keys the app writes.
-pub const FRONTMATTER_KEYS: [&str; 3] = ["created", "type", "topics"];
-/// The inline task fields the app writes.
-pub const TASK_FIELDS: [&str; 4] = ["status", "scheduled", "due", "done"];
 
 /// Block ids (without `^`) that a wiki-link, embed or Markdown link points at, with
 /// the notes that do. Ids are unique per vault, so the target is not resolved.
@@ -65,7 +61,7 @@ fn removals(body: &str, kinds: StripKinds, refs: &Refs) -> Vec<Range<usize>> {
     let mut end = trim(body.len());
     if let Some(id) = &t.id {
         let i = end - id.len() - 1;
-        if kinds.ids && id.starts_with("t-") && !refs.contains_key(id.as_str()) {
+        if kinds.ids && id.starts_with(keys::TASK_ID_PREFIX) && !refs.contains_key(id.as_str()) {
             found.push(i..end);
         }
         end = trim(i);
@@ -75,7 +71,7 @@ fn removals(body: &str, kinds: StripKinds, refs: &Refs) -> Vec<Range<usize>> {
         let Some(open) = body[start..end].rfind('[').map(|o| start + o) else {
             break;
         };
-        if kinds.fields && TASK_FIELDS.contains(&k.as_str()) {
+        if kinds.fields && keys::TASK_FIELDS.contains(&k.as_str()) {
             found.push(open..end);
         }
         end = trim(open);
@@ -122,25 +118,23 @@ fn strip_text(n: &Loaded, kinds: StripKinds, refs: &Refs) -> Result<String, OpsE
         text = out;
     }
     if kinds.frontmatter {
-        for k in FRONTMATTER_KEYS {
+        for k in keys::FRONTMATTER {
             text = set_meta_text(&text, eol, k, None)?;
         }
         let fm = frontmatter::parse(&text);
-        if let Some(r) = fm.range {
-            let inner_empty = text[r.clone()]
-                .lines()
-                .filter(|l| l.trim() != "---" && !l.trim().is_empty())
-                .count()
-                == 0;
-            if inner_empty && fm.error.is_none() {
-                let rest = &text[r.end..];
-                // The blank line a template puts after the block goes with it.
-                let rest = rest
-                    .strip_prefix("\r\n")
-                    .or_else(|| rest.strip_prefix('\n'))
-                    .unwrap_or(rest);
-                text = format!("{}{rest}", &text[..r.start]);
-            }
+        // Empty: nothing but white space between the delimiters (a comment counts).
+        let empty = frontmatter::yaml_range(&text).is_some_and(|y| text[y].trim().is_empty());
+        if let Some(r) = fm.range
+            && empty
+            && fm.error.is_none()
+        {
+            let rest = &text[r.end..];
+            // The blank line a template puts after the block goes with it.
+            let rest = rest
+                .strip_prefix("\r\n")
+                .or_else(|| rest.strip_prefix('\n'))
+                .unwrap_or(rest);
+            text = format!("{}{rest}", &text[..r.start]);
         }
     }
     Ok(text)
@@ -175,10 +169,6 @@ fn diff_lines(old: &str, new: &str) -> Vec<StripLine> {
     out
 }
 
-fn in_scope(path: &str, scope: &str) -> bool {
-    scope.is_empty() || path == scope || path.starts_with(&format!("{scope}/"))
-}
-
 pub(crate) fn preview<F: Fs>(
     ctx: &OpsCtx<'_, F>,
     scope: &str,
@@ -191,7 +181,7 @@ pub(crate) fn preview<F: Fs>(
     let mut paths: Vec<VaultPath> = snap
         .notes
         .iter()
-        .filter(|n| in_scope(n.path.as_str(), scope))
+        .filter(|n| is_under(n.path.as_str(), scope))
         .map(|n| n.path.clone())
         .collect();
     paths.sort();
