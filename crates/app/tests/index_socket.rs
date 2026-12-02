@@ -1401,3 +1401,32 @@ fn keep_mine_is_reported_to_the_agent_by_log_and_context() {
         Some(2)
     );
 }
+
+#[test]
+fn strip_apply_names_a_note_changed_since_the_preview() {
+    let f = fx(&[("r/a.md", "---\ntype: note\n---\n# A\n")], false);
+    f.ready();
+    let vp = |s: &str| VaultPath::from_rel(s).unwrap();
+    let kinds = yantt_core_types::StripKinds {
+        frontmatter: true,
+        ids: true,
+        fields: true,
+    };
+    let old = yantt_core_types::ContentHash::of(b"---\ntype: note\n---\n# A\n");
+    std::fs::write(f.root.join("r/a.md"), "---\ntype: note\n---\n# A changed\n").unwrap();
+    let Reply::StripApplied { written, skipped } = dispatch(
+        &f.app,
+        Cmd::StripApply {
+            files: vec![yantt_core_types::StripTarget {
+                path: vp("r/a.md"),
+                expect: old,
+            }],
+            kinds,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(written.is_empty());
+    assert_eq!(skipped, ["r/a.md: changed since the preview"]);
+}

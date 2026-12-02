@@ -61,7 +61,17 @@ pub(crate) fn run_write(
     index: &Index,
     req: Request,
 ) -> Result<Response, UiError> {
-    let resp = op(host, index, req)?;
+    run_write_ops(app, host, index, req).map_err(map_ops)
+}
+
+/// [`run_write`] with the operation's own error, for callers that tell its kinds apart.
+fn run_write_ops(
+    app: &AppState,
+    host: &IndexHost,
+    index: &Index,
+    req: Request,
+) -> Result<Response, OpsError> {
+    let resp = host.run_op(index, req)?;
     // The user's own action: announced as `local`, so open notes apply it unmarked.
     crate::socket::after_write(Some(app), host, index, &resp, Some(&Caller::local()));
     Ok(resp)
@@ -242,13 +252,13 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                     expect: f.expect,
                     kinds,
                 };
-                match run_write(app, &host, &index, req) {
+                match run_write_ops(app, &host, &index, req) {
                     Ok(Response::Written { changed: true, .. }) => written.push(f.path),
                     Ok(_) => {}
-                    Err(e) if e.message.starts_with("stale") => {
+                    Err(OpsError::Stale { .. }) => {
                         skipped.push(format!("{}: changed since the preview", f.path.as_str()))
                     }
-                    Err(e) => skipped.push(format!("{}: {}", f.path.as_str(), e.message)),
+                    Err(e) => skipped.push(format!("{}: {e}", f.path.as_str())),
                 }
             }
             Ok(Reply::StripApplied { written, skipped })
