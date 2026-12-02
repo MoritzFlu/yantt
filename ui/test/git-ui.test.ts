@@ -4,7 +4,7 @@ import type { DirEntry } from "../src/gen";
 import type { GitRepoState } from "../src/gen/GitRepoState";
 import { ExplorerTree } from "../src/views/explorer";
 import { ChangesStore } from "../src/notes/changes";
-import { GitView, type GitViewDeps } from "../src/views/git";
+import { GitView, type GitScope, type GitViewDeps } from "../src/views/git";
 import { GitStore, setGitStore, upstreamName } from "../src/git/store";
 import { pillSummary } from "../src/git/text";
 import { registerGitStatusItem } from "../src/git/status";
@@ -134,7 +134,8 @@ describe("Explorer badges and dots", () => {
 });
 
 describe("Git view", () => {
-  function mk(repos: GitRepoState[], over: Partial<GitViewDeps> = {}) {
+  /** The notes folder's own repository (root "") is shown by the backup panel only; the Git tab shows the nested ones. */
+  function mk(repos: GitRepoState[], over: Partial<GitViewDeps> = {}, scope: GitScope = repos.every((r) => r.root === "") ? "backup" : "context") {
     const git = store(repos);
     const calls: string[] = [];
     const ok = (name: string) => async (...a: unknown[]): Promise<string | null> => {
@@ -153,7 +154,7 @@ describe("Git view", () => {
       abortMerge: (r) => void calls.push(`abort:${r.root}`),
       ...over,
     };
-    const view = new GitView(deps);
+    const view = new GitView(deps, scope);
     const host = document.createElement("div");
     document.body.append(host);
     view.mount(host);
@@ -230,7 +231,7 @@ describe("Git view", () => {
 
   it("backup switch: explanation, enabling, errors; hidden once backup is on", async () => {
     const { host, git, calls } = mk([], { enableBackup: async () => "the notes folder is not a git repository" });
-    expect(host.textContent).toMatch(/No git repository found/);
+    expect(host.textContent).toMatch(/not a git repository yet/);
     expect(host.textContent).toMatch(/Shared repositories are never committed or pushed automatically/);
     btnOf(host, "Set up backup (git init if needed)").click();
     await tick();
@@ -261,6 +262,37 @@ describe("Git view", () => {
     btnOf(host, "Save for this repository").click();
     await tick();
     expect(calls).toEqual(["id::Ada:ada@example.com"]);
+  });
+
+  it("the Git tab shows the Context note's repository, never the backup; a toggle shows all", () => {
+    let path: string | null = "papers/ch1.md";
+    const ctx = new Set<() => void>();
+    const { host } = mk([repo(), repo({ root: "papers", mode: "shared" }), repo({ root: "data", mode: "shared" })], {
+      contextPath: () => path,
+      onContextChange: (f) => (ctx.add(f), () => void ctx.delete(f)),
+    });
+    const roots = (): string[] => [...host.querySelectorAll<HTMLElement>(".y-git-repo")].map((e) => e.dataset.root!);
+    expect(roots()).toEqual(["papers"]);
+    expect(host.querySelector(".y-git-backup")).toBeNull();
+    btnOf(host, "Show all repositories (2)").click();
+    expect(roots()).toEqual(["papers", "data"]);
+    btnOf(host, "Show only this note's repository").click();
+    // A note of the notes folder itself: no repository, a way to all of them.
+    path = "inbox.md";
+    ctx.forEach((f) => f());
+    expect(roots()).toEqual([]);
+    expect(host.textContent).toMatch(/This note is not in a repository/);
+    expect(btnOf(host, "Show all repositories (2)")).toBeTruthy();
+    // Nothing open: every nested repository.
+    path = null;
+    ctx.forEach((f) => f());
+    expect(roots()).toEqual(["papers", "data"]);
+  });
+
+  it("the backup panel shows only the notes folder's repository", () => {
+    const { host } = mk([repo(), repo({ root: "papers", mode: "shared" })], {}, "backup");
+    expect([...host.querySelectorAll<HTMLElement>(".y-git-repo")].map((e) => e.dataset.root)).toEqual([""]);
+    expect(host.querySelector(".y-git-backup")).not.toBeNull();
   });
 
   it("the remote address is set from the backup section", async () => {

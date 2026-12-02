@@ -1,5 +1,5 @@
 import "../styles/git.css";
-import { mountContextHeader, type ContextHeader } from "./context-header";
+import { contextPath, mountContextHeader, onContextChange, type ContextHeader } from "./context-header";
 import type { GitFile } from "../gen/GitFile";
 import type { GitRepoState } from "../gen/GitRepoState";
 import { views, type View } from "../registry";
@@ -24,7 +24,16 @@ export interface GitViewDeps {
   setIdentity?(root: string, name: string, email: string): Promise<string | null>;
   completeMerge(repo: GitRepoState): Promise<void> | void;
   abortMerge(repo: GitRepoState): void;
+  /** The note the Context tabs refer to (null: none) and its change events. */
+  contextPath?(): string | null;
+  onContextChange?(f: () => void): () => void;
 }
+
+/**
+ * What a Git view shows: "context" (the Git tab) the nested repository of the Context note (or all of them),
+ * never the notes folder's own backup; "backup" (Settings → Git) only that backup with its switch and remote.
+ */
+export type GitScope = "context" | "backup";
 
 const defaultDeps: GitViewDeps = {
   store: gitStore,
@@ -38,6 +47,8 @@ const defaultDeps: GitViewDeps = {
   setIdentity: actions.gitSetIdentity,
   completeMerge,
   abortMerge: (r) => abortMerge(r),
+  contextPath,
+  onContextChange,
 };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
@@ -225,10 +236,19 @@ export class GitView implements View {
   private remoteRow = el("div", "y-git-actions");
   private remoteIn = el("input", "y-git-field");
   private empty = el("div", "y-git-note", "No git repository found in this vault.");
+  /** Context scope: the note's own repository is not narrowed down to. */
+  private showAll = false;
+  private readonly scopeRow = el("div", "y-git-scope");
+  private readonly scopeNote = el("span", "y-git-note");
+  private readonly scopeBtn = el("button", "y-git-link");
+  private offContext: (() => void) | null = null;
 
   private header: ContextHeader | null = null;
 
-  constructor(private readonly deps: GitViewDeps = defaultDeps) {}
+  constructor(
+    private readonly deps: GitViewDeps = defaultDeps,
+    private readonly scope: GitScope = "context",
+  ) {}
 
   mount(host: HTMLElement): void {
     const root = el("div", "y-git");
@@ -242,9 +262,21 @@ export class GitView implements View {
     });
     this.remoteRow.append(this.remoteIn, button("Set remote", "Point origin at this address; the first push then sets the upstream", () => void this.setRemote()));
     this.backup.append(el("div", "y-git-head", "Vault backup"), this.backupNote, this.backupBtn, this.remoteRow, this.backupError);
-    root.append(this.list, this.backup);
+    this.scopeBtn.type = "button";
+    this.scopeBtn.addEventListener("click", () => {
+      this.showAll = !this.showAll;
+      this.render();
+    });
+    this.scopeRow.append(this.scopeNote, this.scopeBtn);
+    if (this.scope === "backup") {
+      this.empty.textContent = "The notes folder is not a git repository yet.";
+      root.append(this.list, this.backup);
+    } else root.append(this.scopeRow, this.list);
     host.appendChild(root);
-    this.header = mountContextHeader(host);
+    if (this.scope === "context") {
+      this.header = mountContextHeader(host);
+      this.offContext = this.deps.onContextChange?.(() => this.render()) ?? null;
+    }
     const store = this.deps.store();
     this.off = store.subscribe(() => this.render());
     this.render();
@@ -256,6 +288,8 @@ export class GitView implements View {
     this.header = null;
     this.off?.();
     this.off = null;
+    this.offContext?.();
+    this.offContext = null;
     this.root?.remove();
     this.root = null;
   }
@@ -288,9 +322,29 @@ export class GitView implements View {
     }
   }
 
+  /** The repositories to show, and why the list is narrowed (null: it is not). */
+  private shown(): { repos: GitRepoState[]; nested: number; narrowed: string | null } {
+    const store = this.deps.store();
+    const all = store.repos();
+    if (this.scope === "backup") return { repos: all.filter((r) => r.root === ""), nested: 0, narrowed: null };
+    const nested = all.filter((r) => r.root !== "");
+    const path = this.deps.contextPath?.() ?? null;
+    if (this.showAll || path === null) return { repos: nested, nested: nested.length, narrowed: null };
+    const mine = store.locate(path)?.repo;
+    if (mine && mine.root !== "") return { repos: [mine], nested: nested.length, narrowed: `Repository of ${path.slice(path.lastIndexOf("/") + 1)}.` };
+    return { repos: [], nested: nested.length, narrowed: "This note is not in a repository." };
+  }
+
   private render(): void {
     if (!this.root) return;
-    const repos = this.deps.store().repos();
+    const { repos, nested, narrowed } = this.shown();
+    if (this.scope === "context") {
+      const path = this.deps.contextPath?.() ?? null;
+      this.scopeRow.hidden = path === null || nested === 0;
+      this.scopeNote.textContent = this.showAll ? "All repositories." : (narrowed ?? "");
+      this.scopeBtn.textContent = this.showAll ? "Show only this note's repository" : `Show all repositories (${nested})`;
+      this.empty.textContent = nested === 0 ? "No repositories in this notes folder. The notes folder's own backup is in Settings → Git." : "";
+    }
     const keep = new Set(repos.map((r) => r.root));
     for (const [k, s] of this.sections) {
       if (!keep.has(k)) {
@@ -306,7 +360,8 @@ export class GitView implements View {
       }
       s.update(r);
     }
-    this.list.replaceChildren(...(repos.length ? repos.map((r) => this.sections.get(r.root)!.el) : [this.empty]));
+    this.list.replaceChildren(...(repos.length ? repos.map((r) => this.sections.get(r.root)!.el) : this.empty.textContent ? [this.empty] : []));
+    if (this.scope !== "backup") return;
     const v = repos.find((r) => r.root === "");
     const on = v?.mode === "backup" && v.kind === "plain";
     this.backupBtn.hidden = on;
@@ -318,6 +373,13 @@ export class GitView implements View {
         ? "Backup is off for the notes folder. Turn it on to commit it after 5 minutes idle and push it to its remote. Shared repositories are never committed or pushed automatically."
         : "Backup is off. Turn it on to commit the notes folder after 5 minutes idle and push it to its remote; this also creates the git repository if there is none (you can set a remote address afterwards). Shared repositories are never committed or pushed automatically.";
   }
+}
+
+/** The notes folder's backup panel for Settings → Git; returns a dispose. */
+export function mountBackupPanel(host: HTMLElement, deps: GitViewDeps = defaultDeps): () => void {
+  const v = new GitView(deps, "backup");
+  v.mount(host);
+  return () => v.dispose();
 }
 
 export function registerGitView(deps: GitViewDeps = defaultDeps): void {

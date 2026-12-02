@@ -1,7 +1,7 @@
 import type { SettingDef } from "../../gen";
 import { dispatch } from "../../ipc";
 import { gitStore } from "../../git/store";
-import { gitEnableBackup } from "../../git/actions";
+import { mountBackupPanel } from "../git";
 import { runCommand } from "../../registry";
 import { errorText } from "../../util/error";
 import { button, h, sectionHead, type SettingsHost } from "./host";
@@ -113,29 +113,20 @@ function git(host: SettingsHost): HTMLElement {
   const root = h("div", "y-set-section");
   root.append(sectionHead("Git", "Backup commits the notes folder after a few idle minutes and pushes it."));
   const status = h("div", "y-set-info-line");
-  const result = h("div", "y-set-error");
-  result.hidden = true;
-  const enable = button("Enable backup", async () => {
-    const e = await gitEnableBackup();
-    result.textContent = e ?? "";
-    result.hidden = e === null;
-  });
   const draw = (): void => {
-    const store = gitStore();
-    const repo = store.vaultRepo();
-    if (!host.snapshot().vault) status.textContent = "Open a notes folder first.";
-    else if (!repo) status.textContent = "The notes folder is not a git repository yet.";
-    else if (repo.mode === "backup") status.textContent = `Backup is on${repo.branch ? ` (branch ${repo.branch}` : " ("}${repo.ahead ? `, ${repo.ahead} to push` : ""}${repo.behind ? `, ${repo.behind} behind` : ""}).`;
-    else status.textContent = "Backup is off for this repository.";
-    enable.hidden = !repo || repo.mode === "backup";
-    if (repo?.error) {
-      result.textContent = repo.error;
-      result.hidden = false;
-    }
+    const repo = gitStore().vaultRepo();
+    status.textContent = !host.snapshot().vault ? "Open a notes folder first." : !repo ? "" : repo.mode === "backup" ? "Backup is on." : "Backup is off for this repository.";
+    status.hidden = status.textContent === "";
   };
   host.onDispose(gitStore().subscribe(draw));
   draw();
-  root.append(status, enable, result);
+  // The notes folder's own repository: status, conflicts, commit, pull, push, merge (not in the Git tab).
+  const panel = h("div", "y-set-backup-panel");
+  root.append(status, panel);
+  if (host.snapshot().vault) {
+    const off = mountBackupPanel(panel);
+    host.onDispose(off);
+  }
   root.append(h("h3", "y-set-subtitle", "Repositories"), note("Other git repositories inside the notes folder. Add one, or choose which of its folders are checked out."));
   const repos = h("div", "y-set-repos");
   const drawRepos = (): void => {

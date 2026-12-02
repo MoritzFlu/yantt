@@ -7,6 +7,7 @@ import { showModal } from "../shell/overlay";
 import { openQuickInput } from "../shell/quickinput";
 import { toast, toastError } from "../shell/toast";
 import { gitAbortMerge, gitCompleteMerge, gitFetch, gitPull, gitPush } from "./actions";
+import { contextPath } from "../views/context-header";
 import { addRepositoryFlow, editFoldersFlow, editRepositoryFlow } from "./repodialog";
 import { enableBackupFlow } from "./setup";
 import { splitError } from "./text";
@@ -23,10 +24,13 @@ export function showGit(): void {
   panel.api.setActive();
 }
 
-/** The repository a command without an argument acts on: the one merging, else the active note's, else the vault's. */
+/**
+ * The repository a command without an argument acts on: the one merging, else the Context note's (the one the
+ * Git tab shows; it follows the pin), else the vault's.
+ */
 export function targetRepo(): GitRepoState | null {
   const s = gitStore();
-  const path = activeEditor()?.path ?? lastFocusedPath();
+  const path = contextPath() ?? activeEditor()?.path ?? lastFocusedPath();
   return s.merging(path) ?? (path ? s.locate(path)?.repo : undefined) ?? s.vaultRepo() ?? s.repos()[0] ?? null;
 }
 
