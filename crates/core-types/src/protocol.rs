@@ -384,6 +384,11 @@ pub enum Cmd {
         /// The metadata level to record (`None`: the default of the mode).
         metadata: Option<GitMetadata>,
     },
+    /// Move the folder of the nested repository `root` to `to` (vault-relative,
+    /// must not exist, same file system) and update `.notes.toml`. Open notes in
+    /// it follow (`docMoved`), then `repoMoved`. Refused while it has unsaved
+    /// notes, a merge or a git operation, or any job runs. Replies `gitStatus`.
+    RepoMove { root: String, to: String },
     /// Change the commit mode and metadata level of the nested repository `root`
     /// in `.notes.toml` (comments kept). `expectMode`/`expectMetadata` are the
     /// values the dialog showed: if the file says something else now, nothing is
@@ -1246,6 +1251,12 @@ pub enum CoreEvent {
     RepoAdded {
         job: u32,
         path: String,
+    },
+    /// The nested repository `from` is now at `to` (vault-relative); open notes
+    /// in it got `docMoved` already.
+    RepoMoved {
+        from: String,
+        to: String,
     },
     Toast {
         message: String,

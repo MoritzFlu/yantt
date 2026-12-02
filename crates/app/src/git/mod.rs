@@ -21,6 +21,7 @@ pub(crate) use created::created_dates;
 mod ops;
 mod queue;
 mod repo_cmds;
+mod repo_move;
 mod state;
 
 #[allow(unused_imports)]

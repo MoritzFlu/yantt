@@ -1554,3 +1554,5 @@ fn a_clone_prepared_for_a_cancelled_job_is_not_kept() {
     ));
     assert_eq!(fx.app.git.pending.lock().unwrap().len(), 1);
 }
+
+mod repo_move;

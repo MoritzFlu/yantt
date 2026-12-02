@@ -174,6 +174,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         | Cmd::RepoFolders { .. }
         | Cmd::RepoSetFolders { .. }
         | Cmd::RepoEdit { .. }
+        | Cmd::RepoMove { .. }
         | Cmd::GitFlushDone { .. } => {
             ensure_open(app);
             return crate::git::handle_cmd(app, cmd);
@@ -610,6 +611,7 @@ fn execute(
         | Cmd::RepoFolders { .. }
         | Cmd::RepoSetFolders { .. }
         | Cmd::RepoEdit { .. }
+        | Cmd::RepoMove { .. }
         | Cmd::GitFlushDone { .. }
         | Cmd::CiteSearch { .. }
         | Cmd::CiteInfo { .. }

@@ -56,6 +56,7 @@ pub(super) fn is_repo_cmd(cmd: &Cmd) -> bool {
             | Cmd::RepoFolders { .. }
             | Cmd::RepoSetFolders { .. }
             | Cmd::RepoEdit { .. }
+            | Cmd::RepoMove { .. }
     )
 }
 
@@ -154,6 +155,7 @@ pub(super) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         }
         Cmd::RepoFolders { root } => repo_folders(app, &normalize_name(&root)),
         Cmd::RepoSetFolders { root, folders } => set_folders(app, &normalize_name(&root), folders),
+        Cmd::RepoMove { root, to } => super::repo_move::repo_move(app, &normalize_name(&root), &to),
         Cmd::RepoEdit {
             root,
             expect_mode,
