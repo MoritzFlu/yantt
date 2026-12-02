@@ -21,6 +21,7 @@ export type { FieldError } from "./FieldError";
 export type { GitFile } from "./GitFile";
 export type { GitFlag } from "./GitFlag";
 export type { GitKind } from "./GitKind";
+export type { GitMetadata } from "./GitMetadata";
 export type { GitMode } from "./GitMode";
 export type { GitRepoState } from "./GitRepoState";
 export type { KeyBind } from "./KeyBind";

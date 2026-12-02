@@ -38,6 +38,7 @@ pub fn repo_state(
             Mode::Backup => GitMode::Backup,
             Mode::Shared => GitMode::Shared,
         },
+        metadata: spec.metadata.into(),
         kind: match spec.kind {
             yantt_vcs::Kind::Plain => GitKind::Plain,
             yantt_vcs::Kind::Overleaf => GitKind::Overleaf,

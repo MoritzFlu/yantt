@@ -143,7 +143,8 @@ function git(host: SettingsHost): HTMLElement {
     for (const r of gitStore().repos().filter((x) => x.root !== "")) {
       const row = h("div", "y-set-repo");
       const what = r.kind === "overleaf" ? "Overleaf project" : r.folders ? `folders: ${r.folders.join(", ")}` : "all folders";
-      row.append(h("span", "y-set-repo-name", r.root), h("span", "y-set-label", `${r.mode === "backup" ? "backup" : "shared"} · ${what}`));
+      row.append(h("span", "y-set-repo-name", r.root), h("span", "y-set-label", `${r.mode === "backup" ? "backup" : "shared"} · ${what}`), h("span", "y-set-label y-repo-badge", `metadata ${r.metadata}`));
+      row.append(button("Edit…", () => void import("../../git/repodialog").then((m) => m.editRepositoryFlow(r.root)), "y-set-btn y-set-repo-config"));
       if (r.kind === "plain") row.append(button("Edit folders…", () => void import("../../git/repodialog").then((m) => m.editFoldersFlow(r.root)), "y-set-btn y-set-repo-edit"));
       repos.append(row);
     }

@@ -1,4 +1,4 @@
-import type { GitMode } from "../gen";
+import type { GitMetadata, GitMode, GitRepoState } from "../gen";
 import { dispatch } from "../ipc";
 import { showModal } from "../shell/overlay";
 import { toast, toastError } from "../shell/toast";
@@ -62,6 +62,30 @@ interface Choice {
   folders: string[];
   /** Whether the user asked for a selection (otherwise: everything). */
   mode: GitMode;
+  /** null: the default of the mode. */
+  metadata: GitMetadata | null;
+}
+
+/** What each metadata level means, for the selectors and the badge. */
+export const METADATA_TEXT: Record<GitMetadata, string> = {
+  full: "Full: frontmatter in new notes, task ids and task fields",
+  minimal: "Minimal: only what you add yourself (for repositories shared with people who use other editors)",
+  off: "Off: no frontmatter or task fields at all",
+};
+
+/** The metadata selector; `withDefault` adds "Default for the mode" (value ""). */
+export function metadataSelect(withDefault: boolean): HTMLSelectElement {
+  const s = el("select", "y-git-remote y-repo-metadata");
+  s.setAttribute("aria-label", "YANTT metadata in this repository");
+  const opts: [string, string][] = withDefault ? [["", "Default: minimal for shared, full for backup"]] : [];
+  for (const m of ["full", "minimal", "off"] as GitMetadata[]) opts.push([m, METADATA_TEXT[m]]);
+  for (const [v, l] of opts) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = l;
+    s.append(o);
+  }
+  return s;
 }
 
 /** The folder list of the second step and of "Edit Folder Selection": checkboxes and a field for deeper paths. */
@@ -236,7 +260,8 @@ function askFolders(url: string, dest: string, all: string[], warning: string | 
     body.append(el("p", "", `Choose the folders of ${url} that go into ${dest}. Only these are downloaded.`));
     const picker = folderPicker(all, null);
     const mode = modeSelect();
-    body.append(picker.node, field("Commit mode", mode));
+    const metadata = metadataSelect(true);
+    body.append(picker.node, field("Commit mode", mode), field("YANTT metadata", metadata, "How much the app writes into notes: frontmatter, task ids, task fields."));
     if (warning) body.append(el("div", "y-git-note", warning));
     let primary!: HTMLButtonElement;
     const label = (): void => {
@@ -252,7 +277,7 @@ function askFolders(url: string, dest: string, all: string[], warning: string | 
       actions: [
         { label: "Cancel", run: (c) => (c(), resolve(null)) },
         { label: "Back", run: (c) => (c(), resolve("back")) },
-        { label: "Clone", primary: true, run: (c) => (c(), resolve({ folders: picker.value(), mode: mode.value as GitMode })) },
+        { label: "Clone", primary: true, run: (c) => (c(), resolve({ folders: picker.value(), mode: mode.value as GitMode, metadata: metadata.value === "" ? null : (metadata.value as GitMetadata) })) },
       ],
     });
     primary = body.closest(".y-modal")!.querySelectorAll<HTMLButtonElement>(".y-modal-actions button")[2]!;
@@ -300,6 +325,7 @@ export async function addRepositoryFlow(): Promise<void> {
     if (prepared.warning) toast(prepared.warning);
     let folders: string[] = [];
     let mode: GitMode = "shared";
+    let metadata: GitMetadata | null = null;
     if (!src.everything) {
       const c = await askFolders(src.url, src.dest, prepared.folders, prepared.warning);
       if (c === null) {
@@ -310,7 +336,7 @@ export async function addRepositoryFlow(): Promise<void> {
         await dispatch({ type: "repoDiscard", data: { prepare: prepared.prepare } }).catch(() => {});
         continue;
       }
-      ({ folders, mode } = c);
+      ({ folders, mode, metadata } = c);
     }
     // Step 2: download the files of the chosen folders and place the clone.
     let id2: number | null = null;
@@ -319,7 +345,7 @@ export async function addRepositoryFlow(): Promise<void> {
     let fail2: string | null = null;
     try {
       end = await runJob(
-        () => dispatch({ type: "repoFinish", data: { prepare: prepared.prepare, mode, folders } }),
+        () => dispatch({ type: "repoFinish", data: { prepare: prepared.prepare, mode, folders, metadata } }),
         (id) => (id2 = id),
       );
     } catch (e) {
@@ -415,5 +441,86 @@ export async function editFoldersFlow(root: string): Promise<void> {
     }
     error = failure;
     info = { ...info, selected: folders.length ? folders : null };
+  }
+}
+
+/** What the Edit Repository dialog answers. */
+interface EditAnswer {
+  mode: GitMode;
+  metadata: GitMetadata;
+  /** Open the folder selection next. */
+  folders: boolean;
+}
+
+function askEdit(r: GitRepoState, error: string | null): Promise<EditAnswer | null> {
+  return new Promise((resolve) => {
+    const body = el("div", "y-repo-form");
+    const what = r.kind === "overleaf" ? "Overleaf project" : r.folders ? `checks out ${r.folders.join(", ")}` : "checks out everything";
+    body.append(el("p", "", `${r.root} (${what})`));
+    const mode = modeSelect();
+    mode.value = r.mode;
+    // An Overleaf project is pushed by hand only.
+    mode.disabled = r.kind === "overleaf";
+    const metadata = metadataSelect(false);
+    metadata.value = r.metadata;
+    const err = el("div", "y-git-error");
+    err.setAttribute("role", "alert");
+    showError(err, error);
+    body.append(field("Commit mode", mode), field("YANTT metadata", metadata, "Existing metadata stays; use Strip YANTT Metadata to remove it."), err);
+    const answer = (close: () => void, folders: boolean): void => {
+      close();
+      resolve({ mode: mode.value as GitMode, metadata: metadata.value as GitMetadata, folders });
+    };
+    const actions = [{ label: "Cancel", run: (c: () => void) => (c(), resolve(null)) }];
+    if (r.kind === "plain") actions.push({ label: "Folders…", run: (c: () => void) => answer(c, true) });
+    showModal({ wide: true, title: "Edit repository", body, actions: [...actions, { label: "Apply", primary: true, run: (c) => answer(c, false) }] });
+  });
+}
+
+function confirmBackup(r: GitRepoState): Promise<boolean> {
+  return new Promise((resolve) => {
+    const n = r.files.length;
+    const body = el("div", "y-repo-form");
+    body.append(
+      el("p", "", `In backup mode ${r.root} is committed and pushed automatically after idle time.`),
+      el("p", "", n === 0 ? "It has no uncommitted changes." : `Its ${n} uncommitted change${n === 1 ? "" : "s"} will be committed and pushed with the next backup.`),
+    );
+    showModal({
+      title: "Switch to backup?",
+      body,
+      actions: [
+        { label: "Cancel", run: (c) => (c(), resolve(false)) },
+        { label: "Switch to backup", primary: true, run: (c) => (c(), resolve(true)) },
+      ],
+    });
+  });
+}
+
+/**
+ * "Git: Edit Repository…": commit mode and metadata level of a nested repository, and (plain ones) its folder
+ * selection. The core writes `.notes.toml` only if it still says what the dialog showed.
+ */
+export async function editRepositoryFlow(root: string): Promise<void> {
+  let error: string | null = null;
+  for (;;) {
+    const r = gitStore().repos().find((x) => x.root === root);
+    if (!r || root === "") return void toastError(`${root || "The notes folder"} is not a nested repository`);
+    const a = await askEdit(r, error);
+    if (!a) return;
+    const changed = a.mode !== r.mode || a.metadata !== r.metadata;
+    if (changed) {
+      if (r.mode === "shared" && a.mode === "backup" && !(await confirmBackup(r))) continue;
+      try {
+        const res = await dispatch({ type: "repoEdit", data: { root, expectMode: r.mode, expectMetadata: r.metadata, mode: a.mode, metadata: a.metadata } });
+        if (res.type === "gitStatus") gitStore().set(res.data.repos);
+      } catch (e) {
+        error = errorText(e);
+        await gitStore().refresh().catch(() => {});
+        continue;
+      }
+      toast(`${root}: ${a.mode}, metadata ${a.metadata}`);
+    }
+    if (a.folders) await editFoldersFlow(root);
+    return;
   }
 }

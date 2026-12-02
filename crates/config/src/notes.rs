@@ -110,6 +110,35 @@ impl From<yantt_core_types::GitMode> for RepoMode {
     }
 }
 
+impl From<yantt_core_types::GitMetadata> for Metadata {
+    fn from(m: yantt_core_types::GitMetadata) -> Self {
+        match m {
+            yantt_core_types::GitMetadata::Full => Self::Full,
+            yantt_core_types::GitMetadata::Minimal => Self::Minimal,
+            yantt_core_types::GitMetadata::Off => Self::Off,
+        }
+    }
+}
+
+impl From<Metadata> for yantt_core_types::GitMetadata {
+    fn from(m: Metadata) -> Self {
+        match m {
+            Metadata::Full => Self::Full,
+            Metadata::Minimal => Self::Minimal,
+            Metadata::Off => Self::Off,
+        }
+    }
+}
+
+impl From<RepoMode> for yantt_core_types::GitMode {
+    fn from(m: RepoMode) -> Self {
+        match m {
+            RepoMode::Backup => Self::Backup,
+            RepoMode::Shared => Self::Shared,
+        }
+    }
+}
+
 /// Where a repository comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -277,6 +306,74 @@ pub fn set_repo_folders(
     path: &str,
     folders: Option<&[String]>,
 ) -> Result<String, String> {
+    edit_repo_table(text, path, |t| {
+        match folders {
+            Some(f) => {
+                t.insert("folders", toml_edit::value(folders_array(f)));
+            }
+            None => {
+                t.remove("folders");
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `text` with `mode` and `metadata` of the `[[repo]]` entry `path` set where
+/// given (`None`: left as it is). Comments and other keys stay.
+///
+/// # Errors
+/// `text` is not valid TOML, or has no such entry.
+pub fn set_repo_config(
+    text: &str,
+    path: &str,
+    mode: Option<RepoMode>,
+    metadata: Option<Metadata>,
+) -> Result<String, String> {
+    edit_repo_table(text, path, |t| {
+        if let Some(m) = mode {
+            set_keeping_decor(t, "mode", m.as_str());
+        }
+        if let Some(m) = metadata {
+            set_keeping_decor(t, "metadata", m.as_str());
+        }
+        Ok(())
+    })
+}
+
+/// `text` with the `path` of the `[[repo]]` entry `from` changed to `to`.
+///
+/// # Errors
+/// `text` is not valid TOML, has no entry `from`, or already one for `to`.
+pub fn set_repo_path(text: &str, from: &str, to: &str) -> Result<String, String> {
+    if parse(text)?.repos.iter().any(|r| r.path == to) {
+        return Err(format!("there is a [[repo]] entry for {to:?} already"));
+    }
+    edit_repo_table(text, from, |t| {
+        set_keeping_decor(t, "path", to);
+        Ok(())
+    })
+}
+
+/// Sets a string value, keeping the comment after an existing one.
+fn set_keeping_decor(t: &mut toml_edit::Table, key: &str, v: &str) {
+    match t.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = toml_edit::Value::from(v);
+            *old.decor_mut() = decor;
+        }
+        None => {
+            t.insert(key, toml_edit::value(v));
+        }
+    }
+}
+
+fn edit_repo_table(
+    text: &str,
+    path: &str,
+    f: impl FnOnce(&mut toml_edit::Table) -> Result<(), String>,
+) -> Result<String, String> {
     let mut doc = doc_of(text)?;
     let tables = doc
         .get_mut("repo")
@@ -286,14 +383,7 @@ pub fn set_repo_folders(
         .iter_mut()
         .find(|t| t.get("path").and_then(toml_edit::Item::as_str) == Some(path))
         .ok_or_else(|| format!("no [[repo]] entry for {path:?}"))?;
-    match folders {
-        Some(f) => {
-            t.insert("folders", toml_edit::value(folders_array(f)));
-        }
-        None => {
-            t.remove("folders");
-        }
-    }
+    f(t)?;
     Ok(doc.to_string())
 }
 
@@ -729,6 +819,30 @@ key = "a"
         assert_eq!(parse(&new).unwrap().repos[0].folders, None);
         assert!(set_repo_folders(&new, "zzz", None).is_err());
         assert!(set_repo_folders("", "a", None).is_err());
+    }
+
+    #[test]
+    fn config_and_path_are_set_in_place() {
+        let old = "# head\n[[repo]]\npath = \"a\" # where\nmode = \"shared\" # why\n\n[[repo]]\npath = \"b\"\nmode = \"backup\"\n";
+        let new = set_repo_config(old, "a", Some(RepoMode::Backup), Some(Metadata::Off)).unwrap();
+        assert!(
+            new.contains("# head") && new.contains("# why") && new.contains("# where"),
+            "{new}"
+        );
+        let f = parse(&new).unwrap();
+        assert_eq!(
+            (f.repos[0].mode, f.repos[0].metadata),
+            (RepoMode::Backup, Some(Metadata::Off))
+        );
+        assert_eq!(f.repos[1].metadata, None);
+        let same = set_repo_config(old, "a", None, None).unwrap();
+        assert_eq!(same, old);
+        let moved = set_repo_path(&new, "a", "c/d").unwrap();
+        assert!(moved.contains("# where"), "{moved}");
+        assert_eq!(parse(&moved).unwrap().repos[0].path, "c/d");
+        assert!(set_repo_path(&new, "a", "b").is_err());
+        assert!(set_repo_path(&new, "zz", "q").is_err());
+        assert!(set_repo_config(old, "zz", None, None).is_err());
     }
 
     #[test]

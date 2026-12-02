@@ -1308,6 +1308,7 @@ fn the_repository_dialog_adds_a_sparse_clone_and_edits_its_folders() {
             prepare: prepare.clone(),
             mode: yantt_core_types::GitMode::Shared,
             folders: vec!["a".into()],
+            metadata: Some(yantt_core_types::GitMetadata::Off),
         })
         .unwrap(),
     );
@@ -1330,12 +1331,14 @@ fn the_repository_dialog_adds_a_sparse_clone_and_edits_its_folders() {
         .expect("registered");
     assert_eq!(st.folders, Some(vec!["a".to_owned()]));
     assert_eq!(st.kind, yantt_core_types::GitKind::Plain);
+    assert_eq!(st.metadata, yantt_core_types::GitMetadata::Off);
     // The prepared clone is used up.
     assert_eq!(
         fx.dispatch(Cmd::RepoFinish {
             prepare,
             mode: yantt_core_types::GitMode::Shared,
             folders: vec![],
+            metadata: None,
         })
         .unwrap_err()
         .kind,
@@ -1390,6 +1393,78 @@ fn the_repository_dialog_adds_a_sparse_clone_and_edits_its_folders() {
     assert_eq!(st.folders, Some(vec!["a".to_owned(), "b".to_owned()]));
 }
 
+impl Fx {
+    /// Adds the shared repository `dest` (everything checked out) through the dialog's commands.
+    fn add_repo(&self, remote: &str, dest: &str) {
+        let url = self.folder_remote(remote);
+        let (prepare, _) = self.prepare_clone(&url, dest);
+        let id = Self::job_id(
+            self.dispatch(Cmd::RepoFinish {
+                prepare,
+                mode: yantt_core_types::GitMode::Shared,
+                folders: vec![],
+                metadata: None,
+            })
+            .unwrap(),
+        );
+        let (state, detail) = self.job_end(id);
+        assert_eq!(state, yantt_core_types::JobState::Done, "{detail:?}");
+    }
+
+    fn repo_state(&self, root: &str) -> GitRepoState {
+        self.repos()
+            .into_iter()
+            .find(|r| r.root == root)
+            .expect("registered")
+    }
+}
+
+#[test]
+fn edit_repository_changes_mode_and_metadata_in_place() {
+    use yantt_core_types::{GitMetadata as Md, GitMode as M};
+    let (fx, _) = Fx::backup(true);
+    fx.add_repo("e.git", "repos/e");
+    let notes = fx.vault.join(".notes.toml");
+    let text = std::fs::read_to_string(&notes).unwrap();
+    std::fs::write(&notes, format!("# keep me\n{text}")).unwrap();
+    let st = fx.repo_state("repos/e");
+    assert_eq!((st.mode, st.metadata), (M::Shared, Md::Minimal));
+    let edit = |em, ed, m, d| {
+        fx.dispatch(Cmd::RepoEdit {
+            root: "repos/e".into(),
+            expect_mode: em,
+            expect_metadata: ed,
+            mode: m,
+            metadata: d,
+        })
+    };
+    // A new mode keeps the level the dialog showed (not the backup default, full).
+    edit(M::Shared, Md::Minimal, M::Backup, Md::Minimal).unwrap();
+    let st = fx.repo_state("repos/e");
+    assert_eq!((st.mode, st.metadata), (M::Backup, Md::Minimal));
+    let text = std::fs::read_to_string(&notes).unwrap();
+    assert!(text.starts_with("# keep me\n"), "{text}");
+    assert!(text.contains("metadata = \"minimal\""), "{text}");
+    // What the dialog saw is stale now: nothing is written.
+    let e = edit(M::Shared, Md::Minimal, M::Shared, Md::Off).unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::StaleVersion);
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), text);
+    edit(M::Backup, Md::Minimal, M::Shared, Md::Off).unwrap();
+    let st = fx.repo_state("repos/e");
+    assert_eq!((st.mode, st.metadata), (M::Shared, Md::Off));
+    // The notes folder's own backup is not edited here.
+    let e = fx
+        .dispatch(Cmd::RepoEdit {
+            root: String::new(),
+            expect_mode: M::Backup,
+            expect_metadata: Md::Full,
+            mode: M::Shared,
+            metadata: Md::Full,
+        })
+        .unwrap_err();
+    assert_eq!(e.kind, UiErrorKind::Git);
+}
+
 #[test]
 fn a_discarded_or_refused_clone_leaves_nothing() {
     let (fx, _) = Fx::backup(true);
@@ -1407,6 +1482,7 @@ fn a_discarded_or_refused_clone_leaves_nothing() {
             prepare,
             mode: yantt_core_types::GitMode::Shared,
             folders: vec!["nope".into()],
+            metadata: None,
         })
         .unwrap(),
     );

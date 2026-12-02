@@ -381,6 +381,20 @@ pub enum Cmd {
         prepare: String,
         mode: GitMode,
         folders: Vec<String>,
+        /// The metadata level to record (`None`: the default of the mode).
+        metadata: Option<GitMetadata>,
+    },
+    /// Change the commit mode and metadata level of the nested repository `root`
+    /// in `.notes.toml` (comments kept). `expectMode`/`expectMetadata` are the
+    /// values the dialog showed: if the file says something else now, nothing is
+    /// written (`stale`). A new mode with an unset level writes the level
+    /// shown, so that the mode's default does not change it. Replies `gitStatus`.
+    RepoEdit {
+        root: String,
+        expect_mode: GitMode,
+        expect_metadata: GitMetadata,
+        mode: GitMode,
+        metadata: GitMetadata,
     },
     /// Throw away a prepared clone (the dialog was closed). Replies `ok`.
     RepoDiscard { prepare: String },
@@ -545,6 +559,19 @@ pub enum GitMode {
     Shared,
 }
 
+/// How much YANTT metadata the app writes into a repository's notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum GitMetadata {
+    /// Frontmatter of new notes, task ids, inline task fields.
+    Full,
+    /// Only what the user asks for.
+    Minimal,
+    /// No frontmatter or inline task fields at all.
+    Off,
+}
+
 /// Where a repository comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -596,6 +623,8 @@ pub struct GitRepoState {
     /// The folders a sparse clone checks out, as recorded in `.notes.toml`
     /// (`None`: everything).
     pub folders: Option<Vec<String>>,
+    /// The metadata level in effect.
+    pub metadata: GitMetadata,
     /// A git operation is running.
     pub busy: bool,
     /// The last failure (a failed pull, push, fetch or missing identity).

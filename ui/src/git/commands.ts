@@ -7,7 +7,7 @@ import { showModal } from "../shell/overlay";
 import { openQuickInput } from "../shell/quickinput";
 import { toast, toastError } from "../shell/toast";
 import { gitAbortMerge, gitCompleteMerge, gitFetch, gitPull, gitPush } from "./actions";
-import { addRepositoryFlow, editFoldersFlow } from "./repodialog";
+import { addRepositoryFlow, editFoldersFlow, editRepositoryFlow } from "./repodialog";
 import { enableBackupFlow } from "./setup";
 import { splitError } from "./text";
 import { gitStore, upstreamName } from "./store";
@@ -124,6 +124,18 @@ const mergeReady = (): boolean => !!gitStore().repos().find((r) => r.merging && 
 /** Repositories whose folders can be selected: the nested plain ones (not the notes folder, not Overleaf). */
 export const sparseRepos = (): GitRepoState[] => gitStore().repos().filter((r) => r.root !== "" && r.kind === "plain");
 
+/** The nested repositories (not the notes folder's own). */
+export const nestedRepos = (): GitRepoState[] => gitStore().repos().filter((r) => r.root !== "");
+
+/** The repository "Edit Repository" acts on: the active note's if nested, the only one, else the user picks. */
+export function chooseNestedRepo(pick: (repos: GitRepoState[]) => Promise<GitRepoState | null> = pickRepoFromList): Promise<GitRepoState | null> {
+  const all = nestedRepos();
+  if (all.length <= 1) return Promise.resolve(all[0] ?? null);
+  const t = targetRepo();
+  const mine = t && all.find((r) => r.root === t.root);
+  return mine ? Promise.resolve(mine) : pick(all);
+}
+
 /** The repository "Edit Folder Selection" acts on: the active note's if it has one, the only one, else the user picks. */
 export function chooseSparseRepo(pick: (repos: GitRepoState[]) => Promise<GitRepoState | null> = pickRepoFromList): Promise<GitRepoState | null> {
   const all = sparseRepos();
@@ -196,6 +208,10 @@ export function registerGitCommands(): void {
     const r = await chooseSparseRepo();
     if (r) await editFoldersFlow(r.root);
   }, () => sparseRepos().length > 0);
+  reg("git.editRepo", "Git: Edit Repository…", async () => {
+    const r = await chooseNestedRepo();
+    if (r) await editRepositoryFlow(r.root);
+  }, () => nestedRepos().length > 0);
   reg("git.fetch", "Git: Fetch", op(gitFetch, "Fetched", "Fetch failed"));
   reg("git.pull", "Git: Pull", op((r) => gitPull(r), "Pulled", "Pull failed"));
   reg("git.push", "Git: Push", op(gitPush, "Pushed", "Push failed"));

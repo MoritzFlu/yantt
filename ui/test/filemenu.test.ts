@@ -23,7 +23,7 @@ const byId = (items: ReturnType<typeof buildFileMenu>, id: string) => items.find
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("file menu: folder selection", () => {
-  const r = (root: string, kind: GitRepoState["kind"]): GitRepoState => ({ root, mode: "shared", kind, branch: "main", upstream: null, ahead: 0, behind: 0, files: [], folders: null, busy: false, error: null, conflicts: [], merging: false });
+  const r = (root: string, kind: GitRepoState["kind"]): GitRepoState => ({ root, mode: "shared", kind, branch: "main", upstream: null, ahead: 0, behind: 0, files: [], folders: null, metadata: "full", busy: false, error: null, conflicts: [], merging: false });
   it("offers Edit Folder Selection on the root folder of a plain repository only", () => {
     const s = new GitStore({ status: async () => [] });
     s.set([r("", "plain"), r("repos/d", "plain"), r("overleaf/p", "overleaf")]);

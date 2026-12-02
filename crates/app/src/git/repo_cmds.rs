@@ -9,7 +9,7 @@
 //! dropping it removes its staging folder.
 
 use super::*;
-use yantt_core_types::GitMode;
+use yantt_core_types::{GitMetadata, GitMode};
 use yantt_vcs::repo_add::{self, AddSpec, Auth, FinishSpec};
 use yantt_vcs::{cred, sparse};
 
@@ -55,6 +55,7 @@ pub(super) fn is_repo_cmd(cmd: &Cmd) -> bool {
             | Cmd::RepoDiscard { .. }
             | Cmd::RepoFolders { .. }
             | Cmd::RepoSetFolders { .. }
+            | Cmd::RepoEdit { .. }
     )
 }
 
@@ -145,13 +146,26 @@ pub(super) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
             prepare,
             mode,
             folders,
-        } => finish(app, &prepare, mode, &folders),
+            metadata,
+        } => finish(app, &prepare, mode, &folders, metadata),
         Cmd::RepoDiscard { prepare } => {
             drop(lock(&app.git.pending).remove(&prepare));
             Ok(Reply::Ok)
         }
         Cmd::RepoFolders { root } => repo_folders(app, &normalize_name(&root)),
         Cmd::RepoSetFolders { root, folders } => set_folders(app, &normalize_name(&root), folders),
+        Cmd::RepoEdit {
+            root,
+            expect_mode,
+            expect_metadata,
+            mode,
+            metadata,
+        } => edit(
+            app,
+            &normalize_name(&root),
+            (expect_mode, expect_metadata),
+            (mode, metadata),
+        ),
         _ => Err(ui(UiErrorKind::Internal, "not a repository command")),
     }
 }
@@ -232,6 +246,7 @@ fn finish(
     prepare: &str,
     mode: GitMode,
     folders: &[String],
+    metadata: Option<GitMetadata>,
 ) -> Result<Reply, UiError> {
     check_ready(app)?;
     let folders = sparse::check_folders(folders).map_err(|e| vcs_ui(&e))?;
@@ -263,6 +278,7 @@ fn finish(
             mode,
             kind: yantt_vcs::Kind::Plain,
             folders,
+            metadata: metadata.map(Into::into),
         };
         let guard = wait_op_lock(&me, &cancel)?;
         let added = repo_add::finish(&root, prepared, &spec, &opts);
@@ -327,5 +343,70 @@ fn set_folders(app: &AppState, key: &str, folders: Vec<String>) -> Result<Reply,
         reload_map(&me);
         emit_states(&me, true);
         r.map_err(|f| f.ui.message)
+    })
+}
+
+/// Changes mode and metadata level of a nested repository (see `Cmd::RepoEdit`).
+fn edit(
+    app: &AppState,
+    key: &str,
+    expect: (GitMode, GitMetadata),
+    want: (GitMode, GitMetadata),
+) -> Result<Reply, UiError> {
+    let root = check_ready(app)?;
+    let Some((_, spec, _)) = repo_of(app, key) else {
+        return Err(ui(
+            UiErrorKind::NotFound,
+            format!("no repository {key:?} in this vault"),
+        ));
+    };
+    if spec.path.as_os_str().is_empty() {
+        return Err(ui(
+            UiErrorKind::Git,
+            "the notes folder's own backup is set in Settings → Git",
+        ));
+    }
+    if spec.kind == yantt_vcs::Kind::Overleaf && want.0 == GitMode::Backup {
+        return Err(ui(
+            UiErrorKind::Git,
+            "an Overleaf project is not backed up automatically; push it with Overleaf: Push",
+        ));
+    }
+    let _guard = match app.git.op_lock.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(super::busy_error()),
+    };
+    // Compare with the file as it is now, not the cached map.
+    let now = yantt_config::notes::load(&root)
+        .map_err(|e| ui(UiErrorKind::Io, format!(".notes.toml: {e}")))?;
+    let entry = now.repos.iter().find(|r| r.path == key).ok_or_else(|| {
+        ui(
+            UiErrorKind::NotFound,
+            format!("no [[repo]] entry for {key:?}"),
+        )
+    })?;
+    let cur = (
+        GitMode::from(entry.mode),
+        GitMetadata::from(entry.metadata_level()),
+    );
+    if cur != expect {
+        return Err(ui(
+            UiErrorKind::StaleVersion,
+            format!("the configuration of {key} was changed meanwhile; open the dialog again"),
+        ));
+    }
+    yantt_vcs::notes_file::set_entry_config(
+        &root,
+        key,
+        (want.0 != cur.0).then(|| want.0.into()),
+        (want.1 != cur.1 || (entry.metadata.is_none() && want.0 != cur.0)).then(|| want.1.into()),
+    )
+    .map_err(|e| vcs_ui(&e))?;
+    drop(_guard);
+    reload_map(app);
+    refresh_status(app);
+    Ok(Reply::GitStatus {
+        repos: lock(&app.git.st).states(),
     })
 }

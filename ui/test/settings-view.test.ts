@@ -137,7 +137,7 @@ describe("Settings view", () => {
   });
 
   it("the Git section lists the nested repositories with their folders and offers Add and Edit", async () => {
-    const r = (over: Partial<GitRepoState>): GitRepoState => ({ root: "", mode: "backup", kind: "plain", branch: "main", upstream: null, ahead: 0, behind: 0, files: [], folders: null, busy: false, error: null, conflicts: [], merging: false, ...over });
+    const r = (over: Partial<GitRepoState>): GitRepoState => ({ root: "", mode: "backup", kind: "plain", branch: "main", upstream: null, ahead: 0, behind: 0, files: [], folders: null, metadata: "full", busy: false, error: null, conflicts: [], merging: false, ...over });
     const s = new GitStore({ status: async () => [] });
     s.set([r({}), r({ root: "repos/data", mode: "shared", folders: ["a", "b"] }), r({ root: "repos/all", mode: "shared" }), r({ root: "overleaf/p", mode: "shared", kind: "overleaf" })]);
     setGitStore(s);

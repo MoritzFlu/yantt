@@ -126,7 +126,10 @@ export function buildFileMenu(t: FileTarget, hooks: FileMenuHooks, ops: FileOps 
     { id: "newNote", label: "New Note Here", separatorBefore: true, run: () => openNewNotePopover(here, at) },
   ];
   if (hooks.newFolder) items.push({ id: "newFolder", label: "New Folder Here", run: () => hooks.newFolder!(here) });
-  // The root folder of a plain repository: choose which of its folders are checked out.
+  // The root folder of a nested repository: its mode, metadata and (plain ones) folders.
+  if (t.isDir && t.path !== "" && gitStore().repos().some((r) => r.root === t.path)) {
+    items.push({ id: "editRepo", label: "Edit Repository…", run: () => void import("../git/repodialog").then((m) => m.editRepositoryFlow(t.path)) });
+  }
   if (t.isDir && gitStore().repos().some((r) => r.root === t.path && r.kind === "plain")) {
     items.push({ id: "folderSelection", label: "Edit Folder Selection…", run: () => void import("../git/repodialog").then((m) => m.editFoldersFlow(t.path)) });
   }

@@ -64,7 +64,7 @@ function markRepoRoot(row: HTMLElement, repo: GitRepoState | undefined, open: ()
   const kind = repo.kind === "overleaf" ? "Overleaf project" : repo.mode === "shared" ? "shared" : "backup";
   const name = icon(repo.kind === "plain" && repo.mode === "backup" ? "gitBranch" : modeIcon(repo), 13);
   const conflict = repo.conflicts.length > 0 || repo.merging;
-  const tip = ["Git repository", repo.branch ?? "", kind, conflict ? "merge conflicts" : ""].filter(Boolean).join(" \u00b7 ");
+  const tip = ["Git repository", repo.branch ?? "", kind, `metadata ${repo.metadata}`, conflict ? "merge conflicts" : ""].filter(Boolean).join(" \u00b7 ");
   const state = conflict ? "conflict" : repo.error ? "error" : "ok";
   if (old && old.title === tip && old.dataset.state === state && old.dataset.icon === name) return;
   const b: HTMLButtonElement = old ?? document.createElement("button");
@@ -74,6 +74,7 @@ function markRepoRoot(row: HTMLElement, repo: GitRepoState | undefined, open: ()
   b.dataset.state = state;
   b.dataset.icon = name;
   b.dataset.mode = repo.mode;
+  b.dataset.metadata = repo.metadata;
   b.title = tip;
   b.setAttribute("aria-label", `${tip}. Open the Git view`);
   b.innerHTML = name;

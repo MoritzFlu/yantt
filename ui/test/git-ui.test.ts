@@ -23,6 +23,7 @@ const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
   behind: 0,
   files: [],
   folders: null,
+  metadata: "full",
   busy: false,
   error: null,
   conflicts: [],
@@ -107,7 +108,7 @@ describe("Explorer badges and dots", () => {
     const i = icons[0]!;
     expect(i.closest<HTMLElement>("[data-path]")!.dataset.path).toBe("papers");
     expect(i.previousElementSibling!.classList.contains("y-tree-name")).toBe(true);
-    expect(i.title).toBe("Git repository \u00b7 master \u00b7 shared");
+    expect(i.title).toBe("Git repository \u00b7 master \u00b7 shared \u00b7 metadata full");
     expect(i.querySelectorAll("svg").length).toBe(1);
     expect(root.querySelector(".y-git-badge, .y-git-roots")).toBeNull();
     const sharedIcon = i.dataset.icon;
@@ -118,7 +119,7 @@ describe("Explorer badges and dots", () => {
     git.set([repo({ root: "papers", mode: "backup", branch: "main" })]);
     await tick();
     const j = root.querySelector<HTMLElement>(".y-git-repo-icon")!;
-    expect(j.title).toBe("Git repository \u00b7 main \u00b7 backup");
+    expect(j.title).toBe("Git repository \u00b7 main \u00b7 backup \u00b7 metadata full");
     expect(j.dataset.icon).not.toBe(sharedIcon);
     git.set([]);
     await tick();

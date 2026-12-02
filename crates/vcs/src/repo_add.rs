@@ -74,6 +74,8 @@ pub struct FinishSpec<'a> {
     pub kind: Kind,
     /// The folders to check out and record (`None` or empty: everything).
     pub folders: Option<&'a [String]>,
+    /// The metadata level to record (`None`: the default of mode and kind).
+    pub metadata: Option<crate::Metadata>,
 }
 
 impl AddSpec<'_> {
@@ -84,6 +86,7 @@ impl AddSpec<'_> {
             mode: self.mode,
             kind: self.kind,
             folders: self.folders,
+            metadata: None,
         }
     }
 }
@@ -471,7 +474,7 @@ pub fn finish(
                 mode: spec.mode,
                 kind: spec.kind,
                 folders: spec.folders.map(<[String]>::to_vec),
-                metadata: None,
+                metadata: spec.metadata,
             },
         )?;
         Ok(())
@@ -902,6 +905,7 @@ mod tests {
             mode: Mode::Shared,
             kind: Kind::Plain,
             folders: None,
+            metadata: None,
         };
         assert!(finish(&f.vault, p, &spec, &f.opts).is_err());
         assert!(!f.vault.join("x").exists());

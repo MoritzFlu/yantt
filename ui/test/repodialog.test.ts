@@ -4,7 +4,7 @@ import type { CoreEvent, GitRepoState, JobState } from "../src/gen";
 import { emitCoreEvent, setInvoke } from "../src/ipc";
 import { GitStore, setGitStore } from "../src/git/store";
 import { chooseSparseRepo, registerGitCommands, sparseRepos } from "../src/git/commands";
-import { addRepositoryFlow, editFoldersFlow, parseFolderText, slugFromUrl } from "../src/git/repodialog";
+import { addRepositoryFlow, editFoldersFlow, editRepositoryFlow, parseFolderText, slugFromUrl } from "../src/git/repodialog";
 import { commands } from "../src/registry";
 
 const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
@@ -17,6 +17,7 @@ const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
   behind: 0,
   files: [],
   folders: null,
+  metadata: "full",
   busy: false,
   error: null,
   conflicts: [],
@@ -95,13 +96,14 @@ describe("Git: Add Repository", () => {
     boxes[1]!.checked = false;
     boxes[1]!.dispatchEvent(new Event("change", { bubbles: true }));
     type(m2.querySelector<HTMLTextAreaElement>("textarea")!, "b/deep\n");
+    expect(m2.querySelector<HTMLSelectElement>("select[aria-label='YANTT metadata in this repository']")!.value).toBe("");
     expect(button(m2, "Clone 2 folders")).toBeTruthy();
     button(m2, "Clone 2 folders").click();
     await done;
 
     const prep = sent.find((s) => s.type === "repoPrepare")!;
     expect(prep.data).toEqual({ url: "git@github.com:me/Data.git", dest: "repos/data", token: null });
-    expect(sent.find((s) => s.type === "repoFinish")!.data).toEqual({ prepare: "abc123", mode: "shared", folders: ["a", "b/deep"] });
+    expect(sent.find((s) => s.type === "repoFinish")!.data).toEqual({ prepare: "abc123", mode: "shared", folders: ["a", "b/deep"], metadata: null });
     expect(document.querySelector(".y-modal")).toBeNull();
   });
 
@@ -162,7 +164,7 @@ describe("Git: Add Repository", () => {
     type(m.querySelector<HTMLInputElement>("input[aria-label='Repository address']")!, "https://h/x/y");
     button(m, "Clone everything").click();
     await done;
-    expect(sent.find((s) => s.type === "repoFinish")!.data).toEqual({ prepare: "p3", mode: "shared", folders: [] });
+    expect(sent.find((s) => s.type === "repoFinish")!.data).toEqual({ prepare: "p3", mode: "shared", folders: [], metadata: null });
 
     const ol = addRepositoryFlow();
     const m2 = await modal();
@@ -224,6 +226,45 @@ describe("Git: Edit Folder Selection", () => {
     button(m, "Cancel").click();
     await done;
     expect(sent.some((s) => s.type === "repoSetFolders")).toBe(false);
+  });
+});
+
+describe("Git: Edit Repository", () => {
+  const select = (m: HTMLElement, label: string): HTMLSelectElement => m.querySelector<HTMLSelectElement>(`select[aria-label='${label}']`)!;
+  it("sends what the dialog showed with the new mode and level, after confirming backup", async () => {
+    const sent = core({});
+    setInvoke(async (_c, args) => {
+      const cmd = (args as { cmd: Sent }).cmd;
+      sent.push(cmd);
+      return { type: "gitStatus", data: { repos: [] } };
+    });
+    const files = [{ path: "a.md", flag: "modified" as const }, { path: "b.md", flag: "untracked" as const }];
+    const s = new GitStore({ status: async () => [] });
+    s.set([repo(), repo({ root: "repos/d", mode: "shared", metadata: "minimal", files })]);
+    setGitStore(s);
+    const done = editRepositoryFlow("repos/d");
+    const m = await nextModal("Edit repository");
+    expect(select(m, "YANTT metadata in this repository").value).toBe("minimal");
+    select(m, "How the repository is committed").value = "backup";
+    select(m, "YANTT metadata in this repository").value = "off";
+    button(m, "Apply").click();
+    const c = await nextModal("Switch to backup?");
+    expect(c.textContent).toContain("2 uncommitted changes");
+    button(c, "Switch to backup").click();
+    await done;
+    expect(sent.find((x) => x.type === "repoEdit")!.data).toEqual({ root: "repos/d", expectMode: "shared", expectMetadata: "minimal", mode: "backup", metadata: "off" });
+  });
+
+  it("an Overleaf project keeps its mode and has no folder button", async () => {
+    const s = new GitStore({ status: async () => [] });
+    s.set([repo({ root: "overleaf/p", mode: "shared", kind: "overleaf", metadata: "off" })]);
+    setGitStore(s);
+    const done = editRepositoryFlow("overleaf/p");
+    const m = await nextModal("Edit repository");
+    expect(select(m, "How the repository is committed").disabled).toBe(true);
+    expect(button(m, "Folders…")).toBeUndefined();
+    button(m, "Cancel").click();
+    await done;
   });
 });
 

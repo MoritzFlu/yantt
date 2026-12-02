@@ -10,22 +10,31 @@ fn cfg(m: impl Into<String>) -> VcsError {
     VcsError::Config(m.into())
 }
 
-/// Rewrites `<root>/.notes.toml` with `edit` (old text in, new text out) through
-/// a temp file, and checks that the result loads as a repository map; on failure
-/// the old text is restored.
-pub(crate) fn edit_notes(
-    root: &Path,
-    edit: impl FnOnce(&str) -> Result<String, String>,
-) -> Result<(), VcsError> {
+fn read_notes(file: &Path) -> Result<String, VcsError> {
+    match std::fs::read_to_string(file) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Replaces the text of `<root>/.notes.toml` with `new` if it is still `old`
+/// (compare and swap through a temp file; empty `old`: no file), and checks that
+/// the result loads as a repository map; on failure the old text is restored.
+///
+/// # Errors
+/// The file changed since `old` was read (`VcsError::Config` saying so), an
+/// unwritable file or a result that does not load.
+pub fn replace_notes(root: &Path, old: &str, new: &str) -> Result<(), VcsError> {
     let file = root.join(".notes.toml");
-    let old = match std::fs::read_to_string(&file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let new = edit(&old).map_err(|e| cfg(format!(".notes.toml: {e}")))?;
     let tmp = root.join(".notes.toml.yantt-tmp");
-    std::fs::write(&tmp, &new)?;
+    std::fs::write(&tmp, new)?;
+    if read_notes(&file)? != old {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(cfg(
+            ".notes.toml was changed by someone else meanwhile; nothing was written",
+        ));
+    }
     std::fs::rename(&tmp, &file)?;
     if let Err(e) = RepoMap::load(root, false) {
         // Never leave a broken configuration behind.
@@ -37,6 +46,32 @@ pub(crate) fn edit_notes(
         return Err(e);
     }
     Ok(())
+}
+
+/// Rewrites `<root>/.notes.toml` with `edit` (old text in, new text out); see
+/// [`replace_notes`].
+pub(crate) fn edit_notes(
+    root: &Path,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), VcsError> {
+    let old = read_notes(&root.join(".notes.toml"))?;
+    let new = edit(&old).map_err(|e| cfg(format!(".notes.toml: {e}")))?;
+    replace_notes(root, &old, &new)
+}
+
+/// Sets the mode and metadata level of the repository `rel` in `.notes.toml`
+/// where given (see [`edit_notes`]).
+///
+/// # Errors
+/// No such entry, a concurrent change, an unwritable file or a result that does
+/// not load.
+pub fn set_entry_config(
+    root: &Path,
+    rel: &str,
+    mode: Option<notes::RepoMode>,
+    metadata: Option<notes::Metadata>,
+) -> Result<(), VcsError> {
+    edit_notes(root, |t| notes::set_repo_config(t, rel, mode, metadata))
 }
 
 /// Appends a `[[repo]]` table to `<root>/.notes.toml` (see [`edit_notes`]).
@@ -83,5 +118,24 @@ mod tests {
         });
         assert!(e.is_err());
         assert!(!vault.join(".notes.toml").exists());
+    }
+
+    #[test]
+    fn a_notes_file_changed_meanwhile_is_not_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = d.path();
+        std::fs::write(vault.join(".notes.toml"), "# theirs\n").unwrap();
+        let e = replace_notes(vault, "# mine\n", "# new\n").unwrap_err();
+        assert!(e.to_string().contains("changed"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(vault.join(".notes.toml")).unwrap(),
+            "# theirs\n"
+        );
+        assert!(!vault.join(".notes.toml.yantt-tmp").exists());
+        replace_notes(vault, "# theirs\n", "# new\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(vault.join(".notes.toml")).unwrap(),
+            "# new\n"
+        );
     }
 }
