@@ -13,20 +13,6 @@ export function slugFromUrl(url: string): string {
   return last.replace(/\.git$/i, "").toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|-+$/g, "");
 }
 
-/** The folder name the core makes from an Overleaf project name (like `overleaf::slugify`): "" if nothing is left. */
-export function overleafSlug(name: string): string {
-  let out = "";
-  let dash = false;
-  for (const c of name) {
-    if (/^[A-Za-z0-9]$/.test(c)) {
-      if (dash && out !== "") out += "-";
-      dash = false;
-      out += c.toLowerCase();
-    } else dash = true;
-  }
-  return out.slice(0, 64);
-}
-
 /** The folders typed in the free-text field: one path per line (or comma separated). */
 export function parseFolderText(text: string): string[] {
   return text
@@ -230,9 +216,27 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
       if (!destEdited && !ol) dest.value = url.value.trim() ? `repos/${slugFromUrl(url.value)}` : "";
       destField.hidden = ol;
       nameField.hidden = !ol;
-      const slug = overleafSlug(name.value);
-      nameField.querySelector(".y-git-note")!.textContent = slug ? `Goes into overleaf/${slug}.` : "Goes into overleaf/<project id> unless you name it.";
     };
+    // The core names the folder (`overleaf/<slug>`); the latest answer wins.
+    let asked = 0;
+    let nameOk = true;
+    const showFolder = async (): Promise<void> => {
+      const n = ++asked;
+      const typed = name.value;
+      let folder: string | null = null;
+      if (typed.trim()) {
+        try {
+          const r = await dispatch({ type: "overleafFolder", data: { name: typed } });
+          if (r.type === "overleafFolder") folder = r.data.folder;
+        } catch {
+          return;
+        }
+      }
+      if (n !== asked) return;
+      nameOk = !typed.trim() || folder !== null;
+      nameField.querySelector(".y-git-note")!.textContent = folder ? `Goes into ${folder}.` : typed.trim() ? "The name needs a letter or digit." : "Goes into overleaf/<project id> unless you name it.";
+    };
+    name.addEventListener("input", () => void showFolder());
     name.addEventListener("input", sync);
     url.addEventListener("input", sync);
     dest.addEventListener("input", () => {
@@ -247,7 +251,7 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
       if (!u) return showError(err, "Enter the address of the repository."), url.focus();
       const overleaf = kind.value === "overleaf";
       if (overleaf && !token.value) return showError(err, "Overleaf needs its access token."), token.focus();
-      if (overleaf && name.value.trim() !== "" && overleafSlug(name.value) === "") return showError(err, "The name needs a letter or digit."), name.focus();
+      if (overleaf && !nameOk) return showError(err, "The name needs a letter or digit."), name.focus();
       if (!overleaf && !dest.value.trim()) return showError(err, "Say which folder the repository goes into."), dest.focus();
       close();
       resolve({ url: u, dest: dest.value.trim(), token: token.value, overleaf, name: name.value.trim(), everything: everythingWanted });
@@ -267,6 +271,7 @@ function askSource(prefill: SourceForm): Promise<SourceAnswer | null> {
     everything = buttons[1]!;
     choose = buttons[2]!;
     sync();
+    void showFolder();
     url.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();

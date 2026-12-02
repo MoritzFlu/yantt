@@ -129,6 +129,11 @@ pub(crate) fn handle_cmd(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         flush_done(app, id);
         return Ok(Reply::Ok);
     }
+    if let Cmd::OverleafFolder { name } = cmd {
+        return Ok(Reply::OverleafFolder {
+            folder: yantt_vcs::overleaf::folder_for(&name),
+        });
+    }
     if vault_root(app).is_none() {
         return Err(err(UiErrorKind::NoVault, "no notes folder is open"));
     }

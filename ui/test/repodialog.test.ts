@@ -4,7 +4,7 @@ import type { CoreEvent, GitRepoState, JobState } from "../src/gen";
 import { emitCoreEvent, setInvoke } from "../src/ipc";
 import { GitStore, setGitStore } from "../src/git/store";
 import { chooseSparseRepo, registerGitCommands, sparseRepos } from "../src/git/commands";
-import { addRepositoryFlow, editFoldersFlow, editRepositoryFlow, overleafSlug, parseFolderText, slugFromUrl } from "../src/git/repodialog";
+import { addRepositoryFlow, editFoldersFlow, editRepositoryFlow, parseFolderText, slugFromUrl } from "../src/git/repodialog";
 import { commands } from "../src/registry";
 
 const repo = (over: Partial<GitRepoState> = {}): GitRepoState => ({
@@ -58,6 +58,10 @@ function core(script: Partial<Record<string, (data: Record<string, unknown>) => 
     sent.push(cmd);
     const events = script[cmd.type];
     if (cmd.type === "repoFolders") return { type: "repoFolders", data: { folders: ["a", "b", "c"], selected: ["a"] } };
+    if (cmd.type === "overleafFolder") {
+      const slug = String(cmd.data?.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      return { type: "overleafFolder", data: { folder: slug ? `overleaf/${slug}` : null } };
+    }
     if (cmd.type === "gitStatus") return { type: "gitStatus", data: { repos: [] } };
     if (!events) return { type: "ok" };
     const id = next++;
@@ -196,12 +200,12 @@ describe("Git: Add Repository", () => {
     type(m.querySelector<HTMLInputElement>("input[aria-label='Repository address']")!, "https://git.overleaf.com/abc");
     type(m.querySelector<HTMLInputElement>("input[aria-label='Access token']")!, "olp_x");
     type(name, "Thesis: Ch. 2!");
-    expect(name.closest(".y-repo-field")!.textContent).toContain("overleaf/thesis-ch-2");
+    await waitFor(() => name.closest(".y-repo-field")!.textContent!.includes("overleaf/thesis-ch-2"));
+    expect(sent.filter((s) => s.type === "overleafFolder").at(-1)!.data).toEqual({ name: "Thesis: Ch. 2!" });
     button(m, "Add project").click();
     await waitFor(() => sent.find((s) => s.type === "overleafAdd"));
     expect(sent.find((s) => s.type === "overleafAdd")!.data).toEqual({ url: "https://git.overleaf.com/abc", name: "Thesis: Ch. 2!", token: "olp_x" });
     await ol;
-    expect(overleafSlug("--Ä b--")).toBe("b");
   });
 });
 

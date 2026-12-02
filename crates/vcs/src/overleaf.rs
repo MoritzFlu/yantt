@@ -106,6 +106,12 @@ pub fn slugify(name: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.chars().take(64).collect())
 }
 
+/// The vault folder [`add`] clones a project called `name` into: `overleaf/<slug>`.
+#[must_use]
+pub fn folder_for(name: &str) -> Option<String> {
+    slugify(name).map(|s| format!("overleaf/{s}"))
+}
+
 /// Whether a failure means "no access because of the plan or permissions".
 pub fn is_premium_error(e: &VcsError) -> bool {
     match e {
@@ -140,13 +146,8 @@ pub fn add(
     opts: &Opts,
 ) -> Result<Added, VcsError> {
     let id = validate_url(url, &opts.extra_url_prefixes)?;
-    let slug = if name.trim().is_empty() {
-        slugify(&id)
-    } else {
-        slugify(name)
-    }
-    .ok_or_else(|| cfg("the name has no letters or digits"))?;
-    let rel = format!("overleaf/{slug}");
+    let rel = folder_for(if name.trim().is_empty() { &id } else { name })
+        .ok_or_else(|| cfg("the name has no letters or digits"))?;
     let spec = AddSpec {
         url,
         dest_rel: &rel,

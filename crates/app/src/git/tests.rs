@@ -1556,3 +1556,20 @@ fn a_clone_prepared_for_a_cancelled_job_is_not_kept() {
 }
 
 mod repo_move;
+
+#[test]
+fn overleaf_folder_names_the_folder_a_project_goes_into() {
+    let (fx, _) = Fx::backup(false);
+    let folder = |name: &str| match fx
+        .dispatch(Cmd::OverleafFolder { name: name.into() })
+        .unwrap()
+    {
+        Reply::OverleafFolder { folder } => folder,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(
+        folder("Thesis: Ch. 2!").as_deref(),
+        Some("overleaf/thesis-ch-2")
+    );
+    assert_eq!(folder("--Ä--"), None);
+}

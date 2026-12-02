@@ -125,7 +125,7 @@ skipped: Array<string>,
 /**
  * Task ids kept because a link or embed points at them, with the notes.
  */
-kept: Array<string>, } } | { "type": "stripApplied", "data": { written: Array<VaultPath>, skipped: Array<string>, } } | { "type": "repoFolders", "data": { folders: Array<string>, selected: Array<string> | null, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
+kept: Array<string>, } } | { "type": "stripApplied", "data": { written: Array<VaultPath>, skipped: Array<string>, } } | { "type": "overleafFolder", "data": { folder: string | null, } } | { "type": "repoFolders", "data": { folders: Array<string>, selected: Array<string> | null, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
 /**
  * Local date the Today flags were computed for.
  */

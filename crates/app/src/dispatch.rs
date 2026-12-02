@@ -167,6 +167,7 @@ pub fn dispatch(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         | Cmd::GitCompleteMerge { .. }
         | Cmd::GitAbortMerge { .. }
         | Cmd::OverleafAdd { .. }
+        | Cmd::OverleafFolder { .. }
         | Cmd::OverleafPush { .. }
         | Cmd::RepoPrepare { .. }
         | Cmd::RepoFinish { .. }
@@ -606,6 +607,7 @@ fn execute(
         | Cmd::GitCompleteMerge { .. }
         | Cmd::GitAbortMerge { .. }
         | Cmd::OverleafAdd { .. }
+        | Cmd::OverleafFolder { .. }
         | Cmd::OverleafPush { .. }
         | Cmd::RepoPrepare { .. }
         | Cmd::RepoFinish { .. }

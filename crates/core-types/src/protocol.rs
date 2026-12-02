@@ -359,6 +359,9 @@ pub enum Cmd {
         name: String,
         token: Secret,
     },
+    /// The folder `overleafAdd` would clone a project named `name` into. Replies
+    /// `overleafFolder`.
+    OverleafFolder { name: String },
     /// Export to Overleaf: pull, commit all changes of the Overleaf repo `root`
     /// with `message` and push. Replies `gitStatus`.
     OverleafPush { root: String, message: String },
@@ -1184,6 +1187,11 @@ pub enum Reply {
     StripApplied {
         written: Vec<VaultPath>,
         skipped: Vec<String>,
+    },
+    /// Result of `overleafFolder`: `overleaf/<slug>`, `None` if the name has no
+    /// letter or digit.
+    OverleafFolder {
+        folder: Option<String>,
     },
     /// Result of `repoFolders`.
     RepoFolders {
