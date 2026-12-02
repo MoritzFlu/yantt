@@ -14,6 +14,7 @@ mod error;
 pub mod git;
 mod meta;
 mod mv;
+pub mod policy;
 mod read;
 mod todo;
 pub mod wire;
@@ -21,6 +22,8 @@ pub mod wire;
 pub use clock::{Civil, now_local, now_utc};
 pub use error::OpsError;
 pub use meta::MetaValue;
+pub use policy::Policy;
+pub use yantt_config::notes::Metadata;
 pub use yantt_core_types::{TodoGroup, TodoItem, TodoQuery, TodoRef, TodoSettings, TodoWrite};
 
 use serde::{Deserialize, Serialize};
@@ -43,17 +46,20 @@ pub struct OpsCtx<'a, F: Fs> {
     pub vault: &'a Vault<F>,
     /// The index of the same folder.
     pub index: &'a Index,
+    policy: Policy,
     now: Box<dyn Fn() -> Civil + Send + Sync>,
     settle_hook: Option<&'a (dyn Fn(&Path) + Sync)>,
     todo_hook: Option<&'a (dyn Fn(&str) + Sync)>,
 }
 
 impl<'a, F: Fs> OpsCtx<'a, F> {
-    /// A context using local time for templates and capture file names.
+    /// A context using local time for templates and capture file names, and the
+    /// metadata levels of the vault's `.notes.toml` as it is now.
     pub fn new(vault: &'a Vault<F>, index: &'a Index) -> Self {
         Self {
             vault,
             index,
+            policy: Policy::load(vault.root()),
             now: Box::new(now_local),
             settle_hook: None,
             todo_hook: None,
@@ -65,6 +71,17 @@ impl<'a, F: Fs> OpsCtx<'a, F> {
     pub fn with_settle_hook(mut self, hook: &'a (dyn Fn(&Path) + Sync)) -> Self {
         self.settle_hook = Some(hook);
         self
+    }
+
+    /// Replaces the metadata levels read from `.notes.toml`.
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// The metadata level for `path` (see [`Policy::for_path`]).
+    pub fn metadata(&self, path: &VaultPath) -> Metadata {
+        self.policy.for_path(path)
     }
 
     /// Replaces the clock used for `{{date}}` and friends (e.g. with a fixed time in tests).

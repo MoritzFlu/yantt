@@ -1,0 +1,111 @@
+//! Which metadata level applies to a note: the `metadata` of the innermost
+//! `[[repo]]` of `.notes.toml` that contains it, `full` outside every repository.
+//!
+//! The entries are taken as written (no check that the folders exist or have a
+//! `.git`), so a repository whose folder is missing for a moment still keeps its
+//! level. A `.notes.toml` that cannot be read or parsed makes every path `off`: the
+//! operations then write no metadata until the file is fixed, rather than risk
+//! writing it into a repository that asked for none.
+
+use std::path::Path;
+use yantt_config::notes::Metadata;
+use yantt_core_types::VaultPath;
+
+/// The metadata levels of a vault (the default has no repositories: `full`
+/// everywhere).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Policy {
+    /// `(repository path, level)`, in file order.
+    repos: Vec<(String, Metadata)>,
+    /// Set when `.notes.toml` is broken: this level everywhere.
+    all: Option<Metadata>,
+}
+
+impl Policy {
+    /// Reads `<root>/.notes.toml` (missing: no repositories).
+    #[must_use]
+    pub fn load(root: &Path) -> Self {
+        match yantt_config::notes::load(root) {
+            Ok(f) => Self {
+                repos: f
+                    .repos
+                    .iter()
+                    .map(|r| (r.path.trim_matches('/').to_owned(), r.metadata_level()))
+                    .collect(),
+                all: None,
+            },
+            Err(_) => Self {
+                repos: Vec::new(),
+                all: Some(Metadata::Off),
+            },
+        }
+    }
+
+    /// A policy with these repositories (tests and callers that have a map).
+    #[must_use]
+    pub fn from_repos(repos: impl IntoIterator<Item = (String, Metadata)>) -> Self {
+        Self {
+            repos: repos.into_iter().collect(),
+            all: None,
+        }
+    }
+
+    /// The level for the vault-relative `path`.
+    #[must_use]
+    pub fn for_path(&self, path: &VaultPath) -> Metadata {
+        if let Some(m) = self.all {
+            return m;
+        }
+        let p = path.as_str();
+        self.repos
+            .iter()
+            .filter(|(r, _)| {
+                !r.is_empty()
+                    && p.strip_prefix(r.as_str())
+                        .is_some_and(|t| t.starts_with('/'))
+            })
+            .max_by_key(|(r, _)| r.len())
+            .map_or(Metadata::Full, |(_, m)| *m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vp(s: &str) -> VaultPath {
+        VaultPath::from_rel(s).unwrap()
+    }
+
+    #[test]
+    fn innermost_repository_wins() {
+        let p = Policy::from_repos([
+            ("shared".to_owned(), Metadata::Minimal),
+            ("shared/paper".to_owned(), Metadata::Off),
+        ]);
+        assert_eq!(p.for_path(&vp("a.md")), Metadata::Full);
+        assert_eq!(p.for_path(&vp("shared/a.md")), Metadata::Minimal);
+        assert_eq!(p.for_path(&vp("shared/paper/x/a.md")), Metadata::Off);
+        // A sibling with the same prefix is not inside.
+        assert_eq!(p.for_path(&vp("shared-old/a.md")), Metadata::Full);
+        assert_eq!(p.for_path(&vp("shared/paperback.md")), Metadata::Minimal);
+    }
+
+    #[test]
+    fn loads_defaults_and_broken_files_mean_off() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(Policy::load(d.path()), Policy::default());
+        let f = d.path().join(".notes.toml");
+        std::fs::write(
+            &f,
+            "[[repo]]\npath = \"o\"\nmode = \"shared\"\nkind = \"overleaf\"\n[[repo]]\npath = \"s/\"\nmode = \"shared\"\n",
+        )
+        .unwrap();
+        let p = Policy::load(d.path());
+        assert_eq!(p.for_path(&vp("o/main.tex")), Metadata::Off);
+        assert_eq!(p.for_path(&vp("s/a.md")), Metadata::Minimal);
+        assert_eq!(p.for_path(&vp("inbox/a.md")), Metadata::Full);
+        std::fs::write(&f, "[[repo]]\npath = 3\n").unwrap();
+        assert_eq!(Policy::load(d.path()).for_path(&vp("a.md")), Metadata::Off);
+    }
+}
