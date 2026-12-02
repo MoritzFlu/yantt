@@ -24,6 +24,9 @@ pub(crate) struct CreatedCache {
 pub(crate) struct Stale {
     abs: PathBuf,
     prefix: String,
+    /// HEAD as read by [`head_oid`] when the request saw it; the pass caches its
+    /// result under this value, so the next request compares like with like.
+    head: String,
 }
 
 fn read_trim(p: &Path) -> Option<String> {
@@ -84,8 +87,27 @@ fn parse_log(out: &str, prefix: &str) -> HashMap<String, String> {
     dates
 }
 
-fn repo_dates(git: &Git, prefix: &str) -> Option<(String, HashMap<String, String>)> {
-    let head = git.run_text(&["rev-parse", "HEAD"], RunKind::Local).ok()?;
+const LOG_ARGS: [&str; 7] = [
+    "-c",
+    "core.quotePath=false",
+    "log",
+    "--diff-filter=A",
+    "--no-renames",
+    "--name-only",
+    "--format=@@%as",
+];
+
+/// The dates of the repository at `head`. With `old` (the dates at an earlier
+/// HEAD that is an ancestor of `head`), only the commits since then are read, so
+/// a backup repository that commits every few minutes does not walk its whole
+/// history each time; dates already known stay (they are older). `None` when git
+/// fails.
+fn repo_dates(
+    git: &Git,
+    prefix: &str,
+    head: &str,
+    old: Option<(&str, &HashMap<String, String>)>,
+) -> Option<HashMap<String, String>> {
     let shallow = git
         .run_text(&["rev-parse", "--is-shallow-repository"], RunKind::Local)
         .ok()?;
@@ -93,28 +115,43 @@ fn repo_dates(git: &Git, prefix: &str) -> Option<(String, HashMap<String, String
         .run_text(&["config", "--bool", "core.sparseCheckout"], RunKind::Local)
         .unwrap_or_default();
     if shallow == "true" || sparse == "true" {
-        return Some((head, HashMap::new()));
+        return Some(HashMap::new());
     }
-    let out = git
-        .run(
-            &[
-                "-c",
-                "core.quotePath=false",
-                "log",
-                "--diff-filter=A",
-                "--no-renames",
-                "--name-only",
-                "--format=@@%as",
-                "HEAD",
-            ],
+    let incremental = old.filter(|(o, _)| {
+        git.run(
+            &["merge-base", "--is-ancestor", o, head],
             RunKind::Local,
             None,
         )
-        .ok()?;
-    Some((
-        head,
-        parse_log(&String::from_utf8_lossy(&out.stdout), prefix),
-    ))
+        .is_ok()
+    });
+    let range = match incremental {
+        Some((o, _)) => format!("{o}..{head}"),
+        None => head.to_owned(),
+    };
+    let mut args = LOG_ARGS.to_vec();
+    args.push(&range);
+    let out = git.run(&args, RunKind::Local, None).ok()?;
+    let new = parse_log(&String::from_utf8_lossy(&out.stdout), prefix);
+    Some(match incremental {
+        Some((_, known)) => {
+            let mut d = known.clone();
+            for (k, v) in new {
+                d.entry(k).or_insert(v);
+            }
+            d
+        }
+        None => new,
+    })
+}
+
+/// Clears the running flag when the pass ends, also by a panic.
+struct PassClaim<'a>(&'a GitHost);
+
+impl Drop for PassClaim<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.created).running = false;
+    }
 }
 
 impl GitHost {
@@ -145,12 +182,14 @@ impl GitHost {
                         stale.push(Stale {
                             abs,
                             prefix: spec.name(),
+                            head,
                         });
                     }
                 }
                 None => stale.push(Stale {
                     abs,
                     prefix: spec.name(),
+                    head,
                 }),
             }
         }
@@ -162,23 +201,40 @@ impl GitHost {
         !std::mem::replace(&mut lock(&self.created).running, true)
     }
 
-    /// The `git log` pass for `stale` (blocking); releases the claim.
-    pub(crate) fn run_created_pass(&self, stale: Vec<Stale>) {
+    /// The `git log` pass for `stale` (blocking); releases the claim. Each
+    /// repository is tried once per HEAD: when git fails, the dates it had stay
+    /// (none for a new one) and are filed under the new HEAD, so requests do not
+    /// start pass after pass. True when any repository's dates changed.
+    pub(crate) fn run_created_pass(&self, stale: Vec<Stale>) -> bool {
+        let _claim = PassClaim(self);
+        let mut changed = false;
         for s in stale {
+            let old = lock(&self.created).by_repo.get(&s.abs).cloned();
             let git = self.runner(&s.abs);
-            if let Some((head, d)) = repo_dates(&git, &s.prefix) {
-                lock(&self.created)
-                    .by_repo
-                    .insert(s.abs, (head, Arc::new(d)));
-            }
+            let dates = repo_dates(
+                &git,
+                &s.prefix,
+                &s.head,
+                old.as_ref().map(|(h, d)| (h.as_str(), &**d)),
+            );
+            let dates = match (dates, &old) {
+                (Some(d), _) => Arc::new(d),
+                (None, Some((_, d))) => Arc::clone(d),
+                (None, None) => Arc::default(),
+            };
+            // No dates before counts as empty: a failed first pass changes nothing.
+            changed |= old
+                .as_ref()
+                .map_or(!dates.is_empty(), |(_, d)| **d != *dates);
+            lock(&self.created).by_repo.insert(s.abs, (s.head, dates));
         }
-        lock(&self.created).running = false;
+        changed
     }
 }
 
 /// The dates of [`GitHost::cached_created_dates`]; stale repositories are refreshed
-/// on a background thread that calls `done` afterwards (the caller tells the UI to
-/// ask again).
+/// on a background thread that calls `done` afterwards if any dates changed (the
+/// caller tells the UI to ask again).
 pub(crate) fn created_dates(
     app: &AppState,
     root: &Path,
@@ -191,8 +247,9 @@ pub(crate) fn created_dates(
     let weak = app.self_ref.clone();
     let _ = std::thread::spawn(move || {
         let Some(app) = weak.upgrade() else { return };
-        app.git.run_created_pass(stale);
-        done(&app);
+        if app.git.run_created_pass(stale) {
+            done(&app);
+        }
     });
     dates
 }
@@ -285,5 +342,60 @@ mod tests {
         let (d, _) = host.cached_created_dates(&vault);
         assert_eq!(d.get("r/a.md").map(String::as_str), Some("2025-05-06"));
         assert_eq!(d.get("r/b.md").map(String::as_str), Some("2025-07-08"));
+    }
+
+    #[test]
+    fn a_failing_git_is_tried_once_per_head_and_a_panic_frees_the_pass() {
+        let sb = Arc::new(Sandbox::new());
+        let vault = sb.dir.path().join("v");
+        let r = vault.join("r");
+        std::fs::create_dir_all(&r).unwrap();
+        let g = Repo::new(sb.git(&r));
+        g.git().run(&["init", "-q"], RunKind::Local, None).unwrap();
+        g.git()
+            .run(
+                &[
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@e.x",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "x",
+                ],
+                RunKind::Local,
+                None,
+            )
+            .unwrap();
+        std::fs::write(
+            vault.join(".notes.toml"),
+            "[[repo]]\npath = \"r\"\nmode = \"shared\"\n",
+        )
+        .unwrap();
+        let host = GitHost::default();
+        // Every git command fails: it runs in a folder that does not exist.
+        let s = Arc::clone(&sb);
+        let missing = sb.dir.path().join("missing");
+        host.set_factory(Some(Arc::new(move |_: &Path| s.git(&missing))));
+        let (_, stale) = host.cached_created_dates(&vault);
+        assert_eq!(stale.len(), 1);
+        assert!(host.begin_created_pass());
+        assert!(!host.run_created_pass(stale), "nothing changed: no refresh");
+        let (d, stale) = host.cached_created_dates(&vault);
+        assert!(d.is_empty());
+        assert!(stale.is_empty(), "tried once for this HEAD");
+
+        // A panicking pass still releases the claim.
+        std::fs::write(r.join(".git/HEAD"), "0123\n").unwrap();
+        host.set_factory(Some(Arc::new(|_: &Path| panic!("injected"))));
+        let (_, stale) = host.cached_created_dates(&vault);
+        assert!(host.begin_created_pass());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host.run_created_pass(stale)
+        }));
+        assert!(res.is_err());
+        assert!(host.begin_created_pass(), "claim released by the panic");
     }
 }
