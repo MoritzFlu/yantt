@@ -73,11 +73,14 @@ export const METADATA_TEXT: Record<GitMetadata, string> = {
   off: "Off: no frontmatter or task fields at all",
 };
 
-/** The metadata selector; `withDefault` adds "Default for the mode" (value ""). */
+/** The level a repository without a `metadata` key gets (`Metadata::default_for` in the core). */
+export const METADATA_DEFAULT_TEXT = "Default: full for backup, minimal for shared, off for Overleaf";
+
+/** The metadata selector; `withDefault` adds the default for the mode (value ""). */
 export function metadataSelect(withDefault: boolean): HTMLSelectElement {
   const s = el("select", "y-git-remote y-repo-metadata");
   s.setAttribute("aria-label", "YANTT metadata in this repository");
-  const opts: [string, string][] = withDefault ? [["", "Default: minimal for shared, full for backup"]] : [];
+  const opts: [string, string][] = withDefault ? [["", METADATA_DEFAULT_TEXT]] : [];
   for (const m of ["full", "minimal", "off"] as GitMetadata[]) opts.push([m, METADATA_TEXT[m]]);
   for (const [v, l] of opts) {
     const o = document.createElement("option");
