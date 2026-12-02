@@ -576,6 +576,8 @@ fn execute(
         | Cmd::RenderTemplate { .. }
         | Cmd::Complete { .. }
         | Cmd::SetMeta { .. }
+        | Cmd::StripPreview { .. }
+        | Cmd::StripApply { .. }
         | Cmd::Move { .. }
         | Cmd::Mkdir { .. }
         | Cmd::MoveDir { .. }

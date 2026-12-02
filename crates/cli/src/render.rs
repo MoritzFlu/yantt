@@ -69,6 +69,19 @@ pub fn render(r: &Response, numbers: bool) -> (String, bool) {
         Response::Written { hash, .. } => {
             let _ = writeln!(o, "ok\t{hash}");
         }
+        Response::StripPreview { files, skipped } => {
+            empty = files.is_empty();
+            for f in files {
+                let _ = writeln!(o, "file\t{}\t{}", field(f.path.as_str()), f.expect);
+                for l in &f.lines {
+                    let sign = if l.del { '-' } else { '+' };
+                    let _ = writeln!(o, "{sign}{}\t{}", l.line, field(&l.text));
+                }
+            }
+            for s in skipped {
+                let _ = writeln!(o, "skipped\t{}", field(s));
+            }
+        }
         Response::Move {
             moved,
             updated,

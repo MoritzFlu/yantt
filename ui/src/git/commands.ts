@@ -216,6 +216,10 @@ export function registerGitCommands(): void {
     const r = await chooseNestedRepo();
     if (r) await editRepositoryFlow(r.root);
   }, () => nestedRepos().length > 0);
+  reg("git.stripMetadata", "Git: Strip YANTT Metadata…", async () => {
+    const r = await chooseNestedRepo();
+    if (r) await import("./strip").then((m) => m.stripMetadataFlow(r));
+  }, () => nestedRepos().length > 0);
   reg("git.fetch", "Git: Fetch", op(gitFetch, "Fetched", "Fetch failed"));
   reg("git.pull", "Git: Pull", op((r) => gitPull(r), "Pulled", "Pull failed"));
   reg("git.push", "Git: Push", op(gitPush, "Pushed", "Push failed"));

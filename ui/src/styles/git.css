@@ -139,3 +139,11 @@ select.y-git-remote option { background: var(--y-ui-bg); color: var(--y-ui-fg); 
 .y-repo-tools { display: flex; gap: 6px; }
 .y-repo-more { resize: vertical; width: 100%; box-sizing: border-box; }
 .y-repo-progress p { margin: 0 0 6px; }
+
+/* Strip YANTT Metadata: the preview. */
+.y-strip-kinds { display: flex; flex-direction: column; gap: 4px; }
+.y-strip-preview { max-height: 360px; overflow: auto; border: 1px solid var(--y-ui-border); border-radius: 4px; padding: 6px 8px; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; }
+.y-strip-file { margin: 6px 0 2px; font-weight: 600; font-family: inherit; }
+.y-strip-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.y-strip-line[data-del="true"] { color: var(--y-text-red); }
+.y-strip-line[data-del="false"] { color: var(--y-text-green); }

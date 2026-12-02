@@ -384,6 +384,15 @@ pub enum Cmd {
         /// The metadata level to record (`None`: the default of the mode).
         metadata: Option<GitMetadata>,
     },
+    /// What "Strip YANTT metadata" would change in the notes under the folder
+    /// `scope` (`""`: the whole vault). Writes nothing. Replies `stripPreview`.
+    StripPreview { scope: String, kinds: StripKinds },
+    /// Strip the previewed notes: each only if it is still as previewed
+    /// (`expect`), else it is skipped. Replies `stripApplied`.
+    StripApply {
+        files: Vec<StripTarget>,
+        kinds: StripKinds,
+    },
     /// Move the folder of the nested repository `root` to `to` (vault-relative,
     /// must not exist, same file system) and update `.notes.toml`. Open notes in
     /// it follow (`docMoved`), then `repoMoved`. Refused while it has unsaved
@@ -599,6 +608,50 @@ pub enum GitFlag {
     Conflicted,
     Untracked,
     Ignored,
+}
+
+/// What "Strip YANTT metadata" removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StripKinds {
+    /// The frontmatter keys the app writes (`created`, `type`, `topics`); a block
+    /// left empty goes too.
+    pub frontmatter: bool,
+    /// Task block ids (`^t-…`).
+    pub ids: bool,
+    /// Inline task fields (`[status:: …]`, `scheduled`, `due`, `done`).
+    pub fields: bool,
+}
+
+/// One line of a strip preview: removed (`del`) or its replacement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StripLine {
+    pub del: bool,
+    /// 1-based line in the file as it is now (of the removed line, or the one replaced).
+    pub line: u32,
+    pub text: String,
+}
+
+/// A note a strip would change, with the hash its preview is based on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StripFile {
+    pub path: VaultPath,
+    pub expect: ContentHash,
+    pub lines: Vec<StripLine>,
+}
+
+/// A note to strip, as previewed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StripTarget {
+    pub path: VaultPath,
+    pub expect: ContentHash,
 }
 
 /// One changed path of a repository (relative to the repository).
@@ -1118,6 +1171,17 @@ pub enum Reply {
     /// Result of the git commands and `gitStatus`.
     GitStatus {
         repos: Vec<GitRepoState>,
+    },
+    /// Result of `stripPreview`.
+    StripPreview {
+        files: Vec<StripFile>,
+        /// Notes that cannot be stripped (e.g. invalid frontmatter), with the reason.
+        skipped: Vec<String>,
+    },
+    /// Result of `stripApply`: what was written, what was skipped and why.
+    StripApplied {
+        written: Vec<VaultPath>,
+        skipped: Vec<String>,
     },
     /// Result of `repoFolders`.
     RepoFolders {

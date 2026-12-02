@@ -6287,6 +6287,7 @@ dependencies = [
  "jiff 1.0.3",
  "serde",
  "serde_json",
+ "similar",
  "tempfile",
  "yantt-config",
  "yantt-core-types",

@@ -25,6 +25,7 @@ import type { Recovery } from "./Recovery";
 import type { SearchHit } from "./SearchHit";
 import type { SettingsSnapshot } from "./SettingsSnapshot";
 import type { SettingsWritten } from "./SettingsWritten";
+import type { StripFile } from "./StripFile";
 import type { ThemePayload } from "./ThemePayload";
 import type { ThemeSummary } from "./ThemeSummary";
 import type { TodoGroup } from "./TodoGroup";
@@ -116,7 +117,11 @@ offline: boolean,
 /**
  * Zotero answers, but Better BibTeX is not installed or enabled.
  */
-bbtMissing: boolean, } } | { "type": "settings", "data": { settings: SettingsSnapshot, } } | { "type": "settingsWritten", "data": { result: SettingsWritten, } } | { "type": "configText", "data": { path: string, text: string, hash: ContentHash, exists: boolean, } } | { "type": "connectionTest", "data": { result: ConnectionTest, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, bbtMissing: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "claudeInfo", "data": { path: string | null, folder: string, confirmed: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "repoFolders", "data": { folders: Array<string>, selected: Array<string> | null, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
+bbtMissing: boolean, } } | { "type": "settings", "data": { settings: SettingsSnapshot, } } | { "type": "settingsWritten", "data": { result: SettingsWritten, } } | { "type": "configText", "data": { path: string, text: string, hash: ContentHash, exists: boolean, } } | { "type": "connectionTest", "data": { result: ConnectionTest, } } | { "type": "citeInfo", "data": { item: CiteItem | null, offline: boolean, bbtMissing: boolean, } } | { "type": "literatureNote", "data": { path: VaultPath, created: boolean, } } | { "type": "changedNotes", "data": { notes: Array<ChangedNote>, indexing: boolean, } } | { "type": "claudeInfo", "data": { path: string | null, folder: string, confirmed: boolean, } } | { "type": "gitStatus", "data": { repos: Array<GitRepoState>, } } | { "type": "stripPreview", "data": { files: Array<StripFile>, 
+/**
+ * Notes that cannot be stripped (e.g. invalid frontmatter), with the reason.
+ */
+skipped: Array<string>, } } | { "type": "stripApplied", "data": { written: Array<VaultPath>, skipped: Array<string>, } } | { "type": "repoFolders", "data": { folders: Array<string>, selected: Array<string> | null, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
 /**
  * Local date the Today flags were computed for.
  */

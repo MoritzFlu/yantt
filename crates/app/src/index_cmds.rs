@@ -218,6 +218,35 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 _ => Err(unexpected()),
             }
         }
+        Cmd::StripPreview { scope, kinds } => {
+            let index = index.ok_or_else(busy)?;
+            match op(&host, &index, Request::StripPreview { scope, kinds })? {
+                Response::StripPreview { files, skipped } => {
+                    Ok(Reply::StripPreview { files, skipped })
+                }
+                _ => Err(unexpected()),
+            }
+        }
+        Cmd::StripApply { files, kinds } => {
+            let index = index.ok_or_else(busy)?;
+            let (mut written, mut skipped) = (Vec::new(), Vec::new());
+            for f in files {
+                let req = Request::StripFile {
+                    path: f.path.clone(),
+                    expect: f.expect,
+                    kinds,
+                };
+                match run_write(app, &host, &index, req) {
+                    Ok(Response::Written { changed: true, .. }) => written.push(f.path),
+                    Ok(_) => {}
+                    Err(e) if e.message.starts_with("stale") => {
+                        skipped.push(format!("{}: changed since the preview", f.path.as_str()))
+                    }
+                    Err(e) => skipped.push(format!("{}: {}", f.path.as_str(), e.message)),
+                }
+            }
+            Ok(Reply::StripApplied { written, skipped })
+        }
         Cmd::SetMeta {
             path,
             expect,
@@ -341,6 +370,8 @@ pub(crate) fn is_index_cmd(cmd: &Cmd) -> bool {
             | Cmd::Capture { .. }
             | Cmd::RenderTemplate { .. }
             | Cmd::SetMeta { .. }
+            | Cmd::StripPreview { .. }
+            | Cmd::StripApply { .. }
             | Cmd::Move { .. }
             | Cmd::CreateNote { .. }
             | Cmd::ChangedNotes

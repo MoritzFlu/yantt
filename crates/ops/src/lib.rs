@@ -16,6 +16,7 @@ mod meta;
 mod mv;
 pub mod policy;
 mod read;
+mod strip;
 mod todo;
 pub mod wire;
 
@@ -146,6 +147,23 @@ pub enum Request {
         heading: String,
         /// Text to add.
         text: String,
+    },
+    /// What stripping the app's metadata would change in the notes under `scope`
+    /// (`""`: all); writes nothing.
+    StripPreview {
+        /// Folder, vault-relative.
+        scope: String,
+        /// What to remove.
+        kinds: yantt_core_types::StripKinds,
+    },
+    /// Strips the app's metadata from one note, if it is still `expect`.
+    StripFile {
+        /// Note.
+        path: VaultPath,
+        /// Hash the preview was made from.
+        expect: ContentHash,
+        /// What to remove.
+        kinds: yantt_core_types::StripKinds,
     },
     /// Set, replace or delete one frontmatter key.
     SetMeta {
@@ -528,6 +546,13 @@ pub enum Response {
         /// `false` if the edit left the bytes unchanged (nothing written).
         changed: bool,
     },
+    /// Result of `strip_preview`.
+    StripPreview {
+        /// Notes that would change.
+        files: Vec<yantt_core_types::StripFile>,
+        /// Notes that cannot be stripped, with the reason.
+        skipped: Vec<String>,
+    },
     /// Result of `move`.
     Move {
         /// What moved.
@@ -619,6 +644,12 @@ pub fn handle<F: Fs>(ctx: &OpsCtx<'_, F>, req: Request) -> Result<Response, OpsE
             value,
         } => meta::set_meta(ctx, &path, expect, &key, value.as_ref()),
         Request::Move { from, to, expect } => mv::move_note(ctx, &from, &to, expect),
+        Request::StripPreview { scope, kinds } => strip::preview(ctx, &scope, kinds),
+        Request::StripFile {
+            path,
+            expect,
+            kinds,
+        } => strip::strip_file(ctx, &path, expect, kinds),
         Request::Backlinks { path } => read::backlinks(ctx, &path),
         Request::Capture {
             title,

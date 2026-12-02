@@ -17,6 +17,7 @@ yantt-config = { path = "../config" }
 serde = { workspace = true }
 blake3 = { workspace = true }
 jiff = "1.0.3"
+similar = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

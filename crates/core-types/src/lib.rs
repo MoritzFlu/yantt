@@ -25,8 +25,9 @@ pub use protocol::{
     BacklinkItem, Candidate, ChangeOrigin, ChangedNote, Cmd, CompleteKind, ConfigFileKind,
     ConfigPayload, CoreEvent, DirEntry, EditorSettings, FacetCount, GitFile, GitFlag, GitKind,
     GitMetadata, GitMode, GitRepoState, HeadingItem, KeyBind, MetaInput, NoteSummary, OriginKind,
-    OutputMode, Recovery, ReplayOutcome, Reply, SearchHit, Secret, ThemePayload, ThemeSummary,
-    TrashItem, UiError, UiErrorKind, UserCommandInfo,
+    OutputMode, Recovery, ReplayOutcome, Reply, SearchHit, Secret, StripFile, StripKinds,
+    StripLine, StripTarget, ThemePayload, ThemeSummary, TrashItem, UiError, UiErrorKind,
+    UserCommandInfo,
 };
 pub use settings::{
     ConnectionTest, FieldError, LintRow, SettingDef, SettingEdit, SettingKind, SettingValue,
