@@ -17,7 +17,7 @@ pub const HOST: &str = "git.overleaf.com";
 /// The user name Overleaf expects.
 pub const USERNAME: &str = "git";
 /// Warning for the plaintext fallback.
-pub const PLAINTEXT_WARNING: &str = "no keyring helper (git-credential-libsecret) found: the token is stored as plain text in a file readable only by you";
+pub const PLAINTEXT_WARNING: &str = "no working keyring (git-credential-libsecret with a Secret Service) found: the token is stored as plain text in a file readable only by you";
 
 /// What a token is valid for: the scope of the credential helper.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,13 +151,16 @@ pub fn default_store_path() -> Option<PathBuf> {
     store_path(x.as_deref(), h.as_deref())
 }
 
-/// Picks the libsecret helper if `git credential-libsecret` exists, else the
-/// store file `store`.
+/// Picks the libsecret helper if a lookup through it works, else the store
+/// file `store`. The helper can be installed while no Secret Service answers on
+/// the session bus (a KDE desktop without the KWallet bridge): a token handed
+/// to it would then be lost, so a probe lookup decides, not the helper's mere
+/// presence.
 pub fn detect(git: &dyn GitRun, store: PathBuf) -> Helper {
-    // The helper prints its usage and exits 1 when run without an action; a
-    // missing one makes git say that it is not a git command.
-    match git.exec(&["credential-libsecret"], Kind::Local, None) {
-        Ok(o) if !o.stderr.contains("is not a git command") => Helper::Libsecret,
+    // A missing entry is not an error; a missing helper or keyring service is.
+    let probe = b"protocol=https\nhost=yantt-probe.invalid\n\n";
+    match git.exec(&["credential-libsecret", "get"], Kind::Local, Some(probe)) {
+        Ok(o) if o.code == 0 => Helper::Libsecret,
         _ => Helper::Store(store),
     }
 }
@@ -327,6 +330,7 @@ mod tests {
     struct Fake {
         calls: RefCell<Vec<Call>>,
         stderr: String,
+        code: i32,
     }
 
     impl GitRun for Fake {
@@ -336,7 +340,7 @@ mod tests {
                 s.map(<[u8]>::to_vec),
             ));
             Ok(Output {
-                code: 0,
+                code: self.code,
                 stdout: Vec::new(),
                 stderr: self.stderr.clone(),
             })
@@ -425,13 +429,22 @@ mod tests {
 
     #[test]
     fn detection() {
+        // A working keyring: the lookup finds nothing and exits 0.
+        let f = Fake::default();
+        assert_eq!(detect(&f, "/x".into()), Helper::Libsecret);
+        assert_eq!(f.calls.borrow()[0].0, ["credential-libsecret", "get"]);
+        // Helper installed, but no Secret Service on the bus.
         let f = Fake {
-            stderr: "usage: git-credential-libsecret <get|store|erase>".into(),
+            stderr:
+                "CRITICAL **: lookup failed: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown"
+                    .into(),
+            code: 1,
             ..Fake::default()
         };
-        assert_eq!(detect(&f, "/x".into()), Helper::Libsecret);
+        assert_eq!(detect(&f, "/x".into()), Helper::Store("/x".into()));
         let f = Fake {
             stderr: "git: 'credential-libsecret' is not a git command.".into(),
+            code: 1,
             ..Fake::default()
         };
         assert_eq!(detect(&f, "/x".into()), Helper::Store("/x".into()));
