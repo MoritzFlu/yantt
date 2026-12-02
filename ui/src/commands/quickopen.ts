@@ -8,7 +8,7 @@ import { commands, runCommand, type Command } from "../registry";
 import { bindingFor } from "../shell/keys";
 import { recentPaths } from "../notes/recent";
 import { toastError } from "../shell/toast";
-import { openQuickInput, type Item, type QuickInputMode } from "../shell/quickinput";
+import { openQuickInput, type Item, type QuickInputMode, type QuickInputOptions } from "../shell/quickinput";
 import { errorText } from "../util/error";
 
 const RECENT_MAX = 5;
@@ -250,6 +250,35 @@ export function openQuickOpen(deps: QuickOpenDeps = defaultListDeps, initial = "
     },
     prefixModes: { ">": commandMode },
   });
+}
+
+/** Idle time after the last keystroke before the vault search asks the core. */
+export const VAULT_SEARCH_DEBOUNCE_MS = 150;
+
+/** Full-text search over note contents: every query of 2+ characters goes to the core search. */
+export function vaultSearchMode(deps: QuickOpenDeps = defaultListDeps): QuickInputOptions {
+  let seq = 0;
+  return {
+    placeholder: "Search in vault: words from the text (type:x topic:y filters work too)",
+    items: () => [],
+    isSearch: (q) => q.trim().length >= MIN_TEXT_QUERY,
+    // Debounced; a query superseded while waiting never reaches the core (the box drops its result).
+    search: async (q) => {
+      const mine = ++seq;
+      await new Promise((r) => setTimeout(r, VAULT_SEARCH_DEBOUNCE_MS));
+      if (mine !== seq) return [];
+      return hitItems(await deps.search(q.trim(), 50), true);
+    },
+    empty: (q) => (q.trim().length < MIN_TEXT_QUERY ? "Type at least 2 characters" : `No notes contain "${q.trim()}"`),
+    onPick(item) {
+      const hit = item.data as { path: string; line: number } | undefined;
+      if (hit) deps.open(hit.path, hit.line > 0 ? { line: hit.line } : undefined);
+    },
+  };
+}
+
+export function openVaultSearch(deps: QuickOpenDeps = defaultListDeps, initial = ""): () => void {
+  return openQuickInput({ ...vaultSearchMode(deps), initial });
 }
 
 export function registerQuickInputCommands(deps: QuickOpenDeps = defaultListDeps): void {
