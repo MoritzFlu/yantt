@@ -20,7 +20,7 @@ use crate::watch::{WatchEvent, rel};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockWriteGuard, Weak};
 use std::time::{Duration, Instant};
 use yantt_core_types::CoreEvent;
 use yantt_index::{Index, IndexEvent};
@@ -41,6 +41,9 @@ pub struct IndexHost {
     ready_cv: Condvar,
     cancelled: AtomicBool,
     settle_hook: Mutex<Option<SettleHook>>,
+    /// Operations hold it shared; moving a repository's folder holds it alone, so no
+    /// socket or UI write lands on the old path while the folder moves.
+    writes: RwLock<()>,
 }
 
 /// See [`yantt_ops::OpsCtx::with_settle_hook`].
@@ -60,6 +63,7 @@ impl IndexHost {
             ready_cv: Condvar::new(),
             cancelled: AtomicBool::new(false),
             settle_hook: Mutex::new(None),
+            writes: RwLock::new(()),
         })
     }
 
@@ -126,6 +130,7 @@ impl IndexHost {
     /// The operation uses its own [`Vault`] value (no open documents): writes are
     /// compare-and-swap on the file, so the watcher reports them as external changes.
     pub fn run_op(&self, index: &Index, req: Request) -> Result<Response, OpsError> {
+        let _writes = self.writes.read().unwrap_or_else(PoisonError::into_inner);
         let vault = Vault::new(self.root.clone(), RealFs);
         let hook = lock(&self.settle_hook).clone();
         let mut ctx = OpsCtx::new(&vault, index).with_clock(now_local);
@@ -133,6 +138,11 @@ impl IndexHost {
             ctx = ctx.with_settle_hook(h);
         }
         handle(&ctx, req)
+    }
+
+    /// Holds back every operation until the guard is dropped (see `writes`).
+    pub(crate) fn pause_ops(&self) -> RwLockWriteGuard<'_, ()> {
+        self.writes.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Installs a hook called before each displaced file is settled (tests).

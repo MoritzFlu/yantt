@@ -304,3 +304,36 @@ fn the_watchers_own_rename_after_a_move_changes_nothing() {
     assert_eq!(doc.path.as_str(), "work/proj/top.md");
     assert!(!fx.vault.join("repos/m").exists());
 }
+
+#[test]
+fn an_operation_sent_during_a_move_waits_for_it() {
+    let fx = with_repo();
+    let host = fx.app.index_host().unwrap();
+    let index = host.wait_index(std::time::Duration::from_secs(10)).unwrap();
+    let writer = {
+        let (host, index) = (Arc::clone(&host), Arc::clone(&index));
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let r = host.run_op(
+                &index,
+                yantt_ops::Request::Create {
+                    path: vp("repos/m/new.md"),
+                    template: None,
+                    title: None,
+                },
+            );
+            (r.is_ok(), std::time::Instant::now())
+        })
+    };
+    let start = std::time::Instant::now();
+    set_fault(Some(Fault::SlowAfterRename));
+    mv(&fx, "repos/m", "work/proj").unwrap();
+    set_fault(None);
+    let (ok, wrote) = writer.join().unwrap();
+    assert!(ok);
+    // The write waited for the move (300 ms after the rename), never landing
+    // in the folder while it moved.
+    assert!(wrote >= start + std::time::Duration::from_millis(300));
+    assert!(fx.vault.join("work/proj/top.md").is_file());
+    assert!(!fx.vault.join("work/proj/new.md").exists());
+}

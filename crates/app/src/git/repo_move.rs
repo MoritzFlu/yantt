@@ -21,6 +21,8 @@ pub(crate) enum Fault {
     NotesChanged,
     /// Like `NotesChanged`, and the rename back fails too.
     NotesChangedAndRenameBack,
+    /// The move takes a while after the rename.
+    SlowAfterRename,
 }
 
 #[cfg(test)]
@@ -305,6 +307,10 @@ pub(super) fn repo_move(app: &AppState, key: &str, to: &str) -> Result<Reply, Ui
         }
     };
 
+    // No socket or UI operation runs until the index and the map know the new place
+    // (one queued with the old path would make that folder again).
+    let host = app.index_host();
+    let pause = host.as_deref().map(crate::indexer::IndexHost::pause_ops);
     // No save may land in the old place between the rename and the retarget.
     let mut g = lock(&app.inner);
     let renamed = if fault_is(Fault::Rename) {
@@ -320,6 +326,9 @@ pub(super) fn repo_move(app: &AppState, key: &str, to: &str) -> Result<Reply, Ui
             UiErrorKind::Io,
             format!("cannot move {key} to {to}: {e}"),
         ));
+    }
+    if fault_is(Fault::SlowAfterRename) {
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
     if fault_is(Fault::NotesChanged) || fault_is(Fault::NotesChangedAndRenameBack) {
         let f = root.join(yantt_config::notes::NOTES_FILE);
@@ -386,12 +395,12 @@ pub(super) fn repo_move(app: &AppState, key: &str, to: &str) -> Result<Reply, Ui
     }
     let new_paths: Vec<VaultPath> = moved.iter().map(|(_, _, t)| t.clone()).collect();
     crate::origin::record(app, &root, &new_paths, &crate::socket::Caller::local());
-    if let Some(host) = app.index_host()
+    if let Some(host) = &host
         && let Some(index) = host.index()
     {
         crate::socket::after_events(
             Some(app),
-            &host,
+            host,
             &index,
             &[WatchEvent::Renamed {
                 from: from_abs,
@@ -401,6 +410,7 @@ pub(super) fn repo_move(app: &AppState, key: &str, to: &str) -> Result<Reply, Ui
         );
     }
     reload_map(app);
+    drop(pause);
     refresh_status(app);
     let emit = app.emitter();
     for (id, _, path) in moved {
