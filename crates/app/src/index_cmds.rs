@@ -135,7 +135,16 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
                 indexing: true,
             },
             |i| Reply::Notes {
-                notes: list_notes(&i, &app.git.created_dates(host.root())),
+                notes: list_notes(
+                    &i,
+                    &crate::git::created_dates(app, host.root(), |app| {
+                        if let Some(i) = app.index_host().and_then(|h| h.index()) {
+                            (app.emitter())(yantt_core_types::CoreEvent::IndexChanged {
+                                generation: i.generation(),
+                            });
+                        }
+                    }),
+                ),
                 indexing: false,
             },
         )),
