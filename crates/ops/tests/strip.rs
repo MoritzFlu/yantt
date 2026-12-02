@@ -140,3 +140,49 @@ fn apply_strips_by_compare_and_swap_and_keeps_everything_else() {
     );
     assert!(!t.contains("^t-k3x7ab") && t.contains("^t-zzzzzz"), "{t}");
 }
+
+/// `text` as `shared/n.md` after stripping `kinds`.
+fn strip_one(text: &str, kinds: StripKinds) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("shared")).unwrap();
+    std::fs::write(root.join("shared/n.md"), text).unwrap();
+    let vault = Vault::new(root.clone(), RealFs);
+    let index = Index::build(root.clone(), Arc::new(RealFs));
+    let ctx = OpsCtx::new(&vault, &index);
+    handle(
+        &ctx,
+        Request::StripFile {
+            path: vp("shared/n.md"),
+            expect: ContentHash::of(text.as_bytes()),
+            kinds,
+        },
+    )
+    .unwrap();
+    std::fs::read_to_string(root.join("shared/n.md")).unwrap()
+}
+
+#[test]
+fn task_lines_lose_only_the_removed_bytes() {
+    let cases = [
+        // A foreign field glued to ours, odd spacing and a `*` marker stay as written.
+        (
+            "*   [ ]   Ask  Max [prio::high][due:: 2026-12-03]   [x:: 1] ^t-k3x7ab\n",
+            "*   [ ]   Ask  Max [prio::high]  [x:: 1]\n",
+        ),
+        (
+            "- [ ] a [due:: 2026-12-03][prio:: high]\n",
+            "- [ ] a [prio:: high]\n",
+        ),
+        (
+            "- [ ] a  [status:: waiting]  [prio::  high ]\r\n- [x] b [done:: 2026-11-27] ^t-aaaaaa\r\n",
+            "- [ ] a   [prio::  high ]\r\n- [x] b\r\n",
+        ),
+        // No line terminator at the end.
+        ("- [ ] last [due:: 2026-01-01] ^t-bbbbbb", "- [ ] last"),
+        ("- [ ] ^t-cccccc", "- [ ]"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(strip_one(input, ALL), want, "{input:?}");
+    }
+}

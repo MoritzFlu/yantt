@@ -11,6 +11,7 @@ use crate::edit::{commit, load_expect};
 use crate::error::OpsError;
 use crate::meta::set_meta_text;
 use std::collections::HashSet;
+use std::ops::Range;
 use yantt_core_types::{ContentHash, StripFile, StripKinds, StripLine, VaultPath};
 use yantt_index::extract::TaskLine;
 use yantt_index::frontmatter;
@@ -20,6 +21,54 @@ use yantt_vault::fs::Fs;
 pub const FRONTMATTER_KEYS: [&str; 3] = ["created", "type", "topics"];
 /// The inline task fields the app writes.
 pub const TASK_FIELDS: [&str; 4] = ["status", "scheduled", "due", "done"];
+
+/// Whether `c` separates the parts of a task line.
+fn is_ws(c: Option<char>) -> bool {
+    matches!(c, Some(' ' | '\t'))
+}
+
+/// The byte ranges of task line `body` that `kinds` removes, ascending: a `^t-` id
+/// and the app's `[key:: value]` groups, each with one separating space where it
+/// sat between two others (or at the end), so the rest of the line stays as written.
+/// Follows the parsing rules of `TaskLine::parse`.
+fn removals(body: &str, kinds: StripKinds) -> Vec<Range<usize>> {
+    let Some(t) = TaskLine::parse(body) else {
+        return Vec::new();
+    };
+    let start = t.prefix.len().min(body.len());
+    let trim = |end: usize| start + body[start..end].trim_end().len();
+    let mut found = Vec::new();
+    let mut end = trim(body.len());
+    if let Some(id) = &t.id {
+        let i = end - id.len() - 1;
+        if kinds.ids && id.starts_with("t-") {
+            found.push(i..end);
+        }
+        end = trim(i);
+    }
+    // Fields from the right, as `TaskLine::parse` takes them off.
+    for (k, _) in t.fields.iter().rev() {
+        let Some(open) = body[start..end].rfind('[').map(|o| start + o) else {
+            break;
+        };
+        if kinds.fields && TASK_FIELDS.contains(&k.as_str()) {
+            found.push(open..end);
+        }
+        end = trim(open);
+    }
+    found.reverse();
+    for r in &mut found {
+        let before = is_ws(body[..r.start].chars().next_back());
+        let rest = &body[r.end..];
+        let after = is_ws(rest.chars().next());
+        if before && (after || rest.trim_end().is_empty()) {
+            r.start -= 1;
+        } else if !before && after {
+            r.end += 1;
+        }
+    }
+    found
+}
 
 /// `n`'s text without the metadata `kinds` names.
 fn strip_text(n: &Loaded, kinds: StripKinds) -> Result<String, OpsError> {
@@ -32,18 +81,14 @@ fn strip_text(n: &Loaded, kinds: StripKinds) -> Result<String, OpsError> {
             let no = u32::try_from(i + 1).unwrap_or(u32::MAX);
             let body = line.trim_end_matches(['\n', '\r']);
             let end = &line[body.len()..];
-            if tasks.contains(&no)
-                && let Some(mut t) = TaskLine::parse(body)
-            {
-                let before = t.clone();
-                if kinds.ids && t.id.as_deref().is_some_and(|id| id.starts_with("t-")) {
-                    t.id = None;
-                }
-                if kinds.fields {
-                    t.fields.retain(|(k, _)| !TASK_FIELDS.contains(&k.as_str()));
-                }
-                if t != before {
-                    out.push_str(&t.render());
+            if tasks.contains(&no) {
+                let cut = removals(body, kinds);
+                if !cut.is_empty() {
+                    let mut b = body.to_owned();
+                    for r in cut.into_iter().rev() {
+                        b.replace_range(r, "");
+                    }
+                    out.push_str(&b);
                     out.push_str(end);
                     continue;
                 }
