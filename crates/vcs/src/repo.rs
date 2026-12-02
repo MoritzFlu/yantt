@@ -40,6 +40,7 @@ pub struct RepoSpec {
 pub struct RepoMap {
     root: PathBuf,
     repos: Vec<RepoSpec>,
+    skipped: Vec<PathBuf>,
 }
 
 fn cfg(m: impl Into<String>) -> VcsError {
@@ -70,11 +71,14 @@ impl RepoMap {
     ///
     /// # Errors
     /// Bad TOML, or a repo path that is absolute, contains `..`, is outside the
-    /// vault (also via symlinks), is duplicated, or has no `.git`.
+    /// vault (also via symlinks), or is duplicated. An entry whose folder is
+    /// missing or has no `.git` is skipped (see [`RepoMap::skipped`]) so one
+    /// moved or deleted folder does not hide every other repo.
     pub fn parse(root: &Path, toml_text: &str, backup_enabled: bool) -> Result<Self, VcsError> {
         let raw = yantt_config::notes::parse(toml_text).map_err(cfg)?;
         let canon_root = root.canonicalize()?;
         let mut repos = Vec::new();
+        let mut skipped = Vec::new();
         if backup_enabled && root.join(".git").exists() {
             repos.push(RepoSpec {
                 path: PathBuf::new(),
@@ -97,7 +101,8 @@ impl RepoMap {
             }
             let abs = root.join(&rel);
             if !abs.join(".git").exists() {
-                return Err(cfg(format!("repo {:?} has no .git", r.path)));
+                skipped.push(rel);
+                continue;
             }
             if !abs.canonicalize()?.starts_with(&canon_root) {
                 return Err(cfg(format!("repo {:?} resolves outside the vault", r.path)));
@@ -117,6 +122,7 @@ impl RepoMap {
         Ok(Self {
             root: root.to_path_buf(),
             repos,
+            skipped,
         })
     }
 
@@ -136,6 +142,11 @@ impl RepoMap {
     /// The vault root.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Entries skipped because their folder is missing or has no `.git`.
+    pub fn skipped(&self) -> &[PathBuf] {
+        &self.skipped
     }
 
     /// All repos (root first, if present).
@@ -291,8 +302,6 @@ mod tests {
             ("a/../thesis", "dotdot inside"),
             (".", "dot"),
             ("", "empty"),
-            ("nogit", "no .git"),
-            ("missing", "missing"),
         ] {
             let t = format!("[[repo]]\npath = {path:?}\nmode = \"backup\"\n");
             assert!(RepoMap::parse(d.path(), &t, false).is_err(), "{why}");
@@ -307,6 +316,15 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn an_entry_without_git_is_skipped_and_the_others_stay() {
+        let d = vault();
+        let t = "[[repo]]\npath=\"missing\"\nmode=\"shared\"\nkind=\"overleaf\"\n[[repo]]\npath=\"thesis\"\nmode=\"shared\"\n[[repo]]\npath=\"nogit\"\nmode=\"backup\"\n";
+        let m = RepoMap::parse(d.path(), t, false).unwrap();
+        assert_eq!(m.nested_paths(), [PathBuf::from("thesis")]);
+        assert_eq!(m.skipped(), [PathBuf::from("missing"), "nogit".into()]);
     }
 
     #[test]

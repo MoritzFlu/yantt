@@ -121,7 +121,9 @@ mod tests {
         std::fs::write(vault.join(".notes.toml"), old).unwrap();
         // Valid TOML, but not a repository map: the old text must come back.
         let e = edit_notes(vault, |t| {
-            Ok(format!("{t}[[repo]]\npath = \"nope\"\nmode = \"shared\"\n"))
+            Ok(format!(
+                "{t}[[repo]]\npath = \"../nope\"\nmode = \"shared\"\n"
+            ))
         });
         assert!(e.is_err());
         assert_eq!(
@@ -131,7 +133,9 @@ mod tests {
         // Without a file before, none remains.
         std::fs::remove_file(vault.join(".notes.toml")).unwrap();
         let e = edit_notes(vault, |t| {
-            Ok(format!("{t}[[repo]]\npath = \"nope\"\nmode = \"shared\"\n"))
+            Ok(format!(
+                "{t}[[repo]]\npath = \"../nope\"\nmode = \"shared\"\n"
+            ))
         });
         assert!(e.is_err());
         assert!(!vault.join(".notes.toml").exists());

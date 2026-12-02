@@ -217,7 +217,10 @@ fn plan(app: &AppState, key: &str, to: &str) -> Result<Move, UiError> {
             ));
         }
         (
-            map.nested_paths(),
+            map.nested_paths()
+                .into_iter()
+                .chain(map.skipped().iter().cloned())
+                .collect::<Vec<_>>(),
             map.repos().iter().any(|r| r.path.as_os_str().is_empty()),
         )
     };

@@ -197,7 +197,10 @@ pub(crate) fn reload_map(app: &AppState) {
         }
     };
     if map.repos().iter().any(|r| r.path.as_os_str().is_empty()) {
-        let nested = map.nested_paths();
+        // A skipped entry stays excluded: its folder is meant to be a repo,
+        // not part of the backup.
+        let mut nested = map.nested_paths();
+        nested.extend(map.skipped().iter().cloned());
         if let Err(e) = yantt_vcs::exclude::update(&root, &nested) {
             eprintln!("yantt: cannot update .git/info/exclude: {e}");
         }
@@ -212,8 +215,27 @@ pub(crate) fn reload_map(app: &AppState) {
             );
         }
     }
+    let warning = (!map.skipped().is_empty()).then(|| {
+        let list: Vec<_> = map
+            .skipped()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        format!(
+            "Git repositories (.notes.toml): skipped {} (folder missing or no .git)",
+            list.join(", ")
+        )
+    });
+    let new_warning = {
+        let mut st = lock(&host.st);
+        let new = warning.is_some() && st.last_map_error != warning;
+        st.last_map_error.clone_from(&warning);
+        new
+    };
+    if let (true, Some(message)) = (new_warning, warning) {
+        (app.emitter())(CoreEvent::Toast { message });
+    }
     let mut st = lock(&host.st);
-    st.last_map_error = None;
     st.root = Some(root);
     let mut repos = BTreeMap::new();
     for spec in map.repos() {
