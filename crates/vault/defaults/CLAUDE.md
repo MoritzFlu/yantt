@@ -6,7 +6,7 @@ Folders are free-form; there is no required structure beyond `inbox/`, `assets/`
 
 ## Frontmatter
 
-Every note starts with YAML frontmatter:
+Notes start with YAML frontmatter (except in repositories whose metadata level is not `full`, see below):
 
 ```yaml
 ---
@@ -38,6 +38,13 @@ When sorting a note:
 1. Set `type` and `topics` in the frontmatter.
 2. Move it into a fitting folder.
 3. Never delete content.
+
+## Nested repositories
+
+`[[repo]]` entries in `.notes.toml` set `metadata = "full" | "minimal" | "off"` (default: `full` for backup, `minimal` for shared, `off` for Overleaf).
+- `minimal`: add no frontmatter, `^t-` ids or `[done:: ...]` on your own; write only what the user asks for.
+- `off`: add no YANTT metadata at all; `yantt` refuses such writes with an error.
+- Never commit or push a shared or Overleaf repository unless asked; pushes reach co-authors.
 
 ## Rules
 

@@ -34,7 +34,12 @@ Full reference: `docs/agents.md` in the yantt repo (`/home/harry/Git/yantt`).
 - `[[repo]]` in `.notes.toml` has `path`, `mode = "backup" | "shared"`, `kind = "plain" | "overleaf"`.
 - `backup`: the app commits and pushes by itself. Do not commit or push it yourself unless asked.
 - `shared` (co-authors, Overleaf under `overleaf/<name>`): never commit, push or `yantt overleaf push` without the user asking. Pushes reach co-authors.
-- In shared/Overleaf repos do not add YANTT metadata (frontmatter `type`/`topics`/`created`, `^t-` ids, `[key:: value]` fields). A per-repo `metadata = "full" | "minimal" | "off"` setting is planned; until it exists, treat shared repos as `off`. (Planned, not in the code yet.)
+- `[[repo]]` also has `metadata = "full" | "minimal" | "off"`; default: `full` for backup, `minimal` for shared, `off` for Overleaf. The innermost repo containing a note decides; outside all repos it is `full`. A broken `.notes.toml` makes everything `off`.
+  - `full`: `yantt` adds frontmatter (`created`, `type`, `topics`), `^t-` ids and `[done:: ...]` by itself.
+  - `minimal`: nothing automatic (no frontmatter on `capture`, no `^t-` ids, no `done::`); only what you pass explicitly is written.
+  - `off`: writes that add frontmatter or task fields (`set-meta`, `replace` adding frontmatter, `capture --type/--topic`, task fields via `todo`) fail with exit 6 "YANTT metadata is off in this repository". Do not work around it by writing the text yourself.
+- Removing existing YANTT metadata is the app's "Git: Strip YANTT Metadata…" (no CLI command); ask the user.
+- A `[[repo]]` entry whose folder has no `.git` is skipped by `yantt git`.
 - `yantt git status [--repo PATH]` is read-only and safe; `git commit|pull|push` and `overleaf push` are writes: ask first.
 
 ## Reading cheaply
