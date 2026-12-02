@@ -38,7 +38,7 @@ Text for `replace`, `append-section` and `capture` comes from stdin.
 
 Tasks are Markdown notes: one file per group in `todos/` (`todos/inbox.md` is the default group).
 Any `- [ ]` item at the top level is a task; indented lines below it belong to it.
-Inline fields `[key:: value]` and a block id `^t-xxxxxx` come last on the line; the id is added on the first edit.
+Inline fields `[key:: value]` and a block id `^t-xxxxxx` come last on the line; the id is added on the first edit (only where the metadata level is `full`).
 
 ```markdown
 ---
@@ -68,13 +68,37 @@ Dates: `today tomorrow fri +3d +2w 12-03 2026-12-03` (`none` clears); `done` on 
 `todo move` inserts into the target and then removes from the source; exit 7 means the task is now in both groups.
 `todo list` exits 1 when nothing matches.
 
+## Repositories and metadata
+
+Nested git repositories are `[[repo]]` entries in the vault's `.notes.toml` with `path`, `mode = "backup" | "shared"`, `kind = "plain" | "overleaf"` and `metadata = "full" | "minimal" | "off"`.
+A `backup` repository is committed and pushed by the app; a `shared` one (co-authors, Overleaf projects under `overleaf/<name>`) only when the user asks.
+An entry whose folder has no `.git` is skipped.
+
+```sh
+yantt git status                              # every repository: branch, ahead/behind, changed files; read-only
+yantt git commit|pull|push [--repo PATH] ...  # commit needs -m MSG; --repo is relative to the vault (default: the only one)
+yantt overleaf add <url> [--name NAME]        # clone into overleaf/<name>; token from stdin, or asked without echo
+yantt overleaf push [ROOT] -m MSG             # pull, commit all and push (default: the only Overleaf repository)
+```
+
+`commit`, `pull`, `push` and `overleaf push` reach the remote or co-authors: run them only when the user asks.
+
+The metadata level defaults to `full` for backup, `minimal` for shared and `off` for Overleaf repositories.
+The innermost repository containing a note decides; outside all repositories it is `full`; a broken `.notes.toml` makes everything `off`.
+
+- `full`: `yantt` adds frontmatter (`created`, `type`, `topics`), `^t-` ids and `[done:: ...]` by itself.
+- `minimal`: nothing automatic (no frontmatter on `capture`, no `^t-` ids, no `done::`); only what you pass explicitly is written.
+- `off`: writes that add frontmatter or task fields (`set-meta`, `replace` adding frontmatter, `capture --type/--topic`, task fields via `todo`) fail with exit 6, "YANTT metadata is off in this repository". Do not write the text by hand instead.
+
+Removing existing YANTT metadata is the app's "Git: Strip YANTT Metadata…"; there is no CLI command.
+
 ## Output
 
 Plain TSV, one record per line, tabs and newlines inside fields replaced by spaces.
 `search`: `path line title type topics snippet`, at most 20 hits (`--limit N`), then `+N more`.
 `get`: first line `hash<TAB><hash><TAB>lines<TAB>a-b`, then the text (with `-n` each line is `N<TAB>text`).
 `outline`: `from-to<TAB>level<TAB>text`, the line range of each section (usable as `get note.md:from-to`).
-Writes print `ok<TAB><new hash>`; `move` prints `ok<TAB><new path>` plus `updated` and `skipped` lines for the notes whose links were fixed or could not be.
+Writes print `ok<TAB><new hash>`; `git` prints a message line, then per repository `repo<TAB>path<TAB>mode<TAB>kind<TAB>branch<TAB>+ahead<TAB>-behind` and its changed files and `conflict` lines; `move` prints `ok<TAB><new path>` plus `updated` and `skipped` lines for the notes whose links were fixed or could not be.
 `context` prints JSON `{path, selection, cursor_line}`, plus `events` (the latest `overwritten` entries of `yantt log`) when there are any.
 A partial regex search (2 s cap) prints a `partial:` note on stderr.
 
@@ -88,7 +112,7 @@ A partial regex search (2 s cap) prints a `partial:` note on stderr.
 | 3 | stale hash: stderr `stale: current=<hash>`, nothing written |
 | 4 | app unreachable, protocol mismatch, or app running without a socket |
 | 5 | I/O error |
-| 6 | not found or invalid request |
+| 6 | not found or invalid request (also a metadata write where metadata is `off`) |
 | 7 | `todo move`: the task is in both groups, remove the old copy |
 
 ## Workflow: get, edit with `--expect`
