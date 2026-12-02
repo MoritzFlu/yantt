@@ -55,10 +55,12 @@ pub fn render_nested(existing: &str) -> String {
 fn render_block(existing: &str, lines: &[String]) -> String {
     let mut keep: Vec<&str> = Vec::new();
     let mut inside = false;
+    // `lines` takes off a `\r\n` too; a marker with trailing blanks still counts.
+    let is = |l: &str, m: &str| l.trim_end() == m;
     for l in existing.lines() {
-        if l == BEGIN {
+        if is(l, BEGIN) {
             inside = true;
-        } else if l == END && inside {
+        } else if is(l, END) && inside {
             inside = false;
         } else if !inside {
             keep.push(l);
@@ -66,7 +68,7 @@ fn render_block(existing: &str, lines: &[String]) -> String {
     }
     // An unterminated block (hand-edited) swallowed the rest; recover it.
     if inside {
-        keep = existing.lines().take_while(|l| *l != BEGIN).collect();
+        keep = existing.lines().take_while(|l| !is(l, BEGIN)).collect();
     }
     let mut out = keep.join("\n");
     if !lines.is_empty() {
@@ -105,14 +107,35 @@ pub fn update_nested(repo: &Path) -> Result<bool, VcsError> {
     write_block(repo, render_nested)
 }
 
-fn write_block(root: &Path, render: impl FnOnce(&str) -> String) -> Result<bool, VcsError> {
-    let git = root.join(".git");
-    if !git.is_dir() {
-        return Err(VcsError::Config(format!(
-            "{} is not a directory",
-            git.display()
-        )));
+fn read_trim(p: &Path) -> Option<String> {
+    Some(std::fs::read_to_string(p).ok()?.trim().to_owned())
+}
+
+/// The git directory whose `info/exclude` applies to the work tree at `root`:
+/// `.git` itself, or for a linked worktree or submodule (`.git` is a file
+/// `gitdir: <path>`) the common directory that file leads to.
+fn common_dir(root: &Path) -> Result<PathBuf, VcsError> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Ok(dot);
     }
+    let bad = || VcsError::Config(format!("{} is not a git directory", dot.display()));
+    let line = read_trim(&dot).ok_or_else(bad)?;
+    let g = PathBuf::from(line.strip_prefix("gitdir:").ok_or_else(bad)?.trim());
+    let gitdir = if g.is_absolute() { g } else { root.join(g) };
+    let common = match read_trim(&gitdir.join("commondir")) {
+        Some(c) => gitdir.join(c), // an absolute `c` replaces `gitdir`
+        None => gitdir,
+    };
+    if common.is_dir() {
+        Ok(common)
+    } else {
+        Err(bad())
+    }
+}
+
+fn write_block(root: &Path, render: impl FnOnce(&str) -> String) -> Result<bool, VcsError> {
+    let git = common_dir(root)?;
     let file = git.join("info/exclude");
     let old = match std::fs::read_to_string(&file) {
         Ok(t) => t,
@@ -254,5 +277,39 @@ mod tests {
         let out = git(&["status", "--porcelain", "--untracked-files=all"]);
         let s = String::from_utf8(out.stdout).unwrap();
         assert_eq!(s.trim(), "?? main.tex", "{s}");
+    }
+
+    #[test]
+    fn crlf_markers_are_recognised() {
+        let crlf = "keep\r\n# >>> yantt-managed \r\n/old/\r\n# <<< yantt-managed\r\nafter\r\n";
+        let t = render(crlf, &n(&["t"]));
+        assert_eq!(t.matches(BEGIN).count(), 1, "{t}");
+        assert!(!t.contains("/old/") && t.contains("keep") && t.contains("after"));
+        assert_eq!(render(&t, &n(&["t"])), t);
+    }
+
+    #[test]
+    fn a_linked_worktree_uses_the_common_exclude_file() {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@e.x"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+        };
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&main, &["worktree", "add", "-q", "../wt"]);
+        let wt = d.path().join("wt");
+        assert!(wt.join(".git").is_file());
+        assert!(update_nested(&wt).unwrap());
+        let t = std::fs::read_to_string(main.join(".git/info/exclude")).unwrap();
+        assert!(t.contains(TEMP_PATTERNS[0]), "{t}");
+        assert!(!update_nested(&wt).unwrap());
     }
 }
