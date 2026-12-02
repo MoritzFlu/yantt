@@ -50,6 +50,7 @@ import { registerCaptureCommands } from "./commands/capture";
 import { installContextReplies } from "./commands/context";
 import { registerFocusCommands } from "./editor/focus";
 import { registerReflowCommand } from "./commands/reflow";
+import { registerFindCommands } from "./commands/find";
 import { registerLintCommands } from "./commands/lint";
 import { installFocusCheck } from "./focus-check";
 import "./devhandle";
@@ -75,6 +76,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerGitStatusItem();
   registerFocusCommands();
   registerReflowCommand();
+  registerFindCommands();
   registerLintCommands();
   registerCommandOutputView();
   registerTerminalView();

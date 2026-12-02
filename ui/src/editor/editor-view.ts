@@ -20,6 +20,7 @@ import { changeExplain } from "./changes";
 import { conflictSupport } from "./conflict";
 import { lintSupport } from "./lint";
 import { DEV } from "../devperf";
+import { findSupport } from "./find";
 
 const notePathSlot = new WeakMap<EditorView, Compartment>();
 
@@ -97,6 +98,7 @@ function extensions(sep: string, onChange: () => void, pathSlot: Compartment, pa
       EditorView.lineWrapping,
       history(),
       keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      findSupport(),
       drawSelection(),
       highlightActiveLine(),
       highlightSpecialChars({ specialChars: SPECIALS }),

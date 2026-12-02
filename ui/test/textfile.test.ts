@@ -5,6 +5,8 @@ const dispatchMock = vi.hoisted(() => vi.fn());
 vi.mock("../src/ipc", () => ({ dispatch: dispatchMock, onCoreEvent: () => () => {} }));
 
 import { EditorView } from "@codemirror/view";
+import { searchPanelOpen } from "@codemirror/search";
+import { openFind } from "../src/editor/find";
 import { commands } from "../src/registry";
 import { TextFileView } from "../src/views/textfile";
 import { registerPreferenceCommands } from "../src/config";
@@ -48,6 +50,14 @@ describe("plain-text settings file", () => {
     // No heading decoration for the comment, no preview widgets.
     expect(root.querySelector(".cm-heading, .y-preview, h1")).toBeNull();
     expect(root.querySelector(".y-textfile-status")!.textContent).toBe("/cfg/config.toml");
+  });
+
+  it("has the find panel", async () => {
+    const { root } = await open();
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>(".cm-editor")!)!;
+    expect(openFind(view)).toBe(true);
+    expect(searchPanelOpen(view.state)).toBe(true);
+    expect(root.querySelector(".cm-search")).not.toBeNull();
   });
 
   it("saves the whole text with the file hash and then uses the new hash", async () => {

@@ -9,6 +9,7 @@ import { dispatch } from "../ipc";
 import { views, type View } from "../registry";
 import { openInCenter } from "../shell/api";
 import { previewHighlight } from "../editor/preview/theme";
+import { findSupport } from "../editor/find";
 import { errorText } from "../util/error";
 
 const NAMES: Record<SettingsFile, string> = { config: "config.toml", keymap: "keymap.toml", notes: ".notes.toml", userCss: "user.css" };
@@ -81,6 +82,7 @@ export class TextFileView implements View {
       drawSelection(),
       highlightActiveLine(),
       keymap.of([{ key: "Mod-s", run: () => (void this.save(), true) }, ...defaultKeymap, ...historyKeymap, indentWithTab]),
+      findSupport(),
       StreamLanguage.define(this.file === "userCss" ? css : toml),
       syntaxHighlighting(previewHighlight),
       EditorView.updateListener.of((u) => {

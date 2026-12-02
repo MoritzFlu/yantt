@@ -73,6 +73,7 @@ want, nothing else.
   (red, orange, yellow, green, blue, purple, gray; plain HTML, readable in any Markdown tool);
   "Format: Highlight" wraps in `==…==`.
 - Command palette (`Ctrl+Shift+P`), quick-open (`Ctrl+P`), named layouts.
+- Find and replace in the note (`Ctrl+F`).
 - Configurable in `~/.config/yantt/`: settings, keymap, `user.css`, own themes,
   own commands (run without a shell).
 
