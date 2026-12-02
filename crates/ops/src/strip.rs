@@ -10,9 +10,10 @@ use crate::doc::Loaded;
 use crate::edit::{commit, load_expect};
 use crate::error::OpsError;
 use crate::meta::set_meta_text;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use yantt_core_types::{ContentHash, StripFile, StripKinds, StripLine, VaultPath};
+use yantt_index::IndexSnap;
 use yantt_index::extract::TaskLine;
 use yantt_index::frontmatter;
 use yantt_vault::fs::Fs;
@@ -21,6 +22,29 @@ use yantt_vault::fs::Fs;
 pub const FRONTMATTER_KEYS: [&str; 3] = ["created", "type", "topics"];
 /// The inline task fields the app writes.
 pub const TASK_FIELDS: [&str; 4] = ["status", "scheduled", "due", "done"];
+
+/// Block ids (without `^`) that a wiki-link, embed or Markdown link points at, with
+/// the notes that do. Ids are unique per vault, so the target is not resolved.
+type Refs = HashMap<String, BTreeSet<String>>;
+
+fn references(snap: &IndexSnap) -> Refs {
+    let mut refs = Refs::new();
+    for e in &snap.notes {
+        let frags = e
+            .wikilinks
+            .iter()
+            .filter_map(|w| w.heading.as_deref())
+            .chain(e.links.iter().filter_map(|l| l.fragment.as_deref()));
+        for f in frags {
+            if let Some(id) = f.trim().strip_prefix("^t-") {
+                refs.entry(format!("t-{id}"))
+                    .or_default()
+                    .insert(e.path.as_str().to_owned());
+            }
+        }
+    }
+    refs
+}
 
 /// Whether `c` separates the parts of a task line.
 fn is_ws(c: Option<char>) -> bool {
@@ -31,7 +55,7 @@ fn is_ws(c: Option<char>) -> bool {
 /// and the app's `[key:: value]` groups, each with one separating space where it
 /// sat between two others (or at the end), so the rest of the line stays as written.
 /// Follows the parsing rules of `TaskLine::parse`.
-fn removals(body: &str, kinds: StripKinds) -> Vec<Range<usize>> {
+fn removals(body: &str, kinds: StripKinds, refs: &Refs) -> Vec<Range<usize>> {
     let Some(t) = TaskLine::parse(body) else {
         return Vec::new();
     };
@@ -41,7 +65,7 @@ fn removals(body: &str, kinds: StripKinds) -> Vec<Range<usize>> {
     let mut end = trim(body.len());
     if let Some(id) = &t.id {
         let i = end - id.len() - 1;
-        if kinds.ids && id.starts_with("t-") {
+        if kinds.ids && id.starts_with("t-") && !refs.contains_key(id.as_str()) {
             found.push(i..end);
         }
         end = trim(i);
@@ -71,7 +95,7 @@ fn removals(body: &str, kinds: StripKinds) -> Vec<Range<usize>> {
 }
 
 /// `n`'s text without the metadata `kinds` names.
-fn strip_text(n: &Loaded, kinds: StripKinds) -> Result<String, OpsError> {
+fn strip_text(n: &Loaded, kinds: StripKinds, refs: &Refs) -> Result<String, OpsError> {
     let eol = n.eol();
     let mut text = n.text().to_owned();
     if kinds.ids || kinds.fields {
@@ -82,7 +106,7 @@ fn strip_text(n: &Loaded, kinds: StripKinds) -> Result<String, OpsError> {
             let body = line.trim_end_matches(['\n', '\r']);
             let end = &line[body.len()..];
             if tasks.contains(&no) {
-                let cut = removals(body, kinds);
+                let cut = removals(body, kinds, refs);
                 if !cut.is_empty() {
                     let mut b = body.to_owned();
                     for r in cut.into_iter().rev() {
@@ -162,6 +186,8 @@ pub(crate) fn preview<F: Fs>(
 ) -> Result<crate::Response, OpsError> {
     let scope = scope.trim_matches('/');
     let snap = ctx.index.snapshot();
+    let refs = references(&snap);
+    let mut kept = Vec::new();
     let mut paths: Vec<VaultPath> = snap
         .notes
         .iter()
@@ -178,7 +204,19 @@ pub(crate) fn preview<F: Fs>(
                 continue;
             }
         };
-        match strip_text(&n, kinds) {
+        if kinds.ids {
+            for id in n.facts.tasks.iter().filter_map(|t| t.id.as_ref()) {
+                if let Some(by) = refs.get(id) {
+                    let by: Vec<&str> = by.iter().map(String::as_str).collect();
+                    kept.push(format!(
+                        "{}: ^{id} kept: referenced by {}",
+                        p.as_str(),
+                        by.join(", ")
+                    ));
+                }
+            }
+        }
+        match strip_text(&n, kinds, &refs) {
             Ok(t) if t != n.text() => files.push(StripFile {
                 lines: diff_lines(n.text(), &t),
                 path: p,
@@ -188,7 +226,11 @@ pub(crate) fn preview<F: Fs>(
             Err(e) => skipped.push(format!("{}: {e}", p.as_str())),
         }
     }
-    Ok(crate::Response::StripPreview { files, skipped })
+    Ok(crate::Response::StripPreview {
+        files,
+        skipped,
+        kept,
+    })
 }
 
 pub(crate) fn strip_file<F: Fs>(
@@ -198,6 +240,6 @@ pub(crate) fn strip_file<F: Fs>(
     kinds: StripKinds,
 ) -> Result<crate::Response, OpsError> {
     let n = load_expect(ctx, path, expect)?;
-    let new = strip_text(&n, kinds)?;
+    let new = strip_text(&n, kinds, &references(&ctx.index.snapshot()))?;
     commit(ctx, path, &n, &new)
 }

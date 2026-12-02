@@ -221,9 +221,15 @@ pub(crate) fn handle(app: &AppState, cmd: Cmd) -> Result<Reply, UiError> {
         Cmd::StripPreview { scope, kinds } => {
             let index = index.ok_or_else(busy)?;
             match op(&host, &index, Request::StripPreview { scope, kinds })? {
-                Response::StripPreview { files, skipped } => {
-                    Ok(Reply::StripPreview { files, skipped })
-                }
+                Response::StripPreview {
+                    files,
+                    skipped,
+                    kept,
+                } => Ok(Reply::StripPreview {
+                    files,
+                    skipped,
+                    kept,
+                }),
                 _ => Err(unexpected()),
             }
         }

@@ -45,6 +45,7 @@ function core(): Sent[] {
         data: {
           files: [{ path: "papers/a.md", expect: "h1", lines: [{ del: true, line: 2, text: "created: 2026-01-02" }, { del: true, line: 7, text: "- [ ] x ^t-abcdef" }, { del: false, line: 7, text: "- [ ] x" }] }],
           skipped: ["papers/bad.md: invalid: the frontmatter is not valid YAML"],
+          kept: ["papers/a.md: ^t-kkkkkk kept: referenced by b.md"],
         },
       };
     if (cmd.type === "stripApply") return { type: "stripApplied", data: { written: ["papers/a.md"], skipped: [] } };
@@ -70,6 +71,7 @@ describe("Strip YANTT Metadata", () => {
     expect(p.textContent).toContain("- 2: created: 2026-01-02");
     expect(p.textContent).toContain("+ 7: - [ ] x");
     expect(p.textContent).toContain("papers/bad.md");
+    expect(p.textContent).toContain("^t-kkkkkk kept: referenced by b.md");
     button(p, "Strip 1 note").click();
     const c = await modal("Strip in a shared repository?");
     button(c, "Strip anyway").click();

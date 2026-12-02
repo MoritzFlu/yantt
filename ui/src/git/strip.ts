@@ -55,7 +55,7 @@ function askKinds(repo: GitRepoState): Promise<StripKinds | null> {
   });
 }
 
-function showPreview(files: StripFile[], skipped: string[]): Promise<boolean> {
+function showPreview(files: StripFile[], skipped: string[], kept: string[]): Promise<boolean> {
   return new Promise((resolve) => {
     const body = el("div", "y-repo-form");
     const n = files.length;
@@ -72,6 +72,7 @@ function showPreview(files: StripFile[], skipped: string[]): Promise<boolean> {
     }
     body.append(pre);
     if (skipped.length) body.append(el("div", "y-git-note", `Not stripped: ${skipped.join("; ")}`));
+    for (const k of kept) body.append(el("div", "y-git-note", k));
     showModal({
       wide: true,
       title: "Strip YANTT metadata: preview",
@@ -105,14 +106,15 @@ export async function stripMetadataFlow(repo: GitRepoState): Promise<void> {
   if (!kinds) return;
   let files: StripFile[];
   let skipped: string[];
+  let kept: string[];
   try {
     const r = await dispatch({ type: "stripPreview", data: { scope: repo.root, kinds } });
     if (r.type !== "stripPreview") throw new Error(`unexpected reply: ${r.type}`);
-    ({ files, skipped } = r.data);
+    ({ files, skipped, kept } = r.data);
   } catch (e) {
     return void toastError(`No preview: ${errorText(e)}`);
   }
-  if (!(await showPreview(files, skipped))) return;
+  if (!(await showPreview(files, skipped, kept))) return;
   if (repo.mode === "shared" && !(await confirmShared(repo, files.length))) return;
   try {
     const r = await dispatch({ type: "stripApply", data: { files: files.map((f) => ({ path: f.path, expect: f.expect })), kinds } });

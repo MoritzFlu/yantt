@@ -552,6 +552,8 @@ pub enum Response {
         files: Vec<yantt_core_types::StripFile>,
         /// Notes that cannot be stripped, with the reason.
         skipped: Vec<String>,
+        /// Task ids left in place because something links to them, with why.
+        kept: Vec<String>,
     },
     /// Result of `move`.
     Move {

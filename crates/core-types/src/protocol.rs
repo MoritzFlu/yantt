@@ -1177,6 +1177,8 @@ pub enum Reply {
         files: Vec<StripFile>,
         /// Notes that cannot be stripped (e.g. invalid frontmatter), with the reason.
         skipped: Vec<String>,
+        /// Task ids kept because a link or embed points at them, with the notes.
+        kept: Vec<String>,
     },
     /// Result of `stripApply`: what was written, what was skipped and why.
     StripApplied {

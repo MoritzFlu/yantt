@@ -121,7 +121,11 @@ bbtMissing: boolean, } } | { "type": "settings", "data": { settings: SettingsSna
 /**
  * Notes that cannot be stripped (e.g. invalid frontmatter), with the reason.
  */
-skipped: Array<string>, } } | { "type": "stripApplied", "data": { written: Array<VaultPath>, skipped: Array<string>, } } | { "type": "repoFolders", "data": { folders: Array<string>, selected: Array<string> | null, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
+skipped: Array<string>, 
+/**
+ * Task ids kept because a link or embed points at them, with the notes.
+ */
+kept: Array<string>, } } | { "type": "stripApplied", "data": { written: Array<VaultPath>, skipped: Array<string>, } } | { "type": "repoFolders", "data": { folders: Array<string>, selected: Array<string> | null, } } | { "type": "saveQueued", "data": { id: DocId, version: number, } } | { "type": "todos", "data": { items: Array<TodoItem>, 
 /**
  * Local date the Today flags were computed for.
  */

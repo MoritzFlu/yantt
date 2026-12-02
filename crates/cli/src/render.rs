@@ -69,7 +69,11 @@ pub fn render(r: &Response, numbers: bool) -> (String, bool) {
         Response::Written { hash, .. } => {
             let _ = writeln!(o, "ok\t{hash}");
         }
-        Response::StripPreview { files, skipped } => {
+        Response::StripPreview {
+            files,
+            skipped,
+            kept,
+        } => {
             empty = files.is_empty();
             for f in files {
                 let _ = writeln!(o, "file\t{}\t{}", field(f.path.as_str()), f.expect);
@@ -80,6 +84,9 @@ pub fn render(r: &Response, numbers: bool) -> (String, bool) {
             }
             for s in skipped {
                 let _ = writeln!(o, "skipped\t{}", field(s));
+            }
+            for s in kept {
+                let _ = writeln!(o, "kept\t{}", field(s));
             }
         }
         Response::Move {

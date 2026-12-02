@@ -43,7 +43,7 @@ fn vp(s: &str) -> VaultPath {
 fn preview_lists_only_the_apps_metadata_and_writes_nothing() {
     let (_d, root, vault, index) = setup();
     let ctx = OpsCtx::new(&vault, &index);
-    let Response::StripPreview { files, skipped } = handle(
+    let Response::StripPreview { files, skipped, .. } = handle(
         &ctx,
         Request::StripPreview {
             scope: "shared".into(),
@@ -185,4 +185,47 @@ fn task_lines_lose_only_the_removed_bytes() {
     for (input, want) in cases {
         assert_eq!(strip_one(input, ALL), want, "{input:?}");
     }
+}
+
+#[test]
+fn referenced_ids_are_kept_and_named_in_the_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("shared")).unwrap();
+    let a = "- [ ] linked ^t-aaaaaa\n- [ ] free ^t-bbbbbb\n- [ ] self ^t-cccccc\n\nSee [[#^t-cccccc]].\n";
+    std::fs::write(root.join("shared/a.md"), a).unwrap();
+    std::fs::write(root.join("b.md"), "![[a#^t-aaaaaa]]\n").unwrap();
+    let vault = Vault::new(root.clone(), RealFs);
+    let index = Index::build(root.clone(), Arc::new(RealFs));
+    let ctx = OpsCtx::new(&vault, &index);
+    let Response::StripPreview { kept, .. } = handle(
+        &ctx,
+        Request::StripPreview {
+            scope: "shared".into(),
+            kinds: ALL,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        kept,
+        [
+            "shared/a.md: ^t-aaaaaa kept: referenced by b.md",
+            "shared/a.md: ^t-cccccc kept: referenced by shared/a.md",
+        ]
+    );
+    handle(
+        &ctx,
+        Request::StripFile {
+            path: vp("shared/a.md"),
+            expect: ContentHash::of(a.as_bytes()),
+            kinds: ALL,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("shared/a.md")).unwrap(),
+        "- [ ] linked ^t-aaaaaa\n- [ ] free\n- [ ] self ^t-cccccc\n\nSee [[#^t-cccccc]].\n"
+    );
 }
