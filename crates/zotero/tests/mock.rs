@@ -406,3 +406,74 @@ fn a_404_of_the_endpoint_marks_the_library_bbt_missing() {
     let a = lib.query("", 0);
     assert!(a.offline && a.bbt_missing);
 }
+
+/// Zotero started late: the session refresh and a live query fail, "Refresh
+/// Library" ends the live back-off at once, and a live query that works again
+/// lets the session refresh run once more.
+#[test]
+fn a_zotero_started_late_is_picked_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bulk = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (u2, b2) = (up.clone(), bulk.clone());
+    let m = Mock::start(move |_, _, body| {
+        if !u2.load(Ordering::SeqCst) {
+            return (503, String::new(), Duration::ZERO);
+        }
+        let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        if v["params"][0].as_str() == Some("") {
+            b2.fetch_add(1, Ordering::SeqCst);
+        }
+        rpc_ok(items())
+    });
+    let lib = Arc::new(Library::new(cfg(&m, dir.path())));
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(lib.refresh_once(move |ok| tx.send(ok).unwrap()));
+    assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert!(lib.search("smith", 5).offline);
+    up.store(true, Ordering::SeqCst);
+    // Still within the back-off: no request.
+    assert!(lib.search("smith", 5).offline);
+    // A refresh failing while Zotero is down again still ends the back-off.
+    up.store(false, Ordering::SeqCst);
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(lib.refresh_now(move |ok| tx.send(ok).unwrap()));
+    assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    up.store(true, Ordering::SeqCst);
+    let a = lib.search("smith", 5);
+    assert!(!a.offline);
+    // The full library is fetched again once.
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(lib.refresh_once(move |ok| tx.send(ok).unwrap()));
+    assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(bulk.load(Ordering::SeqCst), 1);
+    assert!(!lib.refresh_once(|_| {}));
+}
+
+/// "Refresh Library" while a slow full refresh still runs: no second refresh, but
+/// the next query asks Zotero again.
+#[test]
+fn reconnect_during_a_refresh_ends_the_live_back_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let u2 = up.clone();
+    let m = Mock::start(move |_, _, body| {
+        let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        if v["params"][0].as_str() == Some("") {
+            let (st, out, _) = rpc_ok(items());
+            return (st, out, Duration::from_millis(400));
+        }
+        if !u2.load(Ordering::SeqCst) {
+            return (503, String::new(), Duration::ZERO);
+        }
+        rpc_ok(items())
+    });
+    let lib = Arc::new(Library::new(cfg(&m, dir.path())));
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(lib.refresh_once(move |ok| tx.send(ok).unwrap()));
+    assert!(lib.search("smith", 5).offline);
+    up.store(true, Ordering::SeqCst);
+    assert!(!lib.refresh_now(|_| {}), "one refresh at a time");
+    assert!(!lib.search("smith", 5).offline);
+    let _ = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+}

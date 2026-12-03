@@ -261,16 +261,18 @@ impl Library {
     }
 
     /// The user's explicit "Refresh Library": a full refresh in the background,
-    /// even after a timeout pause (which it ends). Returns false if one is running.
+    /// even after a timeout pause. Ends that pause and the per-query back-off. Returns false if one is running.
     pub fn refresh_now(self: &Arc<Self>, done: impl FnOnce(bool) + Send + 'static) -> bool {
         self.ensure_loaded();
         {
             let mut s = lock(&self.state);
+            // Even while a refresh runs, the next query asks Zotero again.
+            s.paused_until = None;
+            s.live_backoff_until = None;
             if s.refreshing {
                 return false;
             }
             s.session_refresh_started = true;
-            s.paused_until = None;
             s.refreshing = true;
         }
         self.spawn_refresh(done);
@@ -302,6 +304,11 @@ impl Library {
         let mut s = lock(&self.state);
         match result {
             Ok(found) => {
+                // Zotero is back after the full refresh failed (started late):
+                // let the session refresh run once more.
+                if s.online == Some(false) && s.source != Some(Source::Zotero) {
+                    s.session_refresh_started = false;
+                }
                 s.live_backoff_until = None;
                 s.bbt_missing = false;
                 Some(found)
