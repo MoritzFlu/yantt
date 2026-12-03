@@ -10,6 +10,7 @@ import { hoverAt } from "../src/editor/preview/hover";
 import { buildCiteCard, citationKeyAt, citeCompletions, showCitationDetails } from "../src/editor/preview/syntax/citations";
 import { parseCitations } from "../src/editor/preview/parser/citation";
 import { citeInfo, resetCiteCache } from "../src/notes/cite";
+import { openCitePicker } from "../src/notes/cite-picker";
 import { resetNotesCache } from "../src/notes/cache";
 import { setInvoke } from "../src/ipc";
 import { setNoteOpenImpl } from "../src/editor/navigate";
@@ -62,12 +63,13 @@ beforeEach(() => {
     switch (cmd.type) {
       case "citeSearch": {
         const q = cmd.data.query.toLowerCase();
-        const items = ITEMS.filter((i) => `${i.shortAuthors} ${i.title} ${i.citekey}`.toLowerCase().includes(q));
+        const items = ITEMS.filter((i) => q.split(/\s+/).every((w) => `${i.shortAuthors} ${i.title} ${i.citekey}`.toLowerCase().includes(w)));
         return { type: "citeResults", data: { items, source: offline ? "cache" : "zotero", offline, bbtMissing } };
       }
       case "citeInfo":
         return { type: "citeInfo", data: { item: ITEMS.find((i) => i.citekey === cmd.data.citekey) ?? null, offline, bbtMissing } };
       case "citeOpenPdf":
+      case "citeRefreshLibrary":
         return { type: "ok" };
       case "citeLiteratureNote":
         return { type: "literatureNote", data: { path: `lit/${cmd.data.citekey}.md`, created: true } };
@@ -169,9 +171,9 @@ function applyOption(v: EditorView, res: NonNullable<Awaited<ReturnType<typeof c
 describe("@ completion", () => {
   it("lists 'Author Year — Title' with the key as detail", async () => {
     const { res } = await complete("see @tsn", 8);
-    expect(res!.options.map((o) => o.detail)).toEqual(["smith2020tsn"]);
+    expect(res!.options.map((o) => o.detail)).toEqual(["smith2020tsn", "several words"]);
     const all = (await complete("see @", 5)).res!;
-    expect(all.options.map((o) => [o.label, o.detail])).toEqual([
+    expect(all.options.filter((o) => o.type === "cite").map((o) => [o.label, o.detail])).toEqual([
       ["Smith & Jones 2020 — Time-Sensitive Networking in Practice", "smith2020tsn"],
       ["Doe 1999 — Extended Berkeley Packet Filters", "doe1999ebpf"],
     ]);
@@ -208,19 +210,51 @@ describe("@ completion", () => {
     }
   });
 
-  it("adds an inert offline row at the end, with the source", async () => {
+  it("adds an offline row with the source that reconnects when picked", async () => {
     offline = true;
     const { v, res } = await complete("x @doe", 6);
-    const last = res!.options.at(-1)!;
-    expect(last.type).toBe("cite-footer");
-    expect(last.label).toContain("Zotero offline");
-    expect(res!.options).toHaveLength(2);
+    const row = res!.options.at(-2)!;
+    expect(row.type).toBe("cite-footer");
+    expect(row.label).toContain("Zotero offline");
+    expect(res!.options).toHaveLength(3);
     applyOption(v, res!, 1, 6);
     expect(v.state.doc.toString()).toBe("x @doe");
+    expect(calls.at(-1)).toEqual({ type: "citeRefreshLibrary" });
+  });
+
+  it("ends with 'Search Zotero…', which opens the search box with the typed text", async () => {
+    const { v, res } = await complete("x @doe", 6);
+    expect(res!.options.at(-1)!.label).toBe("Search Zotero…");
+    applyOption(v, res!, res!.options.length - 1, 6);
+    const input = document.querySelector<HTMLInputElement>(".y-qi-input")!;
+    expect(input.value).toBe("doe");
   });
 
   it("returns nothing when online and nothing matches", async () => {
     expect((await complete("x @zzzz", 7)).res).toBeNull();
+  });
+});
+
+describe("Insert Citation search box", () => {
+  async function pick(text: string, pos: number, query: string): Promise<EditorView> {
+    const v = mk(text, pos);
+    openCitePicker(v, query);
+    const input = document.querySelector<HTMLInputElement>(".y-qi-input")!;
+    input.dispatchEvent(new Event("input"));
+    for (let i = 0; i < 20 && !document.querySelector(".y-qi-row:not(.disabled)"); i++) await new Promise((r) => setTimeout(r, 5));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    return v;
+  }
+
+  it("matches several words in any order and inserts [@key]", async () => {
+    const v = await pick("see ", 4, "packet berkeley");
+    expect(calls.find((c) => c.type === "citeSearch")).toEqual({ type: "citeSearch", data: { query: "packet berkeley", limit: 50 } });
+    expect(v.state.doc.toString()).toBe("see [@doe1999ebpf]");
+  });
+
+  it("inserts @key inside brackets", async () => {
+    const v = await pick("[see ", 5, "smith networking");
+    expect(v.state.doc.toString()).toBe("[see @smith2020tsn");
   });
 });
 
@@ -271,8 +305,8 @@ describe("hover card and details command", () => {
     offline = true;
     bbtMissing = true;
     const { res } = await complete("x @doe", 6);
-    expect(res!.options.at(-1)!.label).toContain("Better BibTeX is not installed");
-    expect(res!.options.at(-1)!.label).not.toContain("Zotero offline");
+    expect(res!.options.at(-2)!.label).toContain("Better BibTeX is not installed");
+    expect(res!.options.at(-2)!.label).not.toContain("Zotero offline");
     await citeInfo("nope");
     const card = buildCiteCard("nope");
     expect(card.textContent).toContain("Better BibTeX is not installed or enabled");

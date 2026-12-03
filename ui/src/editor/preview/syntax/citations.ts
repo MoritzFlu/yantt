@@ -15,6 +15,7 @@ import { hide } from "../helpers";
 import { refreshPreview } from "../refresh";
 import { frontmatterEnd } from "./wikilinks";
 import { errorText } from "../../../util/error";
+import { bracketContext, offlineLabel, openCitePicker, reconnectZotero } from "../../../notes/cite-picker";
 
 const citeMark = Decoration.mark({ class: "y-cite" });
 const unresolvedMark = Decoration.mark({ class: "y-cite y-cite-unresolved" });
@@ -300,15 +301,6 @@ const refresher = ViewPlugin.fromClass(
 
 // --- `@` completion ---------------------------------------------------------------
 
-/** Whether `pos` is inside an unclosed `[` of its line (`[see @…`), and not inside a wiki-link. */
-function insideBrackets(state: EditorState, pos: number): "yes" | "no" | "wiki" {
-  const line = state.doc.lineAt(pos);
-  const before = line.text.slice(0, pos - line.from);
-  const open = before.lastIndexOf("[");
-  if (open < 0 || before.lastIndexOf("]") > open) return "no";
-  return open > 0 && before[open - 1] === "[" ? "wiki" : "yes";
-}
-
 const NO_COMPLETION = new Set(["InlineCode", "FencedCode", "CodeBlock", "Frontmatter", "Link", "URL", "Image"]);
 
 function inCode(state: EditorState, pos: number): boolean {
@@ -323,8 +315,9 @@ const FOOTER = "cite-footer";
 
 /**
  * Completion of `@prefix` from the bibliography (fuzzy over author, year, title and key).
- * Inserts `@key` inside `[ ]` and `[@key]` elsewhere. While Zotero is not reachable a last,
- * inert row says where the results come from.
+ * Inserts `@key` inside `[ ]` and `[@key]` elsewhere. While Zotero is not reachable a row
+ * says where the results come from (picking it reconnects); the last row, "Search Zotero…",
+ * opens the multi-word search box with the typed text.
  */
 export async function citeCompletions(context: CompletionContext): Promise<CompletionResult | null> {
   const m = context.matchBefore(/@[A-Za-z0-9_:.#$%&\-+?<>~/]*/);
@@ -332,7 +325,7 @@ export async function citeCompletions(context: CompletionContext): Promise<Compl
   const prev = m.from > 0 ? context.state.sliceDoc(m.from - 1, m.from) : "";
   if (prev !== "" && !/[\s(\[{"';,*_>-]/.test(prev)) return null;
   if (inCode(context.state, m.from)) return null;
-  const where = insideBrackets(context.state, m.from);
+  const where = bracketContext(context.state, m.from);
   if (where === "wiki") return null;
   let res;
   try {
@@ -352,14 +345,18 @@ export async function citeCompletions(context: CompletionContext): Promise<Compl
     },
   }));
   if (res.offline) {
-    const what = res.bbtMissing ? "Better BibTeX is not installed or enabled" : "Zotero offline";
-    options.push({
-      label: res.source === "export" ? `${what} — using the export file` : res.items.length ? `${what} — using the cache` : `${what} — nothing cached`,
-      type: FOOTER,
-      boost: -1000,
-      apply: () => undefined,
-    });
+    options.push({ label: offlineLabel(res, res.items.length > 0), type: FOOTER, boost: -1000, apply: () => void reconnectZotero() });
   }
+  // Several words: continue in the search box.
+  options.push({
+    label: "Search Zotero…",
+    detail: "several words",
+    type: FOOTER,
+    boost: -2000,
+    apply(view, _c, from, to) {
+      openCitePicker(view, m.text.slice(1), { from, to });
+    },
+  });
   return { from: m.from, options, filter: false };
 }
 
