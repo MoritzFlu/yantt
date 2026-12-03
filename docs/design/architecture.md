@@ -59,7 +59,7 @@ GPUI front end could replace the UI later without touching the core.
 │         terminal(xterm.js) citations inbox                  │
 └───────────── invoke(Cmd) ↓   ↑ emit(CoreEvent) ─────────────┘
 ┌──────────── app (Rust bin: protocol, AppState) ─────────────┐
-│ vault   index   zotero   term   assets   config   agentctx  │
+│ vault  index  ops  vcs  zotero  term  config  lint  runner  │
 │        └──────────── core-types (ids, errors) ──────────┘   │
 └─────────────────────────────────────────────────────────────┘
           disk (vault, XDG state)   Zotero:23119   PTYs
@@ -68,21 +68,22 @@ GPUI front end could replace the UI later without touching the core.
 ## Components
 | Component | Responsibility | Owns state | Depends on |
 |---|---|---|---|
-| `core-types` | `VaultPath`, `DocId`, `Version`, error kinds, protocol enums | – | – |
-| `vault` | read, atomic save, pasted images (`assets/`, read natively from clipboard via arboard/wl-clipboard-rs), exchange-based save with settle check, conflict state machine, rename + link fix-ups, trash, templates, capture | per-document disk state (`DiskState`) | core-types |
+| `core-types` | `VaultPath`, `DocId`, `ContentHash`, `Secret`, error kinds, protocol enums (`Cmd`, `Reply`, `CoreEvent`, `UiError`; source of `ui/src/gen`) | – | – |
+| `vault` | read, exchange-based atomic save (CAS) with settle check, conflict state machine, pasted images (`vault::assets`; the clipboard is read natively in `app::clipboard`), first-run defaults, the `Fs` trait; capture, templates and rename + link fix-ups live in `ops`, the trash in `app::fs_cmds` | per-document disk state (`DiskState`) | core-types |
 | `index` | frontmatter + headings + full text, facets (`type`, `topics`, folder, `created`), queries; **`Extractor` registry** (each feature registers `fn extract(&Note) -> Vec<Fact>`: tasks, links, wiki-links, citekeys) | in-memory index snapshot (`Arc`, swapped) | core-types |
-| `ops` | agent operations as pure `Request` → `Response` over a vault and an index (search, outline, get, replace, append-section, set-meta, move, backlinks, capture, template); the socket wire types (`wire`) | – | core-types, vault, index |
+| `ops` | agent operations as pure `Request` → `Response` over a vault and an index (search, outline, get, replace, append-section, set-meta, move, backlinks, capture, template, todo, git direct mode, strip metadata); the metadata policy (`policy`: level of a path from `.notes.toml`); the socket wire types (`wire`) | – | core-types, vault, index, config, vcs |
 | `cli` | binary `yantt`: socket first, direct mode otherwise; TSV or `--json` output; exit codes | – | core-types, vault, index, ops |
-| `vcs` | the `git` CLI runner (argv only, isolated environment, timeouts), porcelain v2 status parser, repository map from `.notes.toml`, managed `info/exclude` block, repository operations (commit, fetch, push, pull, merge with conflict state, abort), credentials for Overleaf, Overleaf clone and export | – (git holds the state) | – |
+| `vcs` | the `git` CLI runner (argv only, isolated environment, timeouts), porcelain v2 status parser, repository map from `.notes.toml`, managed `info/exclude` block, repository operations (commit, fetch, push, pull, merge with conflict state, abort), credentials (`cred`: keyring if a lookup through it works, else a 0600 store file), Overleaf clone and export, repository add (`repo_add`, `staging`), folder selection (`sparse`), `.notes.toml` edits (`notes_file`) | – (git holds the state) | – |
 | `zotero` | BBT JSON-RPC client, CSL-JSON auto-export fallback, disk cache, fuzzy match (nucleo) | citation cache | core-types |
 | `term` | PTY sessions (portable-pty), reader threads, resize | sessions | core-types |
-| `config` | parse and merge `config.toml` (editor settings, `[[commands]]`), `keymap.toml`, user themes, `user.css`; commented defaults; a bad file keeps its last good content plus a warning (no I/O threads, no watching) | – (the app holds the snapshot) | core-types, theme |
+| `config` | parse and merge `config.toml` (editor settings, `[[commands]]`), `keymap.toml`, user themes, `user.css`, `.notes.toml` (`[[repo]]` with `metadata`, `[todo]`); the settings schema and format-preserving writes; commented defaults; a bad file keeps its last good content plus a warning (no I/O threads, no watching) | – (the app holds the snapshot) | core-types, theme |
 | `theme` | builtin and user themes → CSS variables and xterm colours | – | – |
-| `agentctx` | answer `yantt context` (current file/cursor/selection); implemented as `app::context`; later MCP | – | core-types |
+| `lint` | lint of a saved note: regex rules, Vale, LanguageTool | – | core-types, config, zotero |
+| `runner` | background jobs without a shell, own process group, lanes `Lint`/`General`, cancel, timeouts | queued and running jobs | core-types |
 | `app` | Tauri wiring, protocol, index host, agent socket server (own listener, D22) | `AppState` | all |
-
-`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault), `assets` (runtime scope of the asset protocol, below), and from M3 `indexer` (`IndexHost`: background build at vault open, applies the watcher's batches, emits `IndexChanged`), `socket` (agent server, below), `context` (UI round trip for `yantt context`), `index_cmds` (UI commands backed by the index: search, note list, facets, backlinks, capture, templates, completion), and from M4 `git/` (the git host, below), `origin` (provenance of changes, below) and `reveal` ("Show in File Manager": the path is checked on the calling thread, the launcher runs on a thread of its own and reports failure as a toast; a path that is not UTF-8 is an error).
 | `ui/` | rendering and editing only | live editor text (CM6) | protocol |
+
+`app` modules: `dispatch` (Cmd → Reply, runs under the state lock), `post_lock` (what a command leaves for after the lock: watcher restart, displaced jobs, journal/seen I/O, layouts), `journal` (journal and seen files), `watch` (vault watcher → `DocChanged`/`DocMissing`/`DocMoved`), `displaced` (displaced siblings and conflict copies), `config_watch` (config dir watcher → `ConfigChanged`), `usercmd` (user commands), `layouts` (named window layouts per vault), `assets` (runtime scope of the asset protocol, below), and from M3 `indexer` (`IndexHost`: background build at vault open, applies the watcher's batches, emits `IndexChanged`), `socket` (agent server, below), `context` (UI round trip for `yantt context`), `index_cmds` (UI commands backed by the index: search, note list, facets, backlinks, capture, templates, completion), and from M4 `git/` (the git host, below), `origin` (provenance of changes, below) and `reveal` ("Show in File Manager": the path is checked on the calling thread, the launcher runs on a thread of its own and reports failure as a toast; a path that is not UTF-8 is an error). Later additions: `fs_cmds` (new folder, folder rename, trash), `todo_cmds` (Tasks), `drop_cmds` (dropped files), `cite_cmds` (Zotero), `claude` (Send Selection), `terminal` (PTY registry), `runner_cmds` (jobs), `lint_host`, `settings_cmds` (Settings view), `changelog` (`yantt log`), `flush_gate` (flush handshake with the UI), `session` (flush on SIGTERM/SIGHUP), `tray`, `devhook` (debug builds only, GUI harness), `plot/`, `export_bib/`, `export_pandoc/`; in `git/` also `created` (creation dates from git), `repo_cmds` (repository dialog) and `repo_move` (folder move).
 
 Rule for where code goes (extensibility boundary): **anything that touches
 disk, processes, network or needs to be testable without a window → Rust.
@@ -99,18 +100,21 @@ This removes UTF-16↔UTF-8 offset sync bugs.
 pub struct VaultPath(String);            // relative, normalised, no `..`
 impl VaultPath { pub fn new(vault: &Vault, p: &Path) -> Result<Self, VaultError>; }
 
-pub enum DiskState {                     // per open document
-    Clean   { disk_hash: u64 },
-    Dirty   { base_hash: u64 },          // UI has edits not yet saved
-    Conflict{ base_hash: u64, disk: String }, // autosave suspended
+pub enum DiskState {                     // per open document (crates/vault/src/doc.rs)
+    Present { disk: ContentHash },       // last bytes written or observed
+    Missing { last: ContentHash },       // the watcher saw the file go
+    Markers { base_hash: ContentHash },  // git conflict markers, saves allowed
 }
+// Dirty/conflict are UI states: the UI keeps the base hash of its text; a save
+// against a different disk hash is undone and returns Conflict.
 
+pub struct SaveRequest<'a> { version: u64, base: ContentHash, text: &'a str, force: bool, .. }
 impl Vault {
-    pub fn open(&mut self, p: &VaultPath) -> Result<(DocId, String), VaultError>;
-    pub fn save(&mut self, d: DocId, v: Version, text: &str) -> Result<SaveOutcome, VaultError>; // Saved | Conflict
-    pub fn resolve(&mut self, d: DocId, r: Resolution) -> Result<(), VaultError>; // KeepMine | TakeDisk
-    pub fn capture(&mut self, template: Option<&str>, body: &str) -> Result<VaultPath, VaultError>;
+    pub fn open(&mut self, p: &VaultPath) -> Result<Opened, VaultError>;
+    pub fn save(&mut self, d: DocId, r: SaveRequest<'_>) -> Result<SaveOutcome, VaultError>; // Saved | Conflict | Missing
+    pub fn write_path(..) -> ..;         // CAS write of a closed path (ops, exports)
 }
+// Capture, templates, set-meta, move: `ops::handle(&OpsCtx, Request)` (M3).
 pub fn search(idx: &Index, q: &Query) -> Vec<Hit>;          // `type:meeting topic:tsn words`
 pub fn cite_search(z: &Zotero, q: &str, n: usize) -> Vec<CiteEntry>;
 pub fn spawn(t: &mut Terms, cwd: &Path, env: &[(String, String)]) -> Result<TermId, TermError>;
@@ -401,9 +405,10 @@ and the socket, error classification).
 cloned from `https://git.overleaf.com/<id>` (the only accepted URL form) with user
 `git` and the account token as password. The token is read by hidden input or stdin and
 handed to `git credential approve` on stdin for a helper scoped to
-`credential.https://git.overleaf.com.helper`: libsecret if `git credential-libsecret`
-works, else a `store` file of mode 0600 in the state directory (plaintext; a warning
-says so). It never reaches argv, config, events or logs. "Push export here" pulls,
+`credential.https://git.overleaf.com.helper`: libsecret only if a lookup through
+`git credential-libsecret` works (a missing entry is fine, a missing helper or Secret
+Service is not), else a `store` file of mode 0600 at `$XDG_STATE_HOME/yantt/git-credentials`
+(`~/.local/state/yantt/git-credentials`; plaintext, a warning says so). It never reaches argv, config, events or logs. "Push export here" pulls,
 commits with the user's message and pushes; a 403 explains that git integration is a
 premium feature of the project owner's plan. Messages of `overleaf add` and the push
 are assembled in `vcs::overleaf`.
@@ -437,6 +442,34 @@ without the cancel flag, and `.notes.toml` is brought in line with what git has.
 (`Runner::submit_task`, kill of the git process group via `Git::cancel_on`); results
 arrive as the events `repoPrepared` and `repoAdded`; only the placement holds the git
 operation lock; `repoSetFolders` runs gated like a pull.
+
+**Repository metadata, editing and stripping.** Each `[[repo]]` has a `metadata` level
+(`config::notes::Metadata`): `full` (frontmatter, task ids and task fields), `minimal`
+(only what the user writes) or `off` (none). Without the key the level is
+`Metadata::default_for(mode, kind)`: Overleaf `off`, backup `full`, shared `minimal`;
+paths outside every repository are `full`. `ops::policy::Policy::for_path` gives the level
+of the innermost repository; an unreadable `.notes.toml` makes every path `off`. Every
+writer of frontmatter, task ids or task fields asks it, with key names from
+`ops::policy::keys`; where metadata is not `full`, new notes get no frontmatter and task
+edits change only the edited line. A `[[repo]]` whose folder is missing or has no `.git`
+is skipped by the repository map with a warning toast but stays excluded from the backup.
+"Git: Edit Repository…" (`Cmd` handled in `git/repo_cmds.rs`) changes mode and level, and
+the folder: `git/repo_move.rs` checks everything first, excludes the destination from the
+backup, then under the operation and vault locks renames the folder, writes `.notes.toml`
+by compare and swap (rolled back only if it still holds this edit) and retargets the open
+notes; a failure after the rename moves the folder back, nothing is deleted, and other
+operations wait while it moves. An Overleaf project can be given a name for its folder
+`overleaf/<name>` when added. "Git: Strip YANTT Metadata…" (`ops::strip`) previews and then
+removes the app's keys (`created`, `type`, `topics`, task ids `^t-…` and the fields
+`status`, `scheduled`, `due`, `done`) from a repository's notes, each file by compare and
+swap against its previewed hash, keeping task ids a link points at and everything else byte
+for byte. Notes without a `created:` get a creation date from git (`git/created.rs`: the
+author date of the commit that added the file, one background `git log` per repository
+cached per HEAD, none for shallow or sparse repositories), marked as estimated
+(`created_estimated`, shown with `~`). The Git tab shows only the nested repository of the
+Context note (all of them while no note is open or after "Show all repositories (N)"; a
+note outside every repository shows none) and never the vault's backup; the backup's
+switch, status, conflicts and actions are in Settings → Git.
 
 **Provenance.** Every `DocChanged` carries a `ChangeOrigin` (`local`, `socket` with
 client and operation, `git` with the operation, or `external`; an unknown writer is
@@ -504,7 +537,9 @@ Status: runner, plots, `.bib` and Pandoc export implemented on branch `m6-runner
 - Save race (verifier V1): after the hash check, write temp, then rename;
   afterwards compare the watcher's next event / re-hash against the bytes
   read before rename; mismatch → restore the agent's version as `disk` in
-  `Conflict` (kept in memory + `.notes-conflict` copy), never silently lost.
+  `Conflict` (kept in memory; a swapped-out copy that cannot be removed stays as a
+  `.yantt-displaced-*` sibling and is moved to the conflicts directory
+  `AppState::conflicts_dir` unless it equals the expected content), never silently lost.
 - CRLF (V2): set CM6 `EditorState.lineSeparator` to the file's detected EOL.
 - Webview liveness (V5): UI heartbeat; missing for 5 s → Rust keeps last journal,
   shows reload offer. The journal continues during Conflict, is re-keyed on Moved.
@@ -553,7 +588,8 @@ Markdown HTML rendered sanitised, no script), Zotero localhost API, PTY runs
 user's shell with user rights. Tauri capabilities restricted to the app's own
 commands; no remote content loaded; CSP strict. Config/state in XDG dirs; the
 vault contains only notes, `assets/`, `templates/` and optional `.notes.toml`.
-Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`.
+No logging framework: the core writes `yantt: …` lines to stderr (`eprintln!`); user-facing
+failures become toasts, and agent and app writes are kept for `yantt log` (`app::changelog`).
 
 ## Alternatives considered
 - **GPUI + gpui-component (native).** Better RAM, one language, dock with
@@ -585,6 +621,14 @@ Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`.
   scripting (user JS modules loaded into the same registries) only on demand.
 - **D7 Wiki-links (user decision):** implemented in M3 via the `Extractor` + `completions` seams (D19, D27).
 - **D16–D27 (M3):** D16 agent ops write to disk by CAS and reach open notes as external changes; D17/D17' no index cache, background cold build; D18 no tantivy/trigrams; D19/D27 wiki-link resolution; D20 move fix-ups per file, no rollback; D21 regex dialect; D22 own socket; D23 capture template; D24 text kept in the index; D25 full derive on add/remove/rename; D26 in-app ops notify the watcher handler, focus check for external exchange writers.
+- **D147:** the managed exclude block always lists `/.yantt/` and `/.trash/` (and the app's
+  displaced and temporary files), in every kind of repository, with or without nested ones.
+- **Repository metadata (branch `repo-metadata`):** metadata is a per-repository level
+  (`full`/`minimal`/`off`) rather than one switch, so shared and Overleaf repositories get no
+  YANTT keys by default; an unreadable `.notes.toml` means `off` (write nothing rather than
+  pollute a shared repository); creation dates for such notes are estimated from git, never
+  written; stripping is explicit, previewed and CAS per file; tokens go to the keyring only
+  if a lookup through it works.
 - **Open O2:** feature ideas the user selects (feature-ideas.md).
 
 

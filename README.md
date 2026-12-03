@@ -29,7 +29,8 @@ want, nothing else.
 - Git, built in: your notes folder can back itself up (commit after five idle
   minutes, pull and push, one switch); shared repositories (a thesis with
   co-authors) are never committed or pushed behind your back; Overleaf projects
-  clone into the notes folder through git, with the token kept in the keyring.
+  clone into the notes folder through git, with the token kept in the keyring (if no
+  working keyring is found, in `~/.local/state/yantt/git-credentials`, mode 0600, with a warning).
   A conflicting pull leaves markers in the note and a banner (next conflict, take
   mine or theirs, mark resolved); unsaved text and the text you wrote while
   resolving survive an abort. Explorer badges and dots, a Git view, and `yantt git`
@@ -44,14 +45,18 @@ want, nothing else.
   moves with its open notes); an Overleaf project can get a name for its folder
   `overleaf/<name>`; "Git: Strip YANTT Metadata…" previews and then removes the
   app's own keys from a repository's notes, keeping task ids a link points at.
-  Creation dates estimated from git history show with `~`. The backup's status,
-  conflicts and actions are in Settings → Git.
+  Creation dates estimated from git history show with `~`. The Git tab shows the
+  repository of the note you are in; the backup's status, conflicts and actions are
+  in Settings → Git. A `[[repo]]` entry whose folder has no `.git` is skipped with a warning.
 - Every change says who made it: a note an agent, git or another program changed
   is marked in the editor and listed in the Changes panel with the first changed
   line, so you see what happened while you were away.
 - Citations from Zotero: type `@` to search your library (Better BibTeX; the last
   result is cached and an auto-export file works when Zotero is closed), `[@key]`
   pills with a hover card (open the PDF, create a literature note in `lit/`).
+  "Citations: Insert Citation…" (`Ctrl+Alt+C`, or "Search Zotero…" at the end of the `@`
+  list) searches with several words in any order. A Zotero started late is found again:
+  pick the "Zotero offline" row or run "Citations: Refresh Library".
 - Runs things for you, but only when you say so: user commands and a small job
   runner (spinner in the status pill, a Jobs list with cancel); plots from a
   Python script named in a `<!-- plot: ... -->` comment (a stale badge, the exact

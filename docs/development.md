@@ -4,7 +4,7 @@ A working guide for coding agents and new developers who add features. It
 describes the code as it is; the *why* lives in the design documents:
 
 - `docs/design/architecture.md`: components, protocol, save algorithm, decisions
-  (D1…D124), invariants per milestone. See "Known gaps" below for what is stale.
+  (D1…D147), invariants per milestone.
 - `docs/design/ui.md`: layout, interactions, visual identity (what the UI must
   and must not look like).
 - `docs/agents.md`: the **end-user** reference for agents driving the `yantt`
@@ -296,20 +296,3 @@ app writes are recorded in the change log served by `yantt log`
   follows; messages say what happened and what to do.
 - **Styles.** Colours only via theme CSS variables (`--y-*`); look and feel
   per `docs/design/ui.md` ("Must not resemble VS Code").
-
-## Known gaps in architecture.md
-
-- The Components table lists crates `assets` and `agentctx` that do not exist
-  (assets are in `vault::assets` and `app::assets`, context is `app::context`)
-  and omits `lint` and `runner`; capture lives in `ops`, not `vault`.
-- "Logs via `tracing` to `$XDG_STATE_HOME/yantt/log`": no `tracing` is used;
-  the core logs to stderr with `eprintln!`.
-- The `Vault` API sketch (`open`/`save(d, v, text)`/`resolve`/`capture`) and
-  `DiskState` with `u64` hashes predate `SaveRequest`, `ContentHash` and the
-  `ops` crate.
-- "State, consistency" mentions a `.notes-conflict` copy; conflict copies go to
-  the conflicts dir (`AppState::conflicts_dir`) and displaced siblings use
-  `.yantt-displaced-*`.
-- The `app` module list misses newer modules (`fs_cmds`, `todo_cmds`,
-  `drop_cmds`, `cite_cmds`, `runner_cmds`, `lint_host`, `settings_cmds`,
-  `changelog`, `flush_gate`, `tray`, `devhook`, `plot/`, `export_*`).
